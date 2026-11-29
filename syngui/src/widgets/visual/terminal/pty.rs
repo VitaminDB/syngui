@@ -64,6 +64,20 @@ impl PtySession {
             })
             .map_err(|e| PtyError::Open(e.to_string()))?;
 
+        // Включаем IUTF8 на линии терминала: без него в каноническом режиме
+        // (pacman, sudo, read) Backspace стирает только один байт UTF-8,
+        // оставляя битый непечатаемый байт (например 0xD0 после «н») в буфере.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(fd) = pair.master.as_raw_fd() {
+            unsafe {
+                let mut termios: libc::termios = std::mem::zeroed();
+                if libc::tcgetattr(fd, &mut termios) == 0 {
+                    termios.c_iflag |= libc::IUTF8;
+                    let _ = libc::tcsetattr(fd, libc::TCSANOW, &termios);
+                }
+            }
+        }
+
         let mut builder = CommandBuilder::new(cmd_program);
         for arg in cmd_args {
             builder.arg(arg);
@@ -303,5 +317,45 @@ pub fn default_shell() -> String {
     #[cfg(not(any(unix, windows)))]
     {
         "/bin/sh".into()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// В каноническом режиме (как у `pacman`, `sudo`, `read`) Backspace после
+    /// многобайтового UTF-8 символа (например русской «н») должен стирать весь
+    /// символ целиком, не оставляя в буфере битый первый байт 0xD0.
+    #[test]
+    fn iutf8_backspace_erases_whole_multibyte_char() {
+        let script = r#"import sys; line = sys.stdin.buffer.readline(); sys.stdout.write("HEX=" + line.hex() + "\n"); sys.stdout.flush()"#;
+        let args = vec!["-u".into(), "-c".into(), script.into()];
+        let (mut pty, rx) = PtySession::open("python3", &args, 80, 24, None, &[])
+            .expect("open python3 pty");
+
+        // «н» (0xD0 0xBD) + Backspace (0x7F) + «y» + Enter
+        pty.write("н\x7fy\r".as_bytes()).expect("write pty");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut out = Vec::new();
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(chunk) => {
+                    out.extend_from_slice(&chunk);
+                    if String::from_utf8_lossy(&out).contains("HEX=") {
+                        break;
+                    }
+                }
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            text.contains("HEX=790a"),
+            "ожидали ровно 'y\\n' (790a), получили: {text:?}"
+        );
     }
 }
