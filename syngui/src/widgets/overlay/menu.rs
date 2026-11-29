@@ -120,7 +120,7 @@ impl PopupMenu {
             anchor: PopupAnchor::Position,
             is_open: use_signal(false),
             on_select: None,
-            min_width: 180.0,
+            min_width: 240.0,
             pass_through: None,
         }
     }
@@ -223,17 +223,17 @@ impl Widget for PopupMenu {
 }
 
 const MENU_ITEM_HEIGHT: f32 = 32.0;
-const SEPARATOR_HEIGHT: f32 = 9.0;
-const MENU_PADDING: f32 = 4.0;
+const SEPARATOR_HEIGHT: f32 = 11.0;
+const MENU_PADDING: f32 = 6.0;
 
-const ITEM_HORIZONTAL_PADDING: f32 = 4.0;
-const ITEM_INNER_PADDING_LEFT: f32 = 8.0;
-const ITEM_INNER_PADDING_RIGHT: f32 = 8.0;
+const ITEM_HORIZONTAL_PADDING: f32 = 6.0;
+const ITEM_INNER_PADDING_LEFT: f32 = 10.0;
+const ITEM_INNER_PADDING_RIGHT: f32 = 10.0;
 const ITEM_ICON_BOX: f32 = 20.0;
-const ITEM_ICON_GAP: f32 = 4.0;
+const ITEM_ICON_GAP: f32 = 8.0;
 const LABEL_FONT_SIZE: f32 = 13.0;
-const SHORTCUT_FONT_SIZE: f32 = 12.0;
-const SHORTCUT_LABEL_GAP: f32 = 16.0;
+const SHORTCUT_FONT_SIZE: f32 = 11.5;
+const SHORTCUT_LABEL_GAP: f32 = 28.0;
 const CHEVRON_BOX: f32 = 14.0;
 const CHEVRON_GLYPH: &str = "\u{E5CC}";
 
@@ -497,15 +497,15 @@ impl PopupMenuElement {
 
         list.push_shadow(
             lvl,
-            Color::new(0.0, 0.0, 0.0, 0.12),
-            12.0,
-            (0.0, 4.0),
-            [8.0; 4],
+            Color::new(0.0, 0.0, 0.0, 0.36),
+            20.0,
+            (0.0, 8.0),
+            [10.0; 4],
         );
         list.push_rect_bordered(
             lvl,
             bg,
-            [8.0; 4],
+            [10.0; 4],
             Border {
                 width: 1.0,
                 color: border,
@@ -519,23 +519,23 @@ impl PopupMenuElement {
         for (i, item) in items.iter().enumerate() {
             if item.separator {
                 let sep_rect = Rect::new(
-                    Point::new(lvl.x() + 8.0, y + 4.0),
-                    Size::new(lvl.size.width - 16.0, 1.0),
+                    Point::new(lvl.x() + 10.0, y + 5.0),
+                    Size::new(lvl.size.width - 20.0, 1.0),
                 );
-                list.push_rect(sep_rect, border, [0.0; 4]);
+                list.push_rect(sep_rect, border.with_alpha(0.65), [0.0; 4]);
                 y += SEPARATOR_HEIGHT;
                 continue;
             }
 
             let item_rect = Rect::new(
-                Point::new(lvl.x() + 4.0, y),
-                Size::new(lvl.size.width - 8.0, MENU_ITEM_HEIGHT),
+                Point::new(lvl.x() + ITEM_HORIZONTAL_PADDING, y),
+                Size::new(lvl.size.width - ITEM_HORIZONTAL_PADDING * 2.0, MENU_ITEM_HEIGHT),
             );
 
             let is_hover = hover_idx == Some(i);
 
             if is_hover && !item.disabled {
-                list.push_rect(item_rect, hover_bg, [4.0; 4]);
+                list.push_rect(item_rect, hover_bg, [6.0; 4]);
             }
 
             let text_color = if item.disabled {
@@ -562,15 +562,14 @@ impl PopupMenuElement {
                 let icon_color = match item.icon_color {
                     Some(c) if item.disabled => c.with_alpha(0.4),
                     Some(c) => c,
-                    // без icon-color — цвет текста пункта: `color` стиля меню наследуется
-                    // от родителя ContextMenu (у TreeView — прозрачный), иконки пропадали
                     None => {
                         let mut m = self.mss.clone();
                         m.color = None;
-                        m.icon_color(icon_state, text_color)
+                        let fallback = if is_hover { text_color } else { text_color.with_alpha(0.75) };
+                        m.icon_color(icon_state, fallback)
                     }
                 };
-                list.push_text_centered(icon, icon_rect, icon_color, 14.0);
+                list.push_text_centered(icon, icon_rect, icon_color, 15.0);
                 text_x += ITEM_ICON_BOX + ITEM_ICON_GAP;
             } else if icon_column {
                 text_x += ITEM_ICON_BOX + ITEM_ICON_GAP;
