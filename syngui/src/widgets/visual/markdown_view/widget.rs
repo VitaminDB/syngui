@@ -1015,8 +1015,9 @@ impl Element for MarkdownViewElement {
             self.menu_action.set(None);
         }
 
+        let menu_active = self.menu_open.get_untracked() || self.menu_action.get_untracked().is_some();
         let Some(store) = self.image_store.clone() else {
-            return false;
+            return menu_active || self.flash_until.is_some();
         };
         let mut any_loading = false;
         let mut updated_any = false;
@@ -1046,7 +1047,7 @@ impl Element for MarkdownViewElement {
         if updated_any {
             self.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::RENDER);
         }
-        any_loading || self.flash_until.is_some()
+        menu_active || any_loading || self.flash_until.is_some()
     }
 
     fn handle_event(&mut self, event: &Event, ctx: &mut EventContext) -> EventResult {

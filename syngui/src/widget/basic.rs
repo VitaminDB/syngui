@@ -1360,6 +1360,12 @@ impl Element for TextElement {
                 position,
             } => {
                 if !self.bounds.contains(*position) {
+                    if self.selection.anchor.is_some() {
+                        self.selection.clear();
+                        self.mouse_selecting = false;
+                        ctx.release_text_selection();
+                        self.mark_dirty(DirtyFlags::RENDER);
+                    }
                     return EventResult::Ignored;
                 }
                 let byte = self.hit_test_byte(*position);
@@ -1393,6 +1399,7 @@ impl Element for TextElement {
                         self.mouse_selecting = true;
                     }
                 }
+                ctx.claim_text_selection();
                 self.mark_dirty(DirtyFlags::RENDER);
                 EventResult::Handled
             }
@@ -1416,6 +1423,7 @@ impl Element for TextElement {
             Event::KeyDown(Key::A) if ctx.modifiers.ctrl => {
                 self.selection.select_all();
                 self.cursor_pos = self.text.len();
+                ctx.claim_text_selection();
                 self.mark_dirty(DirtyFlags::RENDER);
                 EventResult::Handled
             }

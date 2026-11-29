@@ -374,6 +374,24 @@ impl ElementTree {
                     return self.dispatch_event_to_element(entry.element_id, event);
                 }
             }
+            // Владелец текстового выделения (MarkdownView, Text::selectable) получает
+            // Ctrl+C / Ctrl+A раньше фокуса и глобальных шорткатов, иначе фокус на
+            // TextField или глобальный Ctrl+C приложения перехватывают копирование.
+            if self.modifiers.ctrl
+                && matches!(
+                    event,
+                    Event::KeyDown(crate::input::Key::C | crate::input::Key::A)
+                )
+            {
+                if let Some(owner) = self.text_selection_owner {
+                    if self.elements.contains_key(&owner)
+                        && self.dispatch_event_to(owner, event).is_handled()
+                    {
+                        self.trace_key_consumer(owner, event, "text_selection");
+                        return EventResult::Handled;
+                    }
+                }
+            }
             if let Some(focused) = self.focused_element {
                 if self.elements.contains_key(&focused) {
                     return self.dispatch_focus_bubble(focused, event);
