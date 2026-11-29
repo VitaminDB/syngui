@@ -490,3 +490,18 @@ pub(crate) use imp::{set_cached, take_refreshed};
 
 #[cfg(target_os = "android")]
 pub(crate) use imp::set_android_ptrs;
+
+/// Последний выделенный пользователем текст в `Text::selectable(true)` (для контекстных меню).
+static ACTIVE_SELECTION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Обновить активное текстовое выделение (`None` — выделение снято).
+pub fn set_active_selection(text: Option<String>) {
+    if let Ok(mut g) = ACTIVE_SELECTION.lock() {
+        *g = text.filter(|s| !s.is_empty());
+    }
+}
+
+/// Текущий выделенный текст в `Text::selectable(true)`, если есть.
+pub fn active_selection() -> Option<String> {
+    ACTIVE_SELECTION.lock().ok().and_then(|g| g.clone())
+}

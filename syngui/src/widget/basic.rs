@@ -1346,6 +1346,9 @@ impl Element for TextElement {
             Event::MouseMove(pos) => {
                 if self.mouse_selecting {
                     self.cursor_pos = self.hit_test_byte(*pos);
+                    crate::clipboard::set_active_selection(
+                        self.selection.selected_text(&self.text, self.cursor_pos).map(str::to_string),
+                    );
                     self.mark_dirty(DirtyFlags::RENDER);
                     ctx.set_cursor(CursorIcon::Text);
                     return EventResult::Handled;
@@ -1363,6 +1366,7 @@ impl Element for TextElement {
                     if self.selection.anchor.is_some() {
                         self.selection.clear();
                         self.mouse_selecting = false;
+                        crate::clipboard::set_active_selection(None);
                         ctx.release_text_selection();
                         self.mark_dirty(DirtyFlags::RENDER);
                     }
@@ -1399,6 +1403,9 @@ impl Element for TextElement {
                         self.mouse_selecting = true;
                     }
                 }
+                crate::clipboard::set_active_selection(
+                    self.selection.selected_text(&self.text, self.cursor_pos).map(str::to_string),
+                );
                 ctx.claim_text_selection();
                 self.mark_dirty(DirtyFlags::RENDER);
                 EventResult::Handled
@@ -1409,6 +1416,9 @@ impl Element for TextElement {
             } => {
                 if self.mouse_selecting {
                     self.mouse_selecting = false;
+                    crate::clipboard::set_active_selection(
+                        self.selection.selected_text(&self.text, self.cursor_pos).map(str::to_string),
+                    );
                     return EventResult::Handled;
                 }
                 EventResult::Ignored
@@ -1423,6 +1433,9 @@ impl Element for TextElement {
             Event::KeyDown(Key::A) if ctx.modifiers.ctrl => {
                 self.selection.select_all();
                 self.cursor_pos = self.text.len();
+                crate::clipboard::set_active_selection(
+                    self.selection.selected_text(&self.text, self.cursor_pos).map(str::to_string),
+                );
                 ctx.claim_text_selection();
                 self.mark_dirty(DirtyFlags::RENDER);
                 EventResult::Handled
