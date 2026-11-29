@@ -66,6 +66,11 @@ pub(in crate::app) struct AppWindow {
     /// бы цикл вхолостую (десятки тысяч итераций в секунду). Следующий кадр
     /// анимации — через период обновления экрана.
     pub last_frame_skipped: bool,
+    /// `animate()` вернул `true`, но `request_redraw()` был отложен из-за
+    /// `last_frame_skipped` или `frame_limit`. Сохраняется до реального
+    /// `request_redraw()` / `render()`, чтобы однократный сигнал (новая ревизия
+    /// `TerminalElement` после ответа PTY, смена фазы курсора) не терялся.
+    pub pending_animate_redraw: bool,
     pub last_paced_redraw: Option<Instant>,
     /// Момент последнего отрисованного кадра — для `keep_warm_interval`.
     pub last_render_at: Instant,
@@ -133,6 +138,7 @@ impl AppWindow {
             ime_allowed: false,
             last_frame_sig: None,
             last_frame_skipped: false,
+            pending_animate_redraw: false,
             last_paced_redraw: None,
             last_render_at: Instant::now(),
             cursor_position: Point::zero(),

@@ -310,6 +310,7 @@ impl AppHandler {
         self.win.tree.animations_armed = true;
         self.win.last_render_at = Instant::now();
         self.win.last_frame_skipped = false;
+        self.win.pending_animate_redraw = false;
 
         #[cfg(target_arch = "wasm32")]
         if self.gpu.is_none() {
@@ -1080,43 +1081,56 @@ impl AppHandler {
                 // его было бы нечем.
                 let anim_dt = dt.min(std::time::Duration::from_millis(64));
                 if self.win.tree.animate(root_id, anim_dt) {
-                    crate::perf::incr(crate::perf::Counter::RedrawAnimate);
-                    if self.win.last_frame_skipped {
-                        // Прошлый кадр не показан (не изменился) — vsync не
-                        // задаёт темп; следующий — через период обновления.
-                        self.win.last_frame_skipped = false;
-                        let period = self.frame_period();
-                        self.wakeup_after = Some(match self.wakeup_after {
-                            Some(d) => d.min(period),
-                            None => period,
-                        });
-                    } else if paced_allowed {
-                        self.win.last_paced_redraw = Some(now);
-                        if let Some(window) = &self.win.window {
-                            crate::perf::redraw_from(file!(), line!());
-                            window.request_redraw();
-                        }
-                    } else if frame_limit > 0 {
-                        // Иначе анимация замирала до следующего события (движения
-                        // мыши): кадр не запрошен, а сам по себе цикл не проснётся.
-                        // Просим пробуждение к моменту, когда пейсер разрешит кадр.
-                        let min_interval =
-                            std::time::Duration::from_secs_f32(1.0 / frame_limit as f32);
-                        let elapsed = self
-                            .win
-                            .last_paced_redraw
-                            .map(|t| now.duration_since(t))
-                            .unwrap_or(min_interval);
-                        let delay = min_interval
-                            .saturating_sub(elapsed)
-                            .max(std::time::Duration::from_millis(1));
-                        self.wakeup_after = Some(match self.wakeup_after {
-                            Some(d) => d.min(delay),
-                            None => delay,
-                        });
-                    }
+                    self.win.pending_animate_redraw = true;
                 } else {
                     self.win.tree.animations_armed = false;
+                }
+            }
+        }
+
+        if self.win.pending_animate_redraw {
+            crate::perf::incr(crate::perf::Counter::RedrawAnimate);
+            // Если прошлый кадр не показан (не изменился) — vsync не задаёт
+            // темп; ждём остаток периода обновления от `last_render_at`, не
+            // сбрасывая `pending_animate_redraw`, чтобы однократный сигнал
+            // (новая ревизия терминала, смена фазы курсора) не потерялся.
+            let mut wait_delay: Option<std::time::Duration> = None;
+            if self.win.last_frame_skipped {
+                let period = self.frame_period();
+                let elapsed = now.saturating_duration_since(self.win.last_render_at);
+                if elapsed < period {
+                    wait_delay = Some(period - elapsed);
+                } else {
+                    self.win.last_frame_skipped = false;
+                }
+            }
+            if wait_delay.is_none() && !paced_allowed && frame_limit > 0 {
+                // Иначе анимация замирала до следующего события (движения
+                // мыши): кадр не запрошен, а сам по себе цикл не проснётся.
+                // Просим пробуждение к моменту, когда пейсер разрешит кадр.
+                let min_interval = std::time::Duration::from_secs_f32(1.0 / frame_limit as f32);
+                let elapsed = self
+                    .win
+                    .last_paced_redraw
+                    .map(|t| now.duration_since(t))
+                    .unwrap_or(min_interval);
+                wait_delay = Some(
+                    min_interval
+                        .saturating_sub(elapsed)
+                        .max(std::time::Duration::from_millis(1)),
+                );
+            }
+            if let Some(delay) = wait_delay {
+                self.wakeup_after = Some(match self.wakeup_after {
+                    Some(d) => d.min(delay),
+                    None => delay,
+                });
+            } else {
+                self.win.pending_animate_redraw = false;
+                self.win.last_paced_redraw = Some(now);
+                if let Some(window) = &self.win.window {
+                    crate::perf::redraw_from(file!(), line!());
+                    window.request_redraw();
                 }
             }
         }

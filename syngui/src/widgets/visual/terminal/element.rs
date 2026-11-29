@@ -667,6 +667,7 @@ impl Element for TerminalElement {
                 if let Some(bytes) = kb::map_key_with_mode(*key, mods, app_cursor) {
                     self.clear_selection_if_any(ctx);
                     self.write_pty(&bytes);
+                    self.reset_cursor_blink(ctx);
                     self.reset_scroll_offset_if_any(ctx);
                     return EventResult::Handled;
                 }
@@ -691,6 +692,7 @@ impl Element for TerminalElement {
                 self.clear_selection_if_any(ctx);
                 let bytes = kb::map_char(*c, mods);
                 self.write_pty(&bytes);
+                self.reset_cursor_blink(ctx);
                 self.reset_scroll_offset_if_any(ctx);
                 EventResult::Handled
             }
@@ -707,6 +709,7 @@ impl Element for TerminalElement {
                 }
                 self.clear_selection_if_any(ctx);
                 self.write_pty(text.as_bytes());
+                self.reset_cursor_blink(ctx);
                 self.reset_scroll_offset_if_any(ctx);
                 EventResult::Handled
             }
@@ -1183,6 +1186,16 @@ impl TerminalElement {
     fn write_pty(&self, bytes: &[u8]) {
         if let Some(s) = self.session.as_ref() {
             s.write(bytes);
+        }
+    }
+
+    /// При наборе текста курсор остаётся видимым и не мигает, пока пользователь
+    /// печатает.
+    fn reset_cursor_blink(&mut self, ctx: &mut EventContext) {
+        self.cursor_blink_origin = Instant::now();
+        if !self.cursor_blink_visible {
+            self.cursor_blink_visible = true;
+            ctx.request_paint();
         }
     }
 
