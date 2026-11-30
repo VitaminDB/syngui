@@ -1356,15 +1356,14 @@ impl MssFields {
         let y0 = bounds.origin.y;
         let x1 = x0 + bounds.size.width;
         let y1 = y0 + bounds.size.height;
-        // Ушко: квадрат r×r рядом с углом вдоль края (снаружи бокса) минус
-        // четверть круга. `corner` — угол бокса, `a` — вдоль края прочь от
-        // бокса, `d` — от края внутрь бокса.
         let ear = |corner: (f32, f32), a: (f32, f32), d: (f32, f32)| -> Vec<(f32, f32)> {
             let center = (corner.0 + (a.0 + d.0) * r, corner.1 + (a.1 + d.1) * r);
-            let mut pts = Vec::with_capacity(16);
-            pts.push((corner.0 + a.0 * r, corner.1 + a.1 * r));
-            pts.push(corner);
-            let steps = 12;
+            let mut pts = Vec::with_capacity(28);
+            let ov = 0.5;
+            pts.push((corner.0 + a.0 * r - d.0 * ov, corner.1 + a.1 * r - d.1 * ov));
+            pts.push((corner.0 - a.0 * ov - d.0 * ov, corner.1 - a.1 * ov - d.1 * ov));
+            pts.push((corner.0 - a.0 * ov + d.0 * r, corner.1 - a.1 * ov + d.1 * r));
+            let steps = 24;
             for i in 0..=steps {
                 let t = i as f32 / steps as f32 * std::f32::consts::FRAC_PI_2;
                 let (c, sn) = (t.cos(), t.sin());
@@ -1396,7 +1395,7 @@ impl MssFields {
         let mut ctx =
             crate::core::canvas::CanvasContext::new(crate::core::Point::zero(), bounds.size);
         ctx.set_color(color);
-        ctx.set_anti_alias(0.0);
+        ctx.set_anti_alias(1.0);
         for pts in ears {
             ctx.fill_polygon_concave(&pts);
         }
