@@ -53,25 +53,27 @@ pub struct Offscreen {
 }
 
 impl Offscreen {
-    /// Кадр `size` логических пикселей при масштабе 1.
     pub fn new(size: (u32, u32), mss: &str) -> Result<Self, String> {
         Self::with_scale(size, 1.0, mss)
     }
 
     pub fn with_scale(size: (u32, u32), scale: f64, mss: &str) -> Result<Self, String> {
-        Self::build(size, scale, mss, false)
+        Self::build(size, scale, mss, false, None)
     }
 
-    /// На экономной (встроенной) видеокарте: дискретная занята (видеопамять
-    /// под нейросетями) — кадры медленнее, но рисуются.
     pub fn low_power(size: (u32, u32), mss: &str) -> Result<Self, String> {
-        Self::build(size, 1.0, mss, true)
+        Self::build(size, 1.0, mss, true, None)
     }
 
-    fn build(size: (u32, u32), scale: f64, mss: &str, low: bool) -> Result<Self, String> {
+    pub fn with_adapter(size: (u32, u32), mss: &str, adapter_hint: Option<&str>) -> Result<Self, String> {
+        let low = adapter_hint.is_some_and(|h| h.eq_ignore_ascii_case("intel"));
+        Self::build(size, 1.0, mss, low, adapter_hint)
+    }
+
+    fn build(size: (u32, u32), scale: f64, mss: &str, low: bool, adapter_hint: Option<&str>) -> Result<Self, String> {
         crate::signal::init_main_thread();
         crate::signal::allow_signal_reads_on_this_thread();
-        let (gpu, renderer, format, pw, ph) = crate::shot::gpu_renderer(size, scale, !low)?;
+        let (gpu, renderer, format, pw, ph) = crate::shot::gpu_renderer_with(size, scale, !low, adapter_hint)?;
         let gpu_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         {
             let ge = gpu_error.clone();

@@ -84,10 +84,10 @@ pub mod external_url;
 pub mod fuzzy;
 pub use external_url::open_url;
 
-// Кроссплатформенный Instant (на native = std::time, на wasm — performance.now).
-// Реэкспорт чтобы потребители использовали тот же тип, что и виджеты карты
-// (например MapMarker::fade_in_at/fade_out_at).
 pub use web_time;
+pub use wgpu;
+#[cfg(not(target_arch = "wasm32"))]
+pub use pollster;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

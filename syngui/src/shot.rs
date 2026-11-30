@@ -386,26 +386,76 @@ mod events_tests {
 
 /// GPU без окна и рендерер в текстуру `size × scale` (снимки, [`crate::offscreen`]):
 /// устройство, формат (как у окна: смешение альфы в sRGB), шрифты значков.
-pub(crate) fn gpu_renderer(size: (u32, u32), scale: f64, high_performance: bool) -> Result<(GpuShared, Renderer, wgpu::TextureFormat, u32, u32), String> {
+pub fn enumerate_adapters() -> Vec<(String, String, bool)> {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
         ..Default::default()
     });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        // Покадровая отрисовка (экспорт видео) читает каждый кадр обратно: у
-        // встроенной Intel (Mesa) чтение отображённого буфера ~250 МБ/с — 33 мс
-        // на кадр 1080p против 1 мс у дискретной. Снимок — один кадр, ему
-        // хватает экономной. SYNGUI_OFFSCREEN_GPU=low|high — переопределить.
-        power_preference: match std::env::var("SYNGUI_OFFSCREEN_GPU").as_deref() {
-            Ok("high") => wgpu::PowerPreference::HighPerformance,
-            Ok("low") => wgpu::PowerPreference::LowPower,
-            _ if high_performance => wgpu::PowerPreference::HighPerformance,
-            _ => wgpu::PowerPreference::LowPower,
-        },
-        compatible_surface: None,
-        force_fallback_adapter: false,
-    }))
-    .map_err(|e| format!("нет GPU-адаптера: {e}"))?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for a in pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::GL)) {
+        let info = a.get_info();
+        if matches!(info.device_type, wgpu::DeviceType::Cpu) {
+            continue;
+        }
+        let low = info.name.to_lowercase();
+        let id = if low.contains("nvidia") || info.vendor == 0x10de {
+            "nvidia".to_string()
+        } else if low.contains("intel") || info.vendor == 0x8086 {
+            "intel".to_string()
+        } else if low.contains("amd") || low.contains("radeon") || info.vendor == 0x1002 {
+            "amd".to_string()
+        } else {
+            info.name.clone()
+        };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let discrete = matches!(info.device_type, wgpu::DeviceType::DiscreteGpu);
+        out.push((id, info.name, discrete));
+    }
+    out
+}
+
+pub(crate) fn gpu_renderer(size: (u32, u32), scale: f64, high_performance: bool) -> Result<(GpuShared, Renderer, wgpu::TextureFormat, u32, u32), String> {
+    gpu_renderer_with(size, scale, high_performance, None)
+}
+
+pub(crate) fn gpu_renderer_with(size: (u32, u32), scale: f64, high_performance: bool, adapter_hint: Option<&str>) -> Result<(GpuShared, Renderer, wgpu::TextureFormat, u32, u32), String> {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+        ..Default::default()
+    });
+    let hint = adapter_hint.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+    let matched = hint.and_then(|h| {
+        let hl = h.to_lowercase();
+        pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::GL))
+            .into_iter()
+            .find(|a| {
+                let info = a.get_info();
+                if matches!(info.device_type, wgpu::DeviceType::Cpu) {
+                    return false;
+                }
+                let nl = info.name.to_lowercase();
+                nl.contains(&hl)
+                    || (hl == "nvidia" && info.vendor == 0x10de)
+                    || (hl == "intel" && info.vendor == 0x8086)
+                    || (hl == "amd" && info.vendor == 0x1002)
+            })
+    });
+    let adapter = match matched {
+        Some(a) => a,
+        None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: if high_performance {
+                wgpu::PowerPreference::HighPerformance
+            } else {
+                wgpu::PowerPreference::LowPower
+            },
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+        .map_err(|e| format!("нет GPU-адаптера: {e}"))?,
+    };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("syngui offscreen"),
         ..Default::default()
