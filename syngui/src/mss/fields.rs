@@ -891,9 +891,13 @@ impl MssFields {
             self.pointer_events_none = s.trim().eq_ignore_ascii_case("none");
         }
         if let Some(s) = style.get("backdrop-filter").and_then(|v| v.as_string()) {
-            let effects = crate::effects::parse_filter_chain(s);
-            if !effects.is_empty() {
-                self.backdrop_filter = Some(effects);
+            if s.trim().eq_ignore_ascii_case("none") {
+                self.backdrop_filter = None;
+            } else {
+                let effects = crate::effects::parse_filter_chain(s);
+                if !effects.is_empty() {
+                    self.backdrop_filter = Some(effects);
+                }
             }
         }
         if let Some(v) = style.get("outline-width").and_then(|v| v.as_px()) {
