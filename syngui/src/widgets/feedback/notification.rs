@@ -325,15 +325,18 @@ impl NotificationHostElement {
                     continue;
                 }
                 let w = self.measure_width(word, font_size, weight);
-                if x > 0.0 {
-                    if x + space_w + w > max_w {
-                        lines += 1;
-                        x = w;
-                    } else {
-                        x += space_w + w;
-                    }
+                if x > 0.0 && x + space_w + w > max_w {
+                    lines += 1;
+                    x = 0.0;
+                } else if x > 0.0 {
+                    x += space_w;
+                }
+                if w > max_w && max_w > 1.0 {
+                    let extra = (w / max_w).ceil() as usize;
+                    lines += extra.saturating_sub(1);
+                    x = w - (extra.saturating_sub(1) as f32 * max_w);
                 } else {
-                    x = w;
+                    x += w;
                 }
             }
             total += lines;
@@ -409,14 +412,19 @@ impl Element for NotificationHostElement {
     }
 
     fn layout(&mut self, constraints: Constraints) -> Size {
-        let parent_w = if constraints.containing_block.width > 0.0 {
-            constraints.containing_block.width
-        } else if constraints.max_width.is_finite() {
+        let parent_w = if constraints.max_width.is_finite() && constraints.max_width > 0.0 {
             constraints.max_width
+        } else if constraints.containing_block.width > 0.0 {
+            constraints.containing_block.width
         } else {
             800.0
         };
-        let max_w = self.effective_max_width(parent_w);
+        let eff_max = self.effective_max_width(parent_w);
+        let max_w = if constraints.max_width.is_finite() && constraints.max_width > 0.0 {
+            eff_max.min(constraints.max_width)
+        } else {
+            eff_max
+        };
 
         let measurements: Vec<(f32, f32)> = self
             .active
@@ -430,7 +438,18 @@ impl Element for NotificationHostElement {
                 max_item_w = *w;
             }
         }
-        let host_w = max_item_w;
+        let host_w = if self.active.is_empty() {
+            0.0
+        } else if let Some(d) = self.mss.width {
+            let resolved = d.resolve(parent_w);
+            if resolved > 0.0 {
+                resolved.min(max_w).max(max_item_w)
+            } else {
+                max_item_w
+            }
+        } else {
+            max_item_w
+        };
 
         let gap = self.effective_gap();
         let visible_count = self.active.len().min(MAX_VISIBLE);
@@ -806,12 +825,13 @@ impl NotificationHostElement {
             Point::new(title_x, rect.y() + pad),
             Size::new(title_w, title_line_h * title_lines as f32),
         );
+        let align = self.mss.text_align.unwrap_or(crate::mss::TextAlign::DEFAULT);
         list.push_text_styled(
             &n.item.title,
             title_rect,
             title_color.with_alpha(opacity),
             font_size,
-            crate::mss::TextAlign::DEFAULT,
+            align,
             crate::mss::TextDecoration::None,
             self.title_weight(),
             font_family.map(|s| s.to_string()),
@@ -832,7 +852,7 @@ impl NotificationHostElement {
                 msg_rect,
                 msg_color.with_alpha(opacity),
                 msg_font_size,
-                crate::mss::TextAlign::DEFAULT,
+                align,
                 crate::mss::TextDecoration::None,
                 self.message_weight(),
                 font_family.map(|s| s.to_string()),
