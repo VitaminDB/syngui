@@ -6,7 +6,7 @@ syngui is dual-licensed:
    additional permission in [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md);
 2. **commercial licence** — a separate written agreement with the copyright holder.
 
-Copyright © 2026 Alexeyev Vitaly.
+Copyright © 2026 Alexeyev Vitaly / Alexeyev Software, LLC.
 
 ## Who can use the GPL
 
@@ -31,8 +31,8 @@ product, the number of units or users and the support required.
 
 ## Contact
 
-Write to **vitamindbnfkz@gmail.com** (subject: «syngui commercial licence») or via
-[alexeyev.dev](https://alexeyev.dev). Please describe the company, the product and how syngui is used in it.
+Write to **hello@alexeyev.dev** (subject: «syngui commercial licence») or via
+[alexeyev.dev/services/#licensing](https://alexeyev.dev/services/#licensing). Please describe the company, the product and how syngui is used in it.
 
 ## Earlier versions
 
@@ -53,7 +53,7 @@ copyright to your contribution.
 syngui распространяется по двойной лицензии: бесплатно — по GNU GPL v3.0, либо по коммерческой лицензии.
 Пользоваться, изучать и дорабатывать syngui по GPL может кто угодно. Если же **юридическое лицо** хочет
 распространять syngui или продукт на его основе **без открытия своего исходного кода** (закрытое приложение,
-устройство, прошивка, SDK), нужна коммерческая лицензия. Связь: **vitamindbnfkz@gmail.com**,
-[alexeyev.dev](https://alexeyev.dev).
+устройство, прошивка, SDK), нужна коммерческая лицензия. Связь: **hello@alexeyev.dev**,
+[alexeyev.dev/services/#licensing](https://alexeyev.dev/services/#licensing).
 
 Версии до коммита `558dbd8` (15.10.2026) включительно остаются под `MIT OR Apache-2.0`.

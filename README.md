@@ -243,7 +243,7 @@ by real use. Developed with the help of [Claude Code](https://claude.com/claude-
 
 ## Support
 
-syngui is free and open source. If it is useful to you, you can support its development with a donation via [PayPal](https://paypal.me/vitamindbnfkz).
+syngui is free and open source. If it is useful to you, you can support its development with a donation via [Stripe (Card / Apple Pay)](https://buy.stripe.com/fZu6oJaecban4FKcvT33W00) or [PayPal](https://paypal.me/vitamindbnfkz).
 
 ## License
 
