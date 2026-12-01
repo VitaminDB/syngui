@@ -429,6 +429,10 @@ impl Element for PortalElement {
         self.bounds
     }
 
+    fn is_visible(&self) -> bool {
+        self.is_open()
+    }
+
     fn hit_test(&self, _point: Point) -> bool {
         self.is_open()
     }
