@@ -98,6 +98,8 @@ impl Widget for Draggable {
             bounds: Rect::zero(),
             click_window_bounds: Rect::zero(),
             mouse_down_pos: None,
+            active_touch: None,
+            touch_down_pos: None,
             drag_started: false,
             pending_click_time: None,
             classes: Vec::new(),
@@ -144,10 +146,10 @@ struct DraggableElement {
     on_drag_start: Option<Arc<Mutex<dyn FnMut(Rect) + Send>>>,
     label: Option<String>,
     bounds: Rect,
-    /// Границы в окне на момент отпускания — для клика, отложенного
-    /// ожиданием двойного.
     click_window_bounds: Rect,
     mouse_down_pos: Option<Point>,
+    active_touch: Option<u64>,
+    touch_down_pos: Option<Point>,
     drag_started: bool,
     pending_click_time: Option<f32>,
     classes: Vec<String>,
@@ -272,8 +274,60 @@ impl Element for DraggableElement {
                 }
                 EventResult::Ignored
             }
+            Event::TouchStart { id, position } => {
+                if self.bounds.contains(*position) && self.active_touch.is_none() {
+                    self.active_touch = Some(*id);
+                    self.touch_down_pos = Some(*position);
+                    self.drag_started = false;
+                    ctx.watch_pointer();
+                }
+                EventResult::Ignored
+            }
+            Event::TouchMove { id, position } => {
+                if self.active_touch == Some(*id) {
+                    if let Some(down_pos) = self.touch_down_pos {
+                        if !self.drag_started {
+                            let dist = (position.x - down_pos.x).hypot(position.y - down_pos.y);
+                            if dist > self.threshold.max(8.0) {
+                                self.drag_started = true;
+                                ctx.cursor_position = *position;
+                                let mut data = DragData::new(
+                                    self.drag_type.clone(),
+                                    self.payload.clone(),
+                                    self.id.0,
+                                );
+                                data.label = self.label.clone();
+                                ctx.start_drag(data);
+                                if let Some(ref cb) = self.on_drag_start {
+                                    if let Ok(mut f) = cb.lock() {
+                                        f(self.bounds);
+                                    }
+                                }
+                                return EventResult::Handled;
+                            }
+                        }
+                    }
+                }
+                EventResult::Ignored
+            }
+            Event::TouchEnd { id, .. } => {
+                if self.active_touch == Some(*id) {
+                    self.active_touch = None;
+                    self.touch_down_pos = None;
+                    self.drag_started = false;
+                }
+                EventResult::Ignored
+            }
+            Event::LongPress { .. } | Event::FocusLost => {
+                self.active_touch = None;
+                self.touch_down_pos = None;
+                self.drag_started = false;
+                EventResult::Ignored
+            }
             Event::DragEnd { .. } => {
                 self.mouse_down_pos = None;
+                self.active_touch = None;
+                self.touch_down_pos = None;
                 self.drag_started = false;
                 EventResult::Handled
             }

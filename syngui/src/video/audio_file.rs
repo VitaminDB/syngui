@@ -85,7 +85,6 @@ fn read_meta(ictx: &ffmpeg_next::format::context::Input) -> AudioTrackMeta {
     }
 }
 
-/// Теги, длительность и обложка файла (без воспроизведения).
 pub fn probe_audio(path: &str) -> Result<AudioTrackMeta, VideoError> {
     ffmpeg_next::init().ok();
     let ictx = ffmpeg_next::format::input(&path.to_string())
@@ -94,6 +93,133 @@ pub fn probe_audio(path: &str) -> Result<AudioTrackMeta, VideoError> {
         return Err(VideoError::Other(format!("{path}: нет аудиопотока")));
     }
     Ok(read_meta(&ictx))
+}
+
+pub fn decode_audio_segment(
+    path: &str,
+    start_sec: f64,
+    duration_sec: f64,
+    sample_rate: u32,
+) -> Result<Vec<f32>, VideoError> {
+    ffmpeg_next::init().ok();
+    let target_frames = ((duration_sec.max(0.0)) * sample_rate as f64).round() as usize;
+    if target_frames == 0 || sample_rate == 0 {
+        return Ok(Vec::new());
+    }
+    let mut ictx = ffmpeg_next::format::input(&path.to_string())
+        .map_err(|e| VideoError::Open(format!("{path}: {e}")))?;
+    let stream = ictx
+        .streams()
+        .best(MediaType::Audio)
+        .ok_or_else(|| VideoError::Other(format!("{path}: нет аудиопотока")))?;
+    let idx = stream.index();
+    let tb = stream.time_base();
+    let tb_sec = tb.numerator() as f64 / tb.denominator().max(1) as f64;
+    let mut dec = ffmpeg_next::codec::context::Context::from_parameters(stream.parameters())
+        .map_err(|e| VideoError::DecoderInit(format!("audio params: {e}")))?
+        .decoder()
+        .audio()
+        .map_err(|e| VideoError::DecoderInit(format!("audio decoder: {e}")))?;
+    if start_sec > 0.0 {
+        let ts = (start_sec * AV_TIME_BASE) as i64;
+        let _ = ictx.seek(ts, ..ts);
+    }
+    let mut swr: Option<ResampleCtx> = None;
+    let mut decoded = frame::Audio::empty();
+    let mut skip_until = if start_sec > 0.0 {
+        Some(start_sec)
+    } else {
+        None
+    };
+    let mut pcm: Vec<f32> = Vec::with_capacity(target_frames * 2);
+    let max_samples = target_frames * 2;
+    let mut push_frame = |swr: &mut Option<ResampleCtx>,
+                          f: &mut frame::Audio,
+                          skip: &mut Option<f64>|
+     -> bool {
+        if f.channel_layout().is_empty() {
+            f.set_channel_layout(ChannelLayout::default(f.channels() as i32));
+        }
+        let f = &*f;
+        if swr.is_none() {
+            match ResampleCtx::get(
+                f.format(),
+                f.channel_layout(),
+                f.rate(),
+                Sample::F32(Type::Packed),
+                ChannelLayout::STEREO,
+                sample_rate,
+            ) {
+                Ok(c) => *swr = Some(c),
+                Err(_) => return false,
+            }
+        }
+        let ctx = swr.as_mut().unwrap();
+        let cap = unsafe { ffi::swr_get_out_samples(ctx.as_mut_ptr(), f.samples() as i32) }
+            .max(f.samples() as i32)
+            .max(1);
+        let mut out = frame::Audio::new(
+            Sample::F32(Type::Packed),
+            cap as usize,
+            ChannelLayout::STEREO,
+        );
+        if ctx.run(f, &mut out).is_err() || out.samples() == 0 {
+            return true;
+        }
+        let n = out.samples() * 2;
+        let mut data: &[f32] =
+            unsafe { std::slice::from_raw_parts(out.data(0).as_ptr() as *const f32, n) };
+        if let Some(target) = *skip {
+            let pts = f.pts().map(|p| p as f64 * tb_sec);
+            match pts {
+                Some(t) if t + f.samples() as f64 / f.rate().max(1) as f64 <= target => {
+                    return true;
+                }
+                Some(t) if t < target => {
+                    let drop_frames =
+                        (((target - t) * sample_rate as f64) as usize).min(n / 2);
+                    data = &data[drop_frames * 2..];
+                }
+                _ => {}
+            }
+            *skip = None;
+        }
+        let rem = max_samples.saturating_sub(pcm.len());
+        if rem == 0 {
+            return false;
+        }
+        let take = data.len().min(rem);
+        pcm.extend_from_slice(&data[..take]);
+        pcm.len() < max_samples
+    };
+    let mut packet = ffmpeg_next::Packet::empty();
+    loop {
+        match packet.read(&mut ictx) {
+            Ok(()) => {
+                if packet.stream() != idx {
+                    continue;
+                }
+                if dec.send_packet(&packet).is_err() {
+                    continue;
+                }
+                while dec.receive_frame(&mut decoded).is_ok() {
+                    if !push_frame(&mut swr, &mut decoded, &mut skip_until) {
+                        return Ok(pcm);
+                    }
+                }
+            }
+            Err(ffmpeg_next::Error::Eof) => break,
+            Err(ffmpeg_next::Error::Other { errno }) if errno == 11 => continue,
+            Err(_) => break,
+        }
+    }
+    let _ = dec.send_eof();
+    while dec.receive_frame(&mut decoded).is_ok() {
+        if !push_frame(&mut swr, &mut decoded, &mut skip_until) {
+            break;
+        }
+    }
+    Ok(pcm)
 }
 
 /// Поток декодера: файл с позиции `start_sec` → стерео-чанки в `tx`, пока жив приёмник и не поднят `stop`.

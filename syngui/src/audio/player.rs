@@ -175,18 +175,36 @@ impl AudioPlayer {
         if pcm.is_empty() {
             return Err(AudioError::NoFrames);
         }
-        let state = Arc::new(PlayerState::new_pending());
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
-        let state_thread = state.clone();
-        let join = thread::Builder::new()
-            .name("syngui-audio-prep-mono".into())
-            .spawn(move || run_mono_prep_and_play(state_thread, pcm, sample_rate, stop_rx))
-            .map_err(|e| AudioError::Cpal(format!("spawn prep thread: {e}")))?;
-        Ok(Self {
-            state,
-            stop_tx: Some(stop_tx),
-            join: Some(join),
-        })
+        #[cfg(target_os = "android")]
+        {
+            let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(8);
+            thread::Builder::new()
+                .name("syngui-audio-feed-mono".into())
+                .spawn(move || {
+                    for chunk in pcm.chunks(4096) {
+                        if tx.send(chunk.to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|e| AudioError::Cpal(format!("spawn feed thread: {e}")))?;
+            return super::android_out::start_streaming(rx, sample_rate);
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let state = Arc::new(PlayerState::new_pending());
+            let (stop_tx, stop_rx) = mpsc::channel::<()>();
+            let state_thread = state.clone();
+            let join = thread::Builder::new()
+                .name("syngui-audio-prep-mono".into())
+                .spawn(move || run_mono_prep_and_play(state_thread, pcm, sample_rate, stop_rx))
+                .map_err(|e| AudioError::Cpal(format!("spawn prep thread: {e}")))?;
+            Ok(Self {
+                state,
+                stop_tx: Some(stop_tx),
+                join: Some(join),
+            })
+        }
     }
 
     pub fn start_stereo(interleaved: Arc<[f32]>, sample_rate: u32) -> Result<Self, AudioError> {
@@ -199,20 +217,38 @@ impl AudioPlayer {
                 interleaved.len()
             )));
         }
-        let state = Arc::new(PlayerState::new_pending());
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
-        let state_thread = state.clone();
-        let join = thread::Builder::new()
-            .name("syngui-audio-prep-stereo".into())
-            .spawn(move || {
-                run_stereo_prep_and_play(state_thread, interleaved, sample_rate, stop_rx)
+        #[cfg(target_os = "android")]
+        {
+            let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(8);
+            thread::Builder::new()
+                .name("syngui-audio-feed-stereo".into())
+                .spawn(move || {
+                    for chunk in interleaved.chunks(4096 * 2) {
+                        if tx.send(chunk.to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|e| AudioError::Cpal(format!("spawn feed thread: {e}")))?;
+            return Self::start_streaming_channels(rx, sample_rate, 2);
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let state = Arc::new(PlayerState::new_pending());
+            let (stop_tx, stop_rx) = mpsc::channel::<()>();
+            let state_thread = state.clone();
+            let join = thread::Builder::new()
+                .name("syngui-audio-prep-stereo".into())
+                .spawn(move || {
+                    run_stereo_prep_and_play(state_thread, interleaved, sample_rate, stop_rx)
+                })
+                .map_err(|e| AudioError::Cpal(format!("spawn prep thread: {e}")))?;
+            Ok(Self {
+                state,
+                stop_tx: Some(stop_tx),
+                join: Some(join),
             })
-            .map_err(|e| AudioError::Cpal(format!("spawn prep thread: {e}")))?;
-        Ok(Self {
-            state,
-            stop_tx: Some(stop_tx),
-            join: Some(join),
-        })
+        }
     }
 
     pub fn position(&self) -> f32 {

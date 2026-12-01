@@ -1324,6 +1324,8 @@ impl ElementTree {
         self.handle_event(root_id, &drag_end);
         self.drag_state = None;
         self.mouse_captor = None;
+        self.touch_mouse.clear();
+        self.touch_captors.clear();
         true
     }
 

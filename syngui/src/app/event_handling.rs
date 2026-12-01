@@ -994,19 +994,57 @@ impl AppHandler {
                     self.update_focus_from_click(position);
                 }
                 if let Some(root_id) = self.win.root_id {
-                    let tree = &mut self.win.tree;
-                    let mut dispatch = |e: &Event| tree.handle_event(root_id, e);
+                    let dispatch_drag_move = |tree: &mut crate::widget::ElementTree, pos: Point| {
+                        if let Some(ref mut drag) = tree.drag_state {
+                            drag.current_pos = pos;
+                        }
+                        if let Some(data) = tree.drag_state.as_ref().map(|d| d.data.clone()) {
+                            let drag_move = Event::DragMove {
+                                position: pos,
+                                data,
+                            };
+                            crate::widgets::overlay::drop_area::HIDE_GHOST
+                                .store(false, std::sync::atomic::Ordering::Relaxed);
+                            let accepting = tree.dispatch_drag_event(&drag_move).is_handled();
+                            if let Some(ref mut drag) = tree.drag_state {
+                                drag.accepting = accepting;
+                            }
+                        }
+                    };
                     match touch.phase {
                         winit::event::TouchPhase::Started => {
+                            let tree = &mut self.win.tree;
+                            let mut dispatch = |e: &Event| tree.handle_event(root_id, e);
                             self.win.touch.down(id, position, &mut dispatch);
                         }
                         winit::event::TouchPhase::Moved => {
-                            self.win.touch.motion(id, position, &mut dispatch);
+                            if self.win.tree.drag_state.is_some() {
+                                dispatch_drag_move(&mut self.win.tree, position);
+                            } else {
+                                let tree = &mut self.win.tree;
+                                let mut dispatch = |e: &Event| tree.handle_event(root_id, e);
+                                self.win.touch.motion(id, position, &mut dispatch);
+                                if self.win.tree.drag_state.is_some() {
+                                    dispatch_drag_move(&mut self.win.tree, position);
+                                }
+                            }
                         }
                         winit::event::TouchPhase::Ended => {
-                            self.win.touch.up(id, Some(position), &mut dispatch);
+                            if self.win.tree.drag_state.is_some() {
+                                self.win.tree.end_drag(root_id, position, false);
+                                self.win.touch.cancel(&mut |_| crate::input::EventResult::Ignored);
+                            } else {
+                                let tree = &mut self.win.tree;
+                                let mut dispatch = |e: &Event| tree.handle_event(root_id, e);
+                                self.win.touch.up(id, Some(position), &mut dispatch);
+                            }
                         }
                         winit::event::TouchPhase::Cancelled => {
+                            if self.win.tree.drag_state.is_some() {
+                                self.win.tree.end_drag(root_id, position, true);
+                            }
+                            let tree = &mut self.win.tree;
+                            let mut dispatch = |e: &Event| tree.handle_event(root_id, e);
                             self.win.touch.cancel(&mut dispatch);
                         }
                     }

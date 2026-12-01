@@ -661,6 +661,9 @@ impl GestureDetectorElement {
                     }
                     self.pinch = Some(p);
                 }
+                if self.fingers.len() == 1 && !self.wants_pan() && self.on_press.is_none() {
+                    return EventResult::Ignored;
+                }
                 EventResult::Handled
             }
             Event::TouchMove { id, position } => {
