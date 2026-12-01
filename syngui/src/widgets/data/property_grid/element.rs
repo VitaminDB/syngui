@@ -660,6 +660,14 @@ impl PropertyGridElement {
         self.edit_preferred_x = None;
     }
 
+    fn show_edit_keyboard(&self, row: usize, ctx: &mut EventContext) {
+        let numeric = self.properties.get(row).is_some_and(|p| {
+            matches!(p.value, PropertyValue::Number(_) | PropertyValue::Range { .. })
+        });
+        ctx.set_numeric_keyboard(numeric);
+        ctx.set_virtual_keyboard_visible(true);
+    }
+
     fn start_edit(&mut self, idx: usize) {
         if idx >= self.properties.len() {
             return;
@@ -1649,9 +1657,9 @@ impl Element for PropertyGridElement {
                     return EventResult::Handled;
                 }
                 if let Some((row, _, _, moved)) = self.range_drag.take() {
-                    // щелчок без протяжки — ввод числа
                     if !moved {
                         self.start_edit(row);
+                        self.show_edit_keyboard(row, ctx);
                     }
                     ctx.request_paint();
                     return EventResult::Handled;
@@ -1852,7 +1860,6 @@ impl Element for PropertyGridElement {
                         }
 
                         if self.editing_row == Some(row_idx) {
-                            // клик внутри уже редактируемого поля: ставим каретку в точку клика
                             let hit = self.hit_test_edit_pos(row_idx, *position);
                             if ctx.modifiers.shift {
                                 if self.edit_sel_anchor.is_none() {
@@ -1865,6 +1872,7 @@ impl Element for PropertyGridElement {
                             self.edit_selecting = true;
                             self.edit_preferred_x = None;
                             self.ensure_edit_cursor_visible();
+                            self.show_edit_keyboard(row_idx, ctx);
                             ctx.request_paint();
                             return EventResult::Handled;
                         }
@@ -1877,6 +1885,7 @@ impl Element for PropertyGridElement {
                         self.edit_sel_anchor = Some(hit);
                         self.edit_selecting = true;
                         self.ensure_edit_cursor_visible();
+                        self.show_edit_keyboard(row_idx, ctx);
                         ctx.request_paint();
                         return EventResult::Handled;
                     }
@@ -1884,6 +1893,7 @@ impl Element for PropertyGridElement {
 
                 if self.editing_row.is_some() {
                     self.commit_edit();
+                    ctx.set_virtual_keyboard_visible(false);
                     ctx.request_paint();
                 }
                 EventResult::Handled
@@ -2267,6 +2277,7 @@ impl Element for PropertyGridElement {
                             self.sync_live_multiline(ctx);
                         } else {
                             self.commit_edit();
+                            ctx.set_virtual_keyboard_visible(false);
                         }
                         ctx.request_paint();
                         EventResult::Handled
@@ -2278,6 +2289,7 @@ impl Element for PropertyGridElement {
             Event::FocusLost => {
                 if self.editing_row.is_some() {
                     self.commit_edit();
+                    ctx.set_virtual_keyboard_visible(false);
                     ctx.request_paint();
                 }
                 if self.color_picker_row.is_some() {

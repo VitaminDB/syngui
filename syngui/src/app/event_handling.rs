@@ -1025,6 +1025,7 @@ impl AppHandler {
                                 let mut dispatch = |e: &Event| tree.handle_event(root_id, e);
                                 self.win.touch.motion(id, position, &mut dispatch);
                                 if self.win.tree.drag_state.is_some() {
+                                    self.win.touch.cancel(&mut |_| crate::input::EventResult::Ignored);
                                     dispatch_drag_move(&mut self.win.tree, position);
                                 }
                             }

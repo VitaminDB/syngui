@@ -288,7 +288,7 @@ impl Element for DraggableElement {
                     if let Some(down_pos) = self.touch_down_pos {
                         if !self.drag_started {
                             let dist = (position.x - down_pos.x).hypot(position.y - down_pos.y);
-                            if dist > self.threshold.max(8.0) {
+                            if dist > self.threshold.max(6.0) {
                                 self.drag_started = true;
                                 ctx.cursor_position = *position;
                                 let mut data = DragData::new(
@@ -305,6 +305,7 @@ impl Element for DraggableElement {
                                 }
                                 return EventResult::Handled;
                             }
+                            ctx.watch_pointer();
                         }
                     }
                 }
