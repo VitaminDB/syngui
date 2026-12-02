@@ -1306,34 +1306,30 @@ impl Element for PropertyGridElement {
                         list.pop_clip();
                     }
                     PropertyValue::Bool(b) => {
+                        // переключатель без подписи «true/false»: состояние видно по положению
                         list.push_clip(value_clip);
-                        let check_rect = Rect::new(
-                            Point::new(value_x + 8.0, y + (rh - 16.0) / 2.0),
-                            Size::new(16.0, 16.0),
-                        );
-                        let check_bg = if *b { primary } else { bg };
-                        list.push_rect_bordered(
-                            check_rect,
-                            check_bg,
-                            [3.0; 4],
-                            Border::new(1.0, border_color),
-                        );
+                        let track = Rect::new(Point::new(value_x + 8.0, y + (rh - 16.0) / 2.0), Size::new(30.0, 16.0));
                         if *b {
-                            list.push_text_centered("\u{2713}", check_rect, bg, 11.0);
+                            list.push_rect(track, primary, [8.0; 4]);
+                        } else {
+                            list.push_rect_bordered(track, fg.with_alpha(0.10), [8.0; 4], Border::new(1.0, border_color));
                         }
-                        let text_rect = Rect::new(
-                            Point::new(value_x + 30.0, y + (rh - 13.0) / 2.0),
-                            Size::new((value_w - 38.0).max(1.0), 14.0),
-                        );
-                        list.push_text_singleline(&prop.value.display(), text_rect, fg, 12.0, TextAlign::LEFT, weight);
+                        let kx = if *b { track.origin.x + 16.0 } else { track.origin.x + 2.0 };
+                        let knob = Rect::new(Point::new(kx, track.origin.y + 2.0), Size::new(12.0, 12.0));
+                        list.push_rect(knob, if *b { bg } else { fg.with_alpha(0.7) }, [6.0; 4]);
                         list.pop_clip();
                     }
                     PropertyValue::Range { value, min, max, .. } => {
                         list.push_clip(value_clip);
                         // полоса заполнения: доля значения в пределах
                         let frac = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) as f32 } else { 0.0 };
-                        let bar = Rect::new(Point::new(value_x + 2.0, y + 3.0), Size::new((value_w - 4.0) * frac, rh - 6.0));
-                        list.push_rect(bar, primary.with_alpha(if self.range_drag.map(|d| d.0) == Some(row_idx) { 0.35 } else { 0.2 }), [3.0; 4]);
+                        // ползунок — тонкой полосой снизу (дорожка + заполнение): заливка во
+                        // всю высоту поля читалась как частичное выделение текста
+                        let dragging = self.range_drag.map(|d| d.0) == Some(row_idx);
+                        let track = Rect::new(Point::new(value_x + 4.0, y + rh - 6.0), Size::new((value_w - 8.0).max(1.0), 3.0));
+                        list.push_rect(track, fg.with_alpha(0.10), [1.5; 4]);
+                        let bar = Rect::new(track.origin, Size::new(track.size.width * frac, 3.0));
+                        list.push_rect(bar, primary.with_alpha(if dragging { 1.0 } else { 0.75 }), [1.5; 4]);
                         list.push_text_singleline(&prop.value.display(), value_rect, fg, 12.0, TextAlign::LEFT, weight);
                         list.pop_clip();
                     }
@@ -1341,14 +1337,20 @@ impl Element for PropertyGridElement {
                         let br = Rect::new(Point::new(value_x + 4.0, y + 3.0), Size::new((value_w - 8.0).max(1.0), rh - 6.0));
                         let hot = self.hover_row == Some(row_idx);
                         list.push_rect_bordered(br, if hot { primary.with_alpha(0.18) } else { fg.with_alpha(0.06) }, [5.0; 4], Border::new(1.0, border_color));
-                        list.push_text_centered(label, br, fg, 12.0);
+                        // подпись кнопки — в одну строку (в узкой колонке не переносится на 3 строки)
+                        list.push_clip(br);
+                        let tr = Rect::new(Point::new(br.origin.x + 6.0, br.origin.y + (br.size.height - 14.0) / 2.0), Size::new((br.size.width - 12.0).max(1.0), 14.0));
+                        list.push_text_singleline(label, tr, fg, 12.0, TextAlign::CENTER, weight);
+                        list.pop_clip();
                     }
                     PropertyValue::Choice(..) => {
                         list.push_clip(value_clip);
                         let tr = Rect::new(value_rect.origin, Size::new((value_w - 30.0).max(1.0), 14.0));
                         list.push_text_singleline(&prop.value.display(), tr, fg, 12.0, TextAlign::LEFT, weight);
                         let ar = Rect::new(Point::new(value_x + value_w - 22.0, y), Size::new(16.0, rh));
-                        list.push_text_centered("\u{25BE}", ar, fg.with_alpha(0.5), 11.0);
+                        // шеврон линиями: глиф ▾ в части шрифтов выглядит точкой
+                        let (cx, cy) = (ar.origin.x + ar.size.width / 2.0, ar.origin.y + ar.size.height / 2.0);
+                        list.push_line_strip(vec![[cx - 4.0, cy - 2.0], [cx, cy + 2.0], [cx + 4.0, cy - 2.0]], fg.with_alpha(0.6), 1.5);
                         list.pop_clip();
                     }
                     _ => {
