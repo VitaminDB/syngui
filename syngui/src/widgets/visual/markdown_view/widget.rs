@@ -1315,6 +1315,32 @@ impl StyledElement for MarkdownViewElement {
     fn apply_style(&mut self, style: &ComputedStyle) {
         if let Some(c) = style.color() {
             self.style.text_color = mss_color_to_core(c);
+            // Тёмная тема (светлый текст): цвета по умолчанию рассчитаны на
+            // светлый фон — светлые полосы таблиц с белым текстом и тёмные
+            // заголовки не читаются. Выводим их из цвета текста; явные
+            // `--md-*` ниже по-прежнему перекрывают.
+            let t = self.style.text_color;
+            let lum = 0.2126 * t.r + 0.7152 * t.g + 0.0722 * t.b;
+            if lum > 0.5 {
+                self.style.heading_color = t;
+                self.style.table_header_bg = t.with_alpha(0.10);
+                self.style.table_header_color = t;
+                self.style.table_stripe_bg = t.with_alpha(0.04);
+                self.style.table_border_color = t.with_alpha(0.16);
+                self.style.code_bg = t.with_alpha(0.10);
+                self.style.code_color = t;
+                self.style.code_block_bg = t.with_alpha(0.06);
+                self.style.code_block_color = t;
+                self.style.quote_bg = t.with_alpha(0.05);
+                self.style.quote_text_color = t.with_alpha(0.85);
+                self.style.quote_border_color = t.with_alpha(0.25);
+                self.style.hr_color = t.with_alpha(0.16);
+                self.style.bullet_color = t.with_alpha(0.7);
+                self.style.footnote_color = t.with_alpha(0.7);
+                self.style.footnote_divider_color = t.with_alpha(0.16);
+                self.style.image_placeholder_bg = t.with_alpha(0.06);
+                self.style.image_placeholder_color = t.with_alpha(0.6);
+            }
         }
         // Явный `font-size` из каскада. Раньше проверка `!= 16.0` (значение по
         // умолчанию) не давала задать ровно 16px.

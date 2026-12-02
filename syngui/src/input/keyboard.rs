@@ -76,6 +76,22 @@ pub enum Key {
     MediaFastForward,
     /// Клавиша «меню»/ContextMenu.
     ContextMenu,
+    /// Знаки основной клавиатуры (физическое положение, раскладка не важна):
+    /// `-`, `=`, `[`, `]`, `,`, `.`, `/`, `;`, `'`, `` ` ``, `\`.
+    Minus,
+    Equal,
+    BracketLeft,
+    BracketRight,
+    Comma,
+    Period,
+    Slash,
+    Semicolon,
+    Quote,
+    Backquote,
+    Backslash,
+    /// `+` и `-` цифрового блока.
+    NumpadAdd,
+    NumpadSubtract,
     Unknown(u32),
 }
 
@@ -84,7 +100,7 @@ impl Key {
     /// фокусе забирает её `KeyDown` себе, иначе он всплывал к глобальным
     /// хоткеям (пробел — «пуск», S — «разрезать») посреди набора.
     pub fn types_text(self) -> bool {
-        matches!(self, Key::A | Key::B | Key::C | Key::D | Key::E | Key::F | Key::G | Key::H | Key::I | Key::J | Key::K | Key::L | Key::M | Key::N | Key::O | Key::P | Key::Q | Key::R | Key::S | Key::T | Key::U | Key::V | Key::W | Key::X | Key::Y | Key::Z | Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9 | Key::Space | Key::Unknown(_))
+        matches!(self, Key::A | Key::B | Key::C | Key::D | Key::E | Key::F | Key::G | Key::H | Key::I | Key::J | Key::K | Key::L | Key::M | Key::N | Key::O | Key::P | Key::Q | Key::R | Key::S | Key::T | Key::U | Key::V | Key::W | Key::X | Key::Y | Key::Z | Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9 | Key::Space | Key::Minus | Key::Equal | Key::BracketLeft | Key::BracketRight | Key::Comma | Key::Period | Key::Slash | Key::Semicolon | Key::Quote | Key::Backquote | Key::Backslash | Key::NumpadAdd | Key::NumpadSubtract | Key::Unknown(_))
     }
 }
 
