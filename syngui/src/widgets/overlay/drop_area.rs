@@ -360,6 +360,9 @@ impl Element for DropAreaElement {
                 if self.accepts(&data.drag_type)
                     && (self.accept_at.is_none() || self.takes(*position))
                 {
+                    if self.hide_ghost {
+                        HIDE_GHOST.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     self.drag_over = true;
                     if let Some(ref cb) = self.on_drag_enter {
                         if let Ok(mut f) = cb.lock() {
@@ -392,9 +395,6 @@ impl Element for DropAreaElement {
             }
             Event::Drop { position, data } => {
                 if self.takes(*position) && self.accepts(&data.drag_type) {
-                    if self.hide_ghost {
-                        HIDE_GHOST.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
                     self.drag_over = false;
                     if let Some(ref cb) = self.on_drag_leave {
                         if let Ok(mut f) = cb.lock() {
@@ -420,6 +420,9 @@ impl Element for DropAreaElement {
             }
             Event::DragMove { position, data } => {
                 if self.takes(*position) && self.accepts(&data.drag_type) {
+                    if self.hide_ghost {
+                        HIDE_GHOST.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     if !self.drag_over {
                         self.drag_over = true;
                         if let Some(ref cb) = self.on_drag_enter {
