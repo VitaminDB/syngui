@@ -18,6 +18,8 @@ pub type BackgroundCallback = Arc<dyn Fn(Point, Point) + Send + Sync>;
 
 pub type PanFilter = Arc<dyn Fn(Point) -> bool + Send + Sync>;
 
+pub type BoxSelectCallback = Arc<dyn Fn(Rect, bool) + Send + Sync>;
+
 pub struct PanZoomViewport {
     pub child: Option<Box<dyn Widget>>,
     pub pan: Option<RwSignal<Point>>,
@@ -30,6 +32,7 @@ pub struct PanZoomViewport {
     pub pan_button: MouseButton,
     pub on_background_click: Option<BackgroundCallback>,
     pub on_background_context_menu: Option<BackgroundCallback>,
+    pub on_box_select: Option<BoxSelectCallback>,
     pub pan_filter: Option<PanFilter>,
     pub classes: Vec<String>,
 }
@@ -48,9 +51,15 @@ impl PanZoomViewport {
             pan_button: MouseButton::Middle,
             on_background_click: None,
             on_background_context_menu: None,
+            on_box_select: None,
             pan_filter: None,
             classes: Vec::new(),
         }
+    }
+
+    pub fn on_box_select(mut self, cb: impl Fn(Rect, bool) + Send + Sync + 'static) -> Self {
+        self.on_box_select = Some(Arc::new(cb));
+        self
     }
 
     pub fn pan_filter(mut self, filter: impl Fn(Point) -> bool + Send + Sync + 'static) -> Self {
@@ -143,10 +152,12 @@ impl Widget for PanZoomViewport {
             pan_button: self.pan_button,
             on_background_click: self.on_background_click.clone(),
             on_background_context_menu: self.on_background_context_menu.clone(),
+            on_box_select: self.on_box_select.clone(),
             pan_filter: self.pan_filter.clone(),
             pan_drag_start: None,
             lmb_pan_pending: None,
             lmb_pan_drag: None,
+            box_drag: None,
             classes: self.classes.clone(),
             dirty_flags: DirtyFlags::LAYOUT | DirtyFlags::RENDER,
             mss: MssFields::new(),
@@ -202,10 +213,12 @@ pub struct PanZoomViewportElement {
     pan_button: MouseButton,
     on_background_click: Option<BackgroundCallback>,
     on_background_context_menu: Option<BackgroundCallback>,
+    on_box_select: Option<BoxSelectCallback>,
     pan_filter: Option<PanFilter>,
     pan_drag_start: Option<(Point, Point)>,
     lmb_pan_pending: Option<(Point, Point)>,
     lmb_pan_drag: Option<(Point, Point)>,
+    box_drag: Option<(Point, Point)>,
     classes: Vec<String>,
     dirty_flags: DirtyFlags,
     mss: MssFields,
@@ -281,6 +294,7 @@ impl Element for PanZoomViewportElement {
             self.pan_filter = w.pan_filter.clone();
             self.on_background_click = w.on_background_click.clone();
             self.on_background_context_menu = w.on_background_context_menu.clone();
+            self.on_box_select = w.on_box_select.clone();
             self.mark_dirty(DirtyFlags::RENDER);
         }
         if let Some(s) = self.pan {
@@ -332,6 +346,21 @@ impl Element for PanZoomViewportElement {
 
     fn post_build_display_list(&self, list: &mut DisplayList, _clip: Rect) {
         list.pop_transform();
+        if let Some((a, b)) = self.box_drag {
+            let x0 = a.x.min(b.x);
+            let y0 = a.y.min(b.y);
+            let w = (a.x - b.x).abs();
+            let h = (a.y - b.y).abs();
+            if w > 1.0 || h > 1.0 {
+                let r = Rect::new(Point::new(x0, y0), Size::new(w.max(1.0), h.max(1.0)));
+                list.push_rect_bordered(
+                    r,
+                    Color::from_srgb(64, 156, 255, 0.16),
+                    [2.0; 4],
+                    crate::render::Border { width: 1.0, color: Color::from_srgb(96, 178, 255, 0.85) },
+                );
+            }
+        }
         list.pop_clip();
     }
 
@@ -360,6 +389,21 @@ impl Element for PanZoomViewportElement {
                 EventResult::Handled
             }
             Event::MouseMove(pos) => {
+                if let Some((start_screen, cur_screen)) = &mut self.box_drag {
+                    *cur_screen = *pos;
+                    let s = *start_screen;
+                    if let Some(cb) = &self.on_box_select {
+                        let w0 = self.screen_to_world(s);
+                        let w1 = self.screen_to_world(*pos);
+                        let r = Rect::new(
+                            Point::new(w0.x.min(w1.x), w0.y.min(w1.y)),
+                            Size::new((w0.x - w1.x).abs(), (w0.y - w1.y).abs()),
+                        );
+                        cb(r, false);
+                    }
+                    self.mark_dirty(DirtyFlags::RENDER);
+                    return EventResult::Handled;
+                }
                 if let Some((start_screen, start_pan)) = self.pan_drag_start {
                     let dx = pos.x - start_screen.x;
                     let dy = pos.y - start_screen.y;
@@ -413,6 +457,19 @@ impl Element for PanZoomViewportElement {
                 button: MouseButton::Left,
                 position,
             } => {
+                if let Some((start_screen, _)) = self.box_drag.take() {
+                    if let Some(cb) = &self.on_box_select {
+                        let w0 = self.screen_to_world(start_screen);
+                        let w1 = self.screen_to_world(*position);
+                        let r = Rect::new(
+                            Point::new(w0.x.min(w1.x), w0.y.min(w1.y)),
+                            Size::new((w0.x - w1.x).abs(), (w0.y - w1.y).abs()),
+                        );
+                        cb(r, true);
+                    }
+                    self.mark_dirty(DirtyFlags::RENDER);
+                    return EventResult::Handled;
+                }
                 if self.lmb_pan_drag.take().is_some() {
                     ctx.set_cursor(CursorIcon::Default);
                     return EventResult::Handled;
@@ -440,6 +497,12 @@ impl Element for PanZoomViewportElement {
                     if !filter(world) {
                         return EventResult::Ignored;
                     }
+                }
+                if self.on_box_select.is_some() && crate::input::current_modifiers().ctrl {
+                    self.box_drag = Some((*position, *position));
+                    ctx.capture();
+                    self.mark_dirty(DirtyFlags::RENDER);
+                    return EventResult::Handled;
                 }
                 self.lmb_pan_pending = Some((*position, self.current_pan));
                 ctx.capture();
