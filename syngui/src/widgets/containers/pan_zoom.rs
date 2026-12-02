@@ -338,9 +338,14 @@ impl Element for PanZoomViewportElement {
 
         list.push_clip(self.bounds);
 
-        let t = Transform::scale(self.current_zoom, self.current_zoom).then(
-            &Transform::translation(self.current_pan.x, self.current_pan.y),
-        );
+        // экран = начало вьюпорта + мир × масштаб + сдвиг — та же модель, что у
+        // сетки, `screen_to_world` и масштаба вокруг курсора. Масштаб вокруг
+        // начала окна (а не вьюпорта) уводил содержимое на V·(z−1): «Вписать»
+        // промахивался, а колесо масштабировало не вокруг курсора.
+        let v = self.bounds.origin;
+        let t = Transform::translation(-v.x, -v.y)
+            .then(&Transform::scale(self.current_zoom, self.current_zoom))
+            .then(&Transform::translation(v.x + self.current_pan.x, v.y + self.current_pan.y));
         list.push_transform(t);
     }
 
@@ -593,7 +598,10 @@ impl Element for PanZoomViewportElement {
     }
 
     fn scroll_offset(&self) -> Point {
-        Point::new(-self.current_pan.x, -self.current_pan.y)
+        // обратное к отрисовке: окно = (экран + scroll) / масштаб
+        let v = self.bounds.origin;
+        let k = 1.0 - self.current_zoom;
+        Point::new(-self.current_pan.x - v.x * k, -self.current_pan.y - v.y * k)
     }
 
     fn event_scale(&self) -> f32 {

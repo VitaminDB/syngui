@@ -1720,6 +1720,29 @@ mod tests {
         );
     }
 
+    /// Вьюпорт не в начале окна: отрисовка, события и `screen_to_world`
+    /// в одной модели — экран = начало вьюпорта + мир × масштаб + сдвиг.
+    #[test]
+    fn hit_test_viewport_offset_in_window() {
+        let (spy, log) = SpyTarget::new(Size::new(600.0, 500.0));
+        let viewport = PanZoomViewport::new()
+            .pan(use_signal(Point::new(10.0, 20.0)))
+            .zoom(use_signal(2.0_f32))
+            .zoom_range(0.1, 10.0)
+            .child(spy);
+        let padded = crate::widgets::Padding::symmetric(100.0, 50.0).child(viewport);
+        let (mut tree, root_id, _w) = build_and_layout(Box::new(padded));
+        // мир (60, 40) → экран (100 + 10 + 120, 50 + 20 + 80)
+        click_at(&mut tree, root_id, 230.0, 150.0);
+        let pos = log.lock().unwrap().expect("spy must receive MouseDown");
+        assert!(
+            (pos.x - 160.0).abs() < 1e-3 && (pos.y - 90.0).abs() < 1e-3,
+            "expected layout (100+60, 50+40), got ({}, {})",
+            pos.x,
+            pos.y
+        );
+    }
+
     #[test]
     fn regression_zoom_one_with_pan() {
         let (widget, log) = make_panzoom_with_spy(1.0, Point::new(50.0, 30.0));
