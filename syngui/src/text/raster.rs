@@ -149,26 +149,90 @@ fn normalized_wght(font: FontRef<'_>, weight: u16) -> Vec<i16> {
     }
 }
 
-struct PlacedGlyph {
-    x: f32,
-    y: f32,
-    width: u32,
-    height: u32,
-    data: Vec<u8>,
+/// Растеризованный глиф одного символа в координатах относительно точки якоря.
+#[derive(Clone, Debug, Default)]
+pub struct PlacedGlyph {
+    /// Индекс символа в `text.chars()` (переводы строк тоже считаются).
+    pub char_index: usize,
+    /// Номер строки.
+    pub line: usize,
+    pub x: f32,
+    pub y: f32,
+    pub width: u32,
+    pub height: u32,
+    /// Маска покрытия `width × height` (0..255).
+    pub data: Vec<u8>,
+}
+
+/// Раскладка текста по глифам: каждый символ отдельно, плюс опорная рамка,
+/// по которой [`rasterize_text`] строит маску (`origin_*` — левый верхний угол
+/// маски относительно якоря, `offset_*` — смещение маски при выводе).
+#[derive(Clone, Debug, Default)]
+pub struct GlyphLayout {
+    pub glyphs: Vec<PlacedGlyph>,
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub width: u32,
+    pub height: u32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    /// Число символов в тексте (включая переводы строк).
+    pub char_count: usize,
 }
 
 /// Растеризовать многострочный текст в альфа-маску с антиалиасингом.
 pub fn rasterize_text(text: &str, opts: &TextRasterOpts<'_>) -> RasterizedText {
-    if text.is_empty() || opts.size_px <= 0.5 {
+    let layout = layout_text_glyphs(text, opts);
+    if layout.glyphs.is_empty() {
         return RasterizedText::default();
+    }
+    let (w, h) = (layout.width, layout.height);
+    let mut alpha = vec![0u8; (w * h) as usize];
+    for g in &layout.glyphs {
+        let ix = (g.x - layout.origin_x).round() as i32;
+        let iy = (g.y - layout.origin_y).round() as i32;
+        for row in 0..g.height as i32 {
+            let dy = iy + row;
+            if dy < 0 || dy >= h as i32 {
+                continue;
+            }
+            let src_off = (row as u32 * g.width) as usize;
+            let dst_off = (dy as u32 * w) as usize;
+            for col in 0..g.width as i32 {
+                let dx = ix + col;
+                if dx < 0 || dx >= w as i32 {
+                    continue;
+                }
+                let sa = g.data[src_off + col as usize];
+                let d = &mut alpha[dst_off + dx as usize];
+                if sa > *d {
+                    *d = sa;
+                }
+            }
+        }
+    }
+    RasterizedText {
+        width: w,
+        height: h,
+        alpha,
+        offset_x: layout.offset_x,
+        offset_y: layout.offset_y,
+    }
+}
+
+/// Разложить многострочный текст на растеризованные глифы (для посимвольной
+/// анимации: сдвиг, прозрачность, масштаб каждого символа отдельно).
+pub fn layout_text_glyphs(text: &str, opts: &TextRasterOpts<'_>) -> GlyphLayout {
+    if text.is_empty() || opts.size_px <= 0.5 {
+        return GlyphLayout::default();
     }
     let primary = resolve_font(opts.family, opts.weight, opts.italic);
     let fallback = resolve_fallback(opts.weight, opts.italic);
     let Some(main_blob) = primary.as_ref().or(fallback.as_ref()) else {
-        return RasterizedText::default();
+        return GlyphLayout::default();
     };
     let Some(main_font) = main_blob.font_ref() else {
-        return RasterizedText::default();
+        return GlyphLayout::default();
     };
 
     let main_coords = normalized_wght(main_font, opts.weight);
@@ -200,6 +264,7 @@ pub fn rasterize_text(text: &str, opts: &TextRasterOpts<'_>) -> RasterizedText {
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
 
+    let mut char_base = 0usize;
     for (li, line) in lines.iter().enumerate() {
         let baseline_y = top_y + ascent + li as f32 * line_h;
         let chars: Vec<char> = line.chars().collect();
@@ -243,7 +308,7 @@ pub fn rasterize_text(text: &str, opts: &TextRasterOpts<'_>) -> RasterizedText {
             -line_w * 0.5
         };
 
-        for ((use_fb, gid), step) in chosen.into_iter().zip(advances.into_iter()) {
+        for (ci, ((use_fb, gid), step)) in chosen.into_iter().zip(advances.into_iter()).enumerate() {
             let (font, coords) = if use_fb {
                 (fb_font.unwrap(), fb_coords.as_slice())
             } else {
@@ -270,6 +335,8 @@ pub fn rasterize_text(text: &str, opts: &TextRasterOpts<'_>) -> RasterizedText {
                         max_x = max_x.max(gx + gw as f32);
                         max_y = max_y.max(gy + gh as f32);
                         placed.push(PlacedGlyph {
+                            char_index: char_base + ci,
+                            line: li,
                             x: gx,
                             y: gy,
                             width: gw,
@@ -281,42 +348,17 @@ pub fn rasterize_text(text: &str, opts: &TextRasterOpts<'_>) -> RasterizedText {
             }
             pen_x += step;
         }
+        char_base += chars.len() + 1;
     }
 
     if placed.is_empty() || !min_x.is_finite() {
-        return RasterizedText::default();
+        return GlyphLayout::default();
     }
 
     let ox = min_x.floor();
     let oy = min_y.floor();
     let w = (max_x.ceil() - ox).max(1.0) as u32;
     let h = (max_y.ceil() - oy).max(1.0) as u32;
-    let mut alpha = vec![0u8; (w * h) as usize];
-
-    for g in placed {
-        let ix = (g.x - ox).round() as i32;
-        let iy = (g.y - oy).round() as i32;
-        for row in 0..g.height as i32 {
-            let dy = iy + row;
-            if dy < 0 || dy >= h as i32 {
-                continue;
-            }
-            let src_off = (row as u32 * g.width) as usize;
-            let dst_off = (dy as u32 * w) as usize;
-            for col in 0..g.width as i32 {
-                let dx = ix + col;
-                if dx < 0 || dx >= w as i32 {
-                    continue;
-                }
-                let sa = g.data[src_off + col as usize];
-                let d = &mut alpha[dst_off + dx as usize];
-                if sa > *d {
-                    *d = sa;
-                }
-            }
-        }
-    }
-
     let offset_y = if opts.v_align > 0.3 {
         0.0
     } else if opts.v_align < -0.3 {
@@ -325,12 +367,15 @@ pub fn rasterize_text(text: &str, opts: &TextRasterOpts<'_>) -> RasterizedText {
         -(h as f32) * 0.5
     };
 
-    RasterizedText {
+    GlyphLayout {
+        glyphs: placed,
+        origin_x: ox,
+        origin_y: oy,
         width: w,
         height: h,
-        alpha,
         offset_x: ox,
         offset_y,
+        char_count: text.chars().count(),
     }
 }
 
@@ -368,5 +413,11 @@ mod tests {
         );
         assert!(wide.width > tight.width, "wide={} tight={}", wide.width, tight.width);
         assert_eq!(rasterize_text("", &TextRasterOpts::default()).width, 0);
+
+        let lay = layout_text_glyphs("AB\nC", &TextRasterOpts { size_px: 48.0, ..Default::default() });
+        let idx: Vec<usize> = lay.glyphs.iter().map(|g| g.char_index).collect();
+        assert_eq!(idx, vec![0, 1, 3]);
+        assert_eq!(lay.char_count, 4);
+        assert_eq!(lay.glyphs[2].line, 1);
     }
 }
