@@ -317,12 +317,20 @@ pub fn rasterize_text(text: &str, opts: &TextRasterOpts<'_>) -> RasterizedText {
         }
     }
 
+    let offset_y = if opts.v_align > 0.3 {
+        0.0
+    } else if opts.v_align < -0.3 {
+        -(h as f32)
+    } else {
+        oy
+    };
+
     RasterizedText {
         width: w,
         height: h,
         alpha,
         offset_x: ox,
-        offset_y: oy,
+        offset_y,
     }
 }
 
