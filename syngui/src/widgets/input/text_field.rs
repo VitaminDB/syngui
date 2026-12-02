@@ -1056,6 +1056,21 @@ impl Element for TextFieldElement {
 
         let placeholder_color = crate::theme_fallback::placeholder_color(fg);
 
+        // в фокусе подсказка тоже видна, пока ничего не введено (поле палитры
+        // получает фокус сразу — иначе подсказки не видно никогда); курсор поверх
+        if self.text.is_empty() && self.focused && self.preedit_text.is_none() && !self.placeholder.is_empty() {
+            let placeholder_rect = Rect::new(Point::new(text_left, text_y), Size::new(text_w, text_height));
+            list.push_text_styled(
+                &self.placeholder,
+                placeholder_rect,
+                placeholder_color,
+                font_size,
+                TextAlign::DEFAULT,
+                TextDecoration::None,
+                font_weight,
+                self.mss.font_family.clone(),
+            );
+        }
         if self.text.is_empty() && !self.focused {
             let placeholder_rect = Rect::new(
                 Point::new(text_left, text_y),
