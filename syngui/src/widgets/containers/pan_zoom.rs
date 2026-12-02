@@ -345,6 +345,7 @@ impl Element for PanZoomViewportElement {
                 if !self.bounds.contains(*position) {
                     return EventResult::Ignored;
                 }
+                self.refresh_state();
                 self.apply_zoom(*delta, *position);
                 ctx.capture();
                 EventResult::Handled
@@ -352,6 +353,7 @@ impl Element for PanZoomViewportElement {
             Event::MouseDown { button, position }
                 if *button == self.pan_button && self.bounds.contains(*position) =>
             {
+                self.refresh_state();
                 self.pan_drag_start = Some((*position, self.current_pan));
                 ctx.set_cursor(CursorIcon::Grabbing);
                 ctx.capture();
@@ -432,6 +434,7 @@ impl Element for PanZoomViewportElement {
                 button: MouseButton::Left,
                 position,
             } if self.bounds.contains(*position) => {
+                self.refresh_state();
                 if let Some(filter) = &self.pan_filter {
                     let world = self.screen_to_world(*position);
                     if !filter(world) {

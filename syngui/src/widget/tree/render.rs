@@ -198,8 +198,12 @@ impl ElementTree {
                         && child_cull.size.height > 0.0
                     {
                         if let Some(child_node) = self.elements.get_by_idx(child_idx) {
+                            let can_overflow = !child_node.element.clip_content()
+                                && (matches!(child_node.hint_cache, LayoutHint::Stack { .. } | LayoutHint::PanZoom)
+                                    || matches!(child_node.element.element_type_name(), "Reactive" | "Canvas"));
                             let cb = child_node.element.bounds();
-                            if cb.size.width > 0.0
+                            if !can_overflow
+                                && cb.size.width > 0.0
                                 && cb.size.height > 0.0
                                 && !cb.intersects(&child_cull)
                             {
