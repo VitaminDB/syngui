@@ -322,7 +322,7 @@ pub fn rasterize_text(text: &str, opts: &TextRasterOpts<'_>) -> RasterizedText {
     } else if opts.v_align < -0.3 {
         -(h as f32)
     } else {
-        oy
+        -(h as f32) * 0.5
     };
 
     RasterizedText {
