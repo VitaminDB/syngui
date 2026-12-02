@@ -874,6 +874,12 @@ impl Element for ScrollViewElement {
                 EventResult::Handled
             }
 
+            // Без фокуса окно рассылает клавиши всем: стрелки и Home/End
+            // берёт только прокрутка под указателем, иначе первая же
+            // прокручиваемая панель отнимала их у горячих клавиш приложения.
+            Event::KeyDown(_) if !ctx.via_focus() && !self.bounds.contains(ctx.cursor_position) => {
+                EventResult::Ignored
+            }
             Event::KeyDown(key) => {
                 let vp_h = self.bounds.size.height;
                 let result = self.handle_key(key, vp_h, ctx);
@@ -1605,6 +1611,24 @@ mod tests {
             button: MouseButton::Left,
             position: Point::new(500.0, 300.0),
         }));
+    }
+
+    /// Клавиши общей рассылки (без фокуса) прокрутка берёт, только когда
+    /// указатель над ней; по цепочке фокуса — всегда.
+    #[test]
+    fn broadcast_keys_need_pointer_over() {
+        let mut el = element(false, Size::new(1000.0, 600.0), Size::new(1000.0, 2000.0));
+        el.set_position(Point::new(0.0, 100.0));
+        let mut ctx = EventContext::new(ElementId(1));
+        ctx.cursor_position = Point::new(500.0, 20.0);
+        assert_eq!(el.handle_event(&Event::KeyDown(Key::Down), &mut ctx), EventResult::Ignored);
+        assert_eq!(el.scroll_offset().y, 0.0);
+        ctx.via_focus = true;
+        assert!(el.handle_event(&Event::KeyDown(Key::Down), &mut ctx).is_handled());
+        ctx.via_focus = false;
+        ctx.cursor_position = Point::new(500.0, 300.0);
+        assert!(el.handle_event(&Event::KeyDown(Key::Down), &mut ctx).is_handled());
+        assert_eq!(el.scroll_offset().y, 80.0);
     }
 
     /// Без явного включения поведение прежнее — прижатие к левому верхнему углу.

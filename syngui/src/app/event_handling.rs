@@ -535,6 +535,9 @@ impl AppHandler {
             winit::event::WindowEvent::MouseInput { state, button, .. } => {
                 let pos = self.win.cursor_position;
                 let is_press = state == winit::event::ElementState::Pressed;
+                if is_press {
+                    self.win.focus_visible = false;
+                }
 
                 if self.devtools_handle_mouse_input(is_press, button) {
                     return;
@@ -862,6 +865,8 @@ impl AppHandler {
                                 }
                                 self.win.tree.dispatch_event_to(new_id, &Event::FocusGained);
                                 self.win.tree.focused_element = Some(new_id);
+                                self.win.focus_visible = true;
+                                self.win.tree.ensure_element_visible(new_id);
                                 self.win.a11y_tree.update_focus(new_id);
                                 self.win.a11y_dirty = true;
                                 self.process_virtual_keyboard_request();
@@ -981,6 +986,7 @@ impl AppHandler {
             }
 
             winit::event::WindowEvent::Touch(touch) => {
+                self.win.focus_visible = false;
                 let sf = self.win.scale_factor as f32;
                 let position =
                     Point::new(touch.location.x as f32 / sf, touch.location.y as f32 / sf);

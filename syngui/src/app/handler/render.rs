@@ -627,6 +627,17 @@ impl AppHandler {
                 .tree
                 .build_display_list(root_id, &mut self.win.display_list, clip);
             self.win.tree.build_drag_overlay(&mut self.win.display_list);
+            if self.win.focus_visible {
+                if let Some(r) = self
+                    .win
+                    .tree
+                    .focused_element
+                    .and_then(|id| self.win.tree.on_screen_bounds(id))
+                    .filter(|r| r.size.width > 0.0 && r.size.height > 0.0)
+                {
+                    crate::render::draw_focus_ring(&mut self.win.display_list, r, 4.0);
+                }
+            }
             let dl_elapsed = t_dl.elapsed();
 
             // Окно кандидатов IME (fcitx/ibus) — у каретки поля в фокусе.

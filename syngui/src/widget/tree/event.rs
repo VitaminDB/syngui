@@ -17,6 +17,13 @@ fn trace_hits() -> bool {
 
 /// `TouchStart` над ручкой элемента, который тянут как мышью, — нажатие
 /// левой кнопки (см. [`crate::widget::Element::drags_with_touch`]).
+/// Точка указателя окна в координатах элемента (как у событий мыши после
+/// обратного преобразования прокрутки и масштаба).
+fn pointer_in(p: Point, scroll: Point, scale: f32) -> Point {
+    let k = scale.max(f32::EPSILON);
+    Point::new((p.x + scroll.x) / k, (p.y + scroll.y) / k)
+}
+
 fn touch_start_as_mouse(
     element: &dyn crate::widget::Element,
     event: &Event,
@@ -66,6 +73,10 @@ impl ElementTree {
             ctx.set_viewport_size(self.viewport_size);
             ctx.set_window_flags(self.window_flags);
             ctx.set_window_transform(xs, xk);
+            if matches!(event, Event::KeyDown(_)) {
+                ctx.via_focus = self.key_via_focus;
+                ctx.cursor_position = pointer_in(self.last_pointer, xs, xk);
+            }
             if let Some(ref tm) = self.text_measure {
                 ctx.set_text_measure(tm.clone());
             }
@@ -528,6 +539,8 @@ impl ElementTree {
             chain.push(id);
             cur = self.elements.get(&id).and_then(|n| n.parent);
         }
+        self.key_via_focus = true;
+        let mut out = EventResult::Ignored;
         for id in chain {
             if !self.elements.contains_key(&id) {
                 continue;
@@ -535,10 +548,12 @@ impl ElementTree {
             let r = self.dispatch_event_to(id, event);
             if r.is_handled() {
                 self.trace_key_consumer(id, event, "focus");
-                return r;
+                out = r;
+                break;
             }
         }
-        EventResult::Ignored
+        self.key_via_focus = false;
+        out
     }
 
     /// `SYNGUI_TRACE_KEYS=1` — в журнал пишется, какой элемент поглотил
@@ -1158,6 +1173,10 @@ impl ElementTree {
             ctx.set_viewport_size(self.viewport_size);
             ctx.set_window_flags(self.window_flags);
             ctx.set_window_transform(own_xform.0, own_xform.1);
+            if matches!(event, Event::KeyDown(_)) {
+                ctx.via_focus = self.key_via_focus;
+                ctx.cursor_position = pointer_in(self.last_pointer, own_xform.0, own_xform.1);
+            }
             if let Some(ref tm) = self.text_measure {
                 ctx.set_text_measure(tm.clone());
             }

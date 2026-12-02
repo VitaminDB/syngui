@@ -55,6 +55,9 @@ pub(in crate::app) struct AppWindow {
     pub surface_valid: bool,
     /// Последняя отданная IME область каретки — не дёргать winit каждый кадр.
     pub last_ime_area: Option<Rect>,
+    /// Фокус переведён с клавиатуры (Tab) — вокруг элемента рисуется рамка
+    /// фокуса; нажатие мышью или касание её прячет (как `:focus-visible`).
+    pub focus_visible: bool,
     /// IME окна включён (есть поле ввода в фокусе).
     pub ime_allowed: bool,
     /// Подпись последнего отрисованного кадра (`DisplayList::frame_signature`):
@@ -135,6 +138,7 @@ impl AppWindow {
             transparent,
             surface_valid: false,
             last_ime_area: None,
+            focus_visible: false,
             ime_allowed: false,
             last_frame_sig: None,
             last_frame_skipped: false,

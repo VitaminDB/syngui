@@ -134,6 +134,9 @@ pub struct EventContext {
     pub cursor_position: crate::core::Point,
     pub modifiers: crate::input::Modifiers,
     pub captured: bool,
+    /// Клавиша пришла по цепочке фокуса (фокусный элемент → предки), а не
+    /// общей рассылкой окну без фокуса.
+    pub(crate) via_focus: bool,
     needs_paint: bool,
     needs_layout: bool,
     dirty_flags: DirtyFlags,
@@ -186,6 +189,7 @@ impl EventContext {
             cursor_position: crate::core::Point::zero(),
             modifiers: crate::input::Modifiers::empty(),
             captured: false,
+            via_focus: false,
             watch_pointer: false,
             needs_paint: false,
             needs_layout: false,
@@ -374,6 +378,14 @@ impl EventContext {
 
     pub fn viewport_size(&self) -> Size {
         self.viewport_size
+    }
+
+    /// Клавиша дошла по цепочке фокуса. Без фокуса клавиши рассылаются
+    /// всему окну: тогда навигационные клавиши стоит брать, только если
+    /// указатель над элементом (`cursor_position` для клавиш — последняя
+    /// точка указателя).
+    pub fn via_focus(&self) -> bool {
+        self.via_focus
     }
 
     pub fn set_window_flags(&mut self, flags: u8) {

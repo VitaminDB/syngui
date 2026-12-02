@@ -210,6 +210,8 @@ pub struct ElementTree {
     /// Элементы, попросившие следующие события указателя
     /// ([`EventContext::watch_pointer`]).
     pub(crate) pointer_watchers: Vec<ElementId>,
+    /// Идёт рассылка клавиши по цепочке фокуса ([`EventContext::via_focus`]).
+    pub(crate) key_via_focus: bool,
     /// Самый глубокий элемент, принявший последнее нажатие. Захват
     /// (`mouse_captor`) в окне-оверлее ставится на корень оверлея, и
     /// отпускание кнопки вне перетаскиваемого виджета до него не доходило:
@@ -316,6 +318,7 @@ impl ElementTree {
             touch_wheel: Default::default(),
             touch_last: Default::default(),
             pointer_watchers: Vec::new(),
+            key_via_focus: false,
             press_owner: None,
             text_selection_owner: None,
             click_away: Vec::new(),
