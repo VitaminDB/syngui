@@ -220,7 +220,13 @@ impl Widget for ScrollView {
             scrollbar_width: self.scrollbar_width,
             center_content: self.center_content,
             follow_end: self.follow_end,
-            pending_offset: self.initial_offset.filter(|p| p.x > 0.0 || p.y > 0.0),
+            // Ручка переживает пересборку: новый элемент встаёт туда, где
+            // стоял прежний (иначе любая перестройка родителя сбрасывала
+            // прокрутку в начало).
+            pending_offset: self
+                .initial_offset
+                .or_else(|| self.handle.as_ref().map(|h| h.offset()))
+                .filter(|p| p.x > 0.0 || p.y > 0.0),
             stick_to_end: true,
             on_scroll: self.on_scroll.clone(),
             reported_offset: Point::zero(),
@@ -812,7 +818,10 @@ impl Element for ScrollViewElement {
                 }
 
                 let mut dy = if can_y { -*delta } else { 0.0 };
-                let mut dx = if can_x { -*ev_dx } else { 0.0 };
+                // Полоса только с горизонтальной прокруткой (вкладки, лента
+                // миниатюр): обычное колесо листает её вбок.
+                let wheel_x = if !can_y && *ev_dx == 0.0 { *delta } else { *ev_dx };
+                let mut dx = if can_x { -wheel_x } else { 0.0 };
 
                 let old_y = self.scroll_offset.y;
                 let old_x = self.scroll_offset.x;
