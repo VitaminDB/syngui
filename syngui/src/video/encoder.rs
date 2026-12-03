@@ -444,6 +444,8 @@ mod tests {
             let pcm = crate::video::decode_audio_segment(&p, 0.5, 1.0, 48000).unwrap();
             let rms = (pcm.iter().map(|x| x * x).sum::<f32>() / pcm.len() as f32).sqrt();
             assert!((rms - 0.354).abs() < 0.05, "{ext}: громкость {rms}");
+            let mono = crate::video::decode_audio(&p, 0.0, None, 16000, 1).unwrap();
+            assert!((mono.len() as f64 / 16000.0 - 2.0).abs() < 0.1, "{ext}: моно до конца {}", mono.len());
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -101,8 +101,25 @@ pub fn decode_audio_segment(
     duration_sec: f64,
     sample_rate: u32,
 ) -> Result<Vec<f32>, VideoError> {
+    decode_audio(path, start_sec, Some(duration_sec), sample_rate, 2)
+}
+
+/// Звук файла: f32 с чередованием `channels` каналов (1 — моно, 2 — стерео) на
+/// частоте `sample_rate`, с `start_sec`; `duration_sec = None` — до конца файла.
+pub fn decode_audio(
+    path: &str,
+    start_sec: f64,
+    duration_sec: Option<f64>,
+    sample_rate: u32,
+    channels: u16,
+) -> Result<Vec<f32>, VideoError> {
     ffmpeg_next::init().ok();
-    let target_frames = ((duration_sec.max(0.0)) * sample_rate as f64).round() as usize;
+    let ch = channels.clamp(1, 2) as usize;
+    let out_layout = if ch == 1 { ChannelLayout::MONO } else { ChannelLayout::STEREO };
+    let target_frames = match duration_sec {
+        Some(d) => ((d.max(0.0)) * sample_rate as f64).round() as usize,
+        None => usize::MAX / 4,
+    };
     if target_frames == 0 || sample_rate == 0 {
         return Ok(Vec::new());
     }
@@ -131,8 +148,8 @@ pub fn decode_audio_segment(
     } else {
         None
     };
-    let mut pcm: Vec<f32> = Vec::with_capacity(target_frames * 2);
-    let max_samples = target_frames * 2;
+    let mut pcm: Vec<f32> = Vec::with_capacity(if duration_sec.is_some() { target_frames * ch } else { 0 });
+    let max_samples = target_frames * ch;
     let mut push_frame = |swr: &mut Option<ResampleCtx>,
                           f: &mut frame::Audio,
                           skip: &mut Option<f64>|
@@ -147,7 +164,7 @@ pub fn decode_audio_segment(
                 f.channel_layout(),
                 f.rate(),
                 Sample::F32(Type::Packed),
-                ChannelLayout::STEREO,
+                out_layout,
                 sample_rate,
             ) {
                 Ok(c) => *swr = Some(c),
@@ -161,12 +178,12 @@ pub fn decode_audio_segment(
         let mut out = frame::Audio::new(
             Sample::F32(Type::Packed),
             cap as usize,
-            ChannelLayout::STEREO,
+            out_layout,
         );
         if ctx.run(f, &mut out).is_err() || out.samples() == 0 {
             return true;
         }
-        let n = out.samples() * 2;
+        let n = out.samples() * ch;
         let mut data: &[f32] =
             unsafe { std::slice::from_raw_parts(out.data(0).as_ptr() as *const f32, n) };
         if let Some(target) = *skip {
@@ -177,8 +194,8 @@ pub fn decode_audio_segment(
                 }
                 Some(t) if t < target => {
                     let drop_frames =
-                        (((target - t) * sample_rate as f64) as usize).min(n / 2);
-                    data = &data[drop_frames * 2..];
+                        (((target - t) * sample_rate as f64) as usize).min(n / ch);
+                    data = &data[drop_frames * ch..];
                 }
                 _ => {}
             }

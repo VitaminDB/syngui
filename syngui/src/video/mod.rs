@@ -16,7 +16,7 @@ pub mod tonemap;
 #[cfg(target_os = "linux")]
 pub mod v4l2;
 
-pub use audio_file::{decode_audio_segment, probe_audio, AudioFilePlayer, AudioTrackMeta};
+pub use audio_file::{decode_audio, decode_audio_segment, probe_audio, AudioFilePlayer, AudioTrackMeta};
 pub use decoder::{
     codec_display_name, probe, AudioStreamInfo, DecodeInfo, FrameFilter, VideoDecoder, VideoFrame,
     VideoMeta,
