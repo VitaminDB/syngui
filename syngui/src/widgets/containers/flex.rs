@@ -15,6 +15,8 @@ pub struct Flex {
     pub children: Vec<Box<dyn Widget>>,
     pub direction: FlexDirection,
     pub gap: f32,
+    /// Зазор между перенесёнными строками (`wrap`); `None` — как `gap`.
+    pub row_gap: Option<f32>,
     pub wrap: bool,
     pub main_axis_alignment: MainAxisAlignment,
     pub cross_axis_alignment: CrossAxisAlignment,
@@ -30,6 +32,7 @@ impl Flex {
             children: Vec::new(),
             direction: FlexDirection::default(),
             gap: 0.0,
+            row_gap: None,
             wrap: false,
             main_axis_alignment: MainAxisAlignment::default(),
             cross_axis_alignment: CrossAxisAlignment::default(),
@@ -63,6 +66,13 @@ impl Flex {
 
     pub fn gap(mut self, gap: f32) -> Self {
         self.gap = gap;
+        self
+    }
+
+    /// Зазор между строками при переносе (`wrap`): кнопки в несколько строк обычно просят больше
+    /// воздуха по вертикали, чем между соседями в строке.
+    pub fn row_gap(mut self, gap: f32) -> Self {
+        self.row_gap = Some(gap);
         self
     }
 
@@ -108,6 +118,7 @@ impl Widget for Flex {
             bounds: Rect::zero(),
             direction: self.direction,
             gap: self.gap,
+            row_gap: self.row_gap,
             wrap: self.wrap,
             main_axis_alignment: self.main_axis_alignment,
             cross_axis_alignment: self.cross_axis_alignment,
@@ -157,6 +168,7 @@ pub struct FlexElement {
     bounds: Rect,
     direction: FlexDirection,
     gap: f32,
+    row_gap: Option<f32>,
     wrap: bool,
     main_axis_alignment: MainAxisAlignment,
     cross_axis_alignment: CrossAxisAlignment,
@@ -172,6 +184,7 @@ impl Element for FlexElement {
         if let Some(flex) = widget.as_any().downcast_ref::<Flex>() {
             self.direction = flex.direction;
             self.gap = flex.gap;
+            self.row_gap = flex.row_gap;
             self.wrap = flex.wrap;
             self.main_axis_alignment = flex.main_axis_alignment;
             self.cross_axis_alignment = flex.cross_axis_alignment;
@@ -201,7 +214,7 @@ impl Element for FlexElement {
         if self.wrap {
             return LayoutHint::Flex {
                 col_gap: self.gap,
-                row_gap: self.gap,
+                row_gap: self.row_gap.unwrap_or(self.gap),
                 justify: self.main_axis_alignment.clone(),
                 align_items: self.cross_axis_alignment.clone(),
             };
