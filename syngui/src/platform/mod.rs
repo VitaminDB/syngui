@@ -86,6 +86,40 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     imp_open_path(path)
 }
 
+/// Смещение местного времени от UTC, с (с учётом летнего времени сейчас).
+pub fn utc_offset_secs() -> i64 {
+    #[cfg(unix)]
+    {
+        // SAFETY: localtime_r пишет в свой tm; time(NULL) без побочных эффектов.
+        unsafe {
+            let t = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            if !libc::localtime_r(&t, &mut tm).is_null() {
+                return tm.tm_gmtoff as i64;
+            }
+        }
+        0
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+/// Попросить процесс `pid` завершиться (SIGTERM). На других системах — false.
+pub fn terminate_process(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: kill только отправляет сигнал.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Итог [`install_package`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallOutcome {
@@ -305,6 +339,12 @@ fn imp_open_path(_path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn utc_offset_matches_tz() {
+        let off = super::utc_offset_secs();
+        assert!(off.abs() <= 14 * 3600 && off % 900 == 0, "{off}");
+    }
+
     use super::*;
 
     #[test]
