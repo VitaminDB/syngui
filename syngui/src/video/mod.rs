@@ -21,7 +21,7 @@ pub use decoder::{
     codec_display_name, probe, AudioStreamInfo, DecodeInfo, FrameFilter, VideoDecoder, VideoFrame,
     VideoMeta,
 };
-pub use encoder::{EncodeOptions, VideoEncoder};
+pub use encoder::{AudioOptions, EncodeOptions, VideoEncoder};
 pub use error::VideoError;
 pub use frame_reader::{FrameReader, RgbaFrame};
 pub use hwaccel::HwAccel;
