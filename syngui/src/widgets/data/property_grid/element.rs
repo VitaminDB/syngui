@@ -14,6 +14,17 @@ use crate::widgets::input::color_picker::ColorValue;
 use std::any::Any;
 use std::sync::Arc;
 
+/// Ширина колонки подписей: заданная `label_width` — наибольшая ширина. Подпись
+/// сжимается, только когда значению остаётся меньше 120 px, и не уже 45 % сетки.
+/// Без заданной ширины — 40 %.
+fn label_w_for(fixed: Option<f32>, total_w: f32) -> f32 {
+    match fixed {
+        Some(w) if total_w > 1.0 => w.min((total_w - 120.0).max(total_w * 0.45)),
+        Some(w) => w,
+        None => total_w * 0.4,
+    }
+}
+
 impl Widget for PropertyGrid {
     fn create_element(&self) -> Box<dyn Element> {
         Box::new(PropertyGridElement {
@@ -168,6 +179,25 @@ impl PropertyGridElement {
         }
     }
 
+    /// Текст, укороченный с многоточием до ширины `max_w`.
+    fn elide_to<'t>(&self, text: &'t str, max_w: f32, font_size: f32) -> std::borrow::Cow<'t, str> {
+        if self.measure_width(text, font_size) <= max_w {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let (mut lo, mut hi) = (0usize, chars.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let cand: String = chars[..mid].iter().collect::<String>().trim_end().to_string() + "…";
+            if self.measure_width(&cand, font_size) <= max_w {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        std::borrow::Cow::Owned(chars[..lo].iter().collect::<String>().trim_end().to_string() + "…")
+    }
+
     fn hit_test_line_byte(&self, line: &str, x_offset: f32, font_size: f32) -> usize {
         if x_offset <= 0.0 || line.is_empty() {
             return 0;
@@ -191,7 +221,7 @@ impl PropertyGridElement {
         } else {
             300.0
         };
-        let label_w = self.label_width.unwrap_or(total_w * 0.4);
+        let label_w = label_w_for(self.label_width, total_w);
         (total_w - label_w - 16.0).max(80.0)
     }
 
@@ -325,7 +355,7 @@ impl PropertyGridElement {
     }
 
     fn label_w(&self) -> f32 {
-        self.label_width.unwrap_or(self.bounds.size.width * 0.4)
+        label_w_for(self.label_width, self.bounds.size.width)
     }
 
     fn row_at_y(&self, y: f32) -> Option<usize> {
@@ -1097,7 +1127,9 @@ impl Element for PropertyGridElement {
                 Point::new(self.bounds.x() + 12.0, y + (self.row_height - 13.0) / 2.0),
                 Size::new((label_w - 20.0 - if prop.mark.is_some() { 22.0 } else { 0.0 }).max(1.0), 14.0),
             );
-            list.push_text_singleline(&prop.name, label_rect, fg.with_alpha(0.5), 12.0, TextAlign::LEFT, weight);
+            // Не влезает (узкая панель) — многоточие, а не обрезка по краю.
+            let label = self.elide_to(&prop.name, label_rect.size.width, 12.0);
+            list.push_text_singleline(&label, label_rect, fg.with_alpha(0.5), 12.0, TextAlign::LEFT, weight);
             list.pop_clip();
 
             if let Some(m) = prop.mark {
@@ -2522,5 +2554,19 @@ mod tests {
         assert_eq!(el.handle_event(&Event::KeyDown(Key::Enter), &mut ctx), EventResult::Handled);
         assert_eq!(el.editing_row, None);
         assert!(el.properties[1].value.display().ends_with("\n2"));
+    }
+}
+
+#[cfg(test)]
+mod label_width_tests {
+    use super::label_w_for;
+
+    #[test]
+    fn fixed_label_width_shrinks_in_narrow_grid() {
+        assert_eq!(label_w_for(Some(150.0), 600.0), 150.0);
+        assert_eq!(label_w_for(Some(150.0), 270.0), 150.0, "обычная ширина инспектора — без изменений");
+        assert_eq!(label_w_for(Some(150.0), 240.0), 120.0);
+        assert_eq!(label_w_for(Some(150.0), 200.0), 90.0);
+        assert_eq!(label_w_for(None, 300.0), 120.0);
     }
 }
