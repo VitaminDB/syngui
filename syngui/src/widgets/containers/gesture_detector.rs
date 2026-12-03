@@ -18,6 +18,7 @@ type ClickAtCb = Arc<Mutex<dyn FnMut(Point) + Send>>;
 type ClickBoundsCb = Arc<Mutex<dyn FnMut(Point, Rect) + Send>>;
 type HoverCb = Arc<Mutex<dyn FnMut(bool) + Send>>;
 type MouseBtnCb = Arc<Mutex<dyn FnMut(Point) + Send>>;
+type TouchPanFrom = Arc<dyn Fn(Point, Size) -> bool + Send + Sync>;
 type BackCb = Arc<Mutex<dyn FnMut() -> bool + Send>>;
 type PanCb = Arc<Mutex<dyn FnMut(PanUpdate) + Send>>;
 type PanEndCb = Arc<Mutex<dyn FnMut(Point) + Send>>;
@@ -91,6 +92,7 @@ pub struct GestureDetector {
     on_pinch_end: Option<PinchEndCb>,
     pan_axis: PanAxis,
     pan_mouse: bool,
+    touch_pan_from: Option<TouchPanFrom>,
     cursor: CursorIcon,
     /// Курсор задан явно (`cursor()`); иначе «рука» — только у кликабельных.
     cursor_explicit: bool,
@@ -141,6 +143,7 @@ impl GestureDetector {
             on_pinch_end: None,
             pan_axis: PanAxis::Free,
             pan_mouse: true,
+            touch_pan_from: None,
             cursor: CursorIcon::Pointer,
             cursor_explicit: false,
             classes: Vec::new(),
@@ -216,6 +219,16 @@ impl GestureDetector {
     /// Ось панорамы и смахивания: по чужой оси жест уходит родителю.
     pub fn pan_axis(mut self, axis: PanAxis) -> Self {
         self.pan_axis = axis;
+        self
+    }
+
+    /// Панорама пальцем — только если жест начат там, где `accept(точка, размер)`
+    /// (точка — от левого верхнего угла детектора). Иначе жест чужой и уходит
+    /// родителю: колесо цвета или кривая в прокручиваемой шторке хватают палец
+    /// только у своей ручки, а протяжка по остальной площади листает шторку,
+    /// а не меняет значение. Мышь не затрагивается.
+    pub fn touch_pan_from(mut self, accept: impl Fn(Point, Size) -> bool + Send + Sync + 'static) -> Self {
+        self.touch_pan_from = Some(Arc::new(accept));
         self
     }
 
@@ -341,6 +354,7 @@ impl Widget for GestureDetector {
             on_pinch_end: self.on_pinch_end.clone(),
             pan_axis: self.pan_axis,
             pan_mouse: self.pan_mouse,
+            touch_pan_from: self.touch_pan_from.clone(),
             fingers: Vec::new(),
             pan: None,
             pinch: None,
@@ -410,6 +424,7 @@ pub struct GestureDetectorElement {
     on_pinch_end: Option<PinchEndCb>,
     pan_axis: PanAxis,
     pan_mouse: bool,
+    touch_pan_from: Option<TouchPanFrom>,
     /// Палец, чьё касание дало `on_press` (ждём его `TouchEnd`).
     press_touch: Option<u64>,
     /// `on_press` дала настоящая мышь.
@@ -701,7 +716,20 @@ impl GestureDetectorElement {
                     return EventResult::Handled;
                 }
                 let axis = self.pan_axis;
+                let bounds = self.bounds;
+                let accept = self.touch_pan_from.clone();
                 if let Some(pan) = self.pan.as_mut().filter(|p| p.id == *id) {
+                    let slop = crate::input::touch_config().tap_slop;
+                    let moved = (position.x - pan.start.x).abs().max((position.y - pan.start.y).abs()) >= slop;
+                    // решается там же, где ось: на пороге тапа (тап с дрожью остаётся тапом)
+                    if moved && !pan.active && !pan.foreign {
+                        if let Some(f) = &accept {
+                            let local = Point::new(pan.start.x - bounds.origin.x, pan.start.y - bounds.origin.y);
+                            if !f(local, bounds.size) {
+                                pan.foreign = true;
+                            }
+                        }
+                    }
                     if !Self::pan_step(
                         pan,
                         axis,
@@ -778,6 +806,7 @@ impl Element for GestureDetectorElement {
             self.on_pinch = gd.on_pinch.clone();
             self.on_pinch_end = gd.on_pinch_end.clone();
             self.pan_axis = gd.pan_axis;
+            self.touch_pan_from = gd.touch_pan_from.clone();
             self.pan_mouse = gd.pan_mouse;
             self.cursor = gd.effective_cursor();
         }

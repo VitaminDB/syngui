@@ -184,6 +184,38 @@ impl AppHandler {
         self.process_virtual_keyboard_request();
     }
 
+    /// Фокус у поля, которое скрыли (закрылась палитра, диалог, всплывающее окно),
+    /// снимается: иначе экранная клавиатура оставалась на пол-экрана до первого
+    /// касания, а клавиши уходили в невидимое поле.
+    pub(in crate::app) fn drop_hidden_focus(&mut self) {
+        let Some(id) = self.win.tree.focused_element else {
+            return;
+        };
+        let mut cur = Some(id);
+        let mut hidden = false;
+        while let Some(c) = cur {
+            let Some(node) = self.win.tree.elements.get(&c) else {
+                hidden = true;
+                break;
+            };
+            if !node.element.is_visible() {
+                hidden = true;
+                break;
+            }
+            cur = node.parent;
+        }
+        if !hidden {
+            return;
+        }
+        if self.win.tree.elements.contains_key(&id) {
+            self.win.tree.dispatch_event_to(id, &Event::FocusLost);
+        }
+        self.win.focus_manager.clear_focus();
+        self.win.tree.focused_element = None;
+        self.win.a11y_dirty = true;
+        self.process_virtual_keyboard_request();
+    }
+
     pub(in crate::app) fn find_text_input_at(
         &self,
         element_id: crate::widget::ElementId,
@@ -468,6 +500,7 @@ impl AppHandler {
             }
             self.process_pending_autofocus(root_id);
         }
+        self.drop_hidden_focus();
         // Запросы клавиатуры с прочих путей смены фокуса (Tab, Escape,
         // программный фокус) — не ждать следующего клика.
         self.process_virtual_keyboard_request();

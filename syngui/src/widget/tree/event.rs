@@ -1657,6 +1657,45 @@ mod tests {
         assert_eq!(scrolled, still + 2, "сдвиг пальцем на две строки (72 px)");
     }
 
+    /// Ручка в прокручиваемой шторке (колесо цвета, кривая): палец, начавший
+    /// протяжку у ручки, двигает значение; начавший в стороне — листает шторку,
+    /// значение не трогается.
+    #[test]
+    fn touch_pan_from_handle_only_else_scrolls_parent() {
+        let run = |start: Point| -> (usize, f32) {
+            let pans = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let p2 = pans.clone();
+            let knob = crate::widgets::GestureDetector::new()
+                .touch_pan_from(|p, _| p.x < 30.0 && p.y < 30.0)
+                .on_pan_update(move |_| {
+                    p2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                })
+                .child(SpyTarget::new(Size::new(200.0, 200.0)).0);
+            let content = crate::widgets::Column::new()
+                .child(knob)
+                .child(SpyTarget::new(Size::new(200.0, 800.0)).0);
+            let sv = crate::widgets::ScrollView::new().vertical().child(content);
+            let widget: Box<dyn Widget> = Box::new(sv);
+            let mut tree = ElementTree::new();
+            let root_id = tree.insert(widget.create_element(), None);
+            widget.mount(&mut tree, root_id);
+            tree.layout(root_id, Constraints::loose(Size::new(200.0, 300.0)));
+            tree.handle_event(root_id, &Event::TouchStart { id: 1, position: start });
+            for k in 1..=10 {
+                let q = Point::new(start.x, start.y - 10.0 * k as f32);
+                tree.handle_event(root_id, &Event::TouchMove { id: 1, position: q });
+            }
+            tree.handle_event(root_id, &Event::TouchEnd { id: 1, position: Point::new(start.x, start.y - 100.0) });
+            let off = tree.get(root_id).unwrap().scroll_offset().y.abs();
+            (pans.load(std::sync::atomic::Ordering::Relaxed), off)
+        };
+        let (pans, off) = run(Point::new(100.0, 150.0));
+        assert_eq!(pans, 0, "в стороне от ручки значение не меняется");
+        assert!(off > 20.0, "шторка листается: смещение {off}");
+        let (pans, _) = run(Point::new(10.0, 140.0 - 120.0));
+        assert!(pans > 0, "у ручки палец двигает значение");
+    }
+
     #[test]
     fn overlay_follows_ancestor_scroll_after_registration() {
         // Нулевой размер: обычный hit-test элемент не находит, клик

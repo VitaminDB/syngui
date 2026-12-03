@@ -213,6 +213,10 @@ impl CommandPalette {
         let open = self.open;
         let query = use_signal(String::new());
         let selected = use_signal(0usize);
+        // первая показанная строка: палец и колесо листают список (выбор на месте),
+        // клавиши двигают выбор, и окно подтягивается к нему
+        let top = use_signal(0usize);
+        let shown = Arc::new(std::sync::atomic::AtomicUsize::new(self.visible_rows));
         let snapshot: RwSignal<Vec<PaletteCommand>> = use_signal(Vec::new());
         let commands = self.commands.clone();
         let on_run = self.on_run.clone();
@@ -254,6 +258,7 @@ impl CommandPalette {
                     snapshot.set_always(commands());
                     query.set(String::new());
                     selected.set(0);
+                    top.set(0);
                 }
                 let run = run.clone();
                 TextField::new()
@@ -262,6 +267,7 @@ impl CommandPalette {
                     .on_change(move |q: &str| {
                         query.set(q.to_string());
                         selected.set(0);
+                        top.set(0);
                     })
                     .on_submit(move |_| {
                         if let Some(h) = current().get(selected.get_untracked()) {
@@ -275,6 +281,7 @@ impl CommandPalette {
 
         let list = {
             let run = run.clone();
+            let shown = shown.clone();
             Reactive::new(move || -> Vec<Box<dyn Widget>> {
                 let items = filter_commands(&snapshot.get(), &query.get());
                 let sel = selected.get().min(items.len().saturating_sub(1));
@@ -287,10 +294,8 @@ impl CommandPalette {
                 // уходит за нижний край и под ней не остаётся места, чтобы закрыть её касанием
                 let rich_rows = items.iter().any(|h| !h.command.description.is_empty());
                 let rows = fit_rows(rows, crate::viewport::viewport_size().get().height, margin_top, rich_rows);
-                // окно из `rows` строк, в котором виден выбранный пункт
-                let start = sel
-                    .saturating_sub(rows - 1)
-                    .min(items.len().saturating_sub(rows));
+                shown.store(rows, std::sync::atomic::Ordering::Relaxed);
+                let start = top.get().min(items.len().saturating_sub(rows));
                 // секции — только без запроса (с запросом порядок по совпадению)
                 let sections = grouped && query.get().trim().is_empty();
                 let mut col = Column::new()
@@ -369,17 +374,25 @@ impl CommandPalette {
             })
         };
 
-        // Колесо двигает выбор (окно строк едет за ним). Палец сюда приходит тем же
+        // Колесо листает список, выбор остаётся на месте. Палец сюда приходит тем же
         // колесом: syngui превращает неразобранное движение пальца в прокрутку под
-        // ним. Сдвиги копятся — пункт за каждые WHEEL_STEP px (щелчок колеса — 40 px),
-        // иначе мелкие шаги пальца перескакивали бы по пункту каждый.
+        // ним. Сдвиги копятся — строка за каждые WHEEL_STEP px (щелчок колеса — 40 px),
+        // иначе мелкие шаги пальца перескакивали бы по строке каждый.
+        let shown_w = shown.clone();
         let step = move |d: i32| {
             let n = current().len();
-            if n == 0 || d == 0 {
-                return;
+            let rows = shown_w.load(std::sync::atomic::Ordering::Relaxed);
+            let max_top = n.saturating_sub(rows) as i32;
+            if d != 0 {
+                top.set((top.get_untracked() as i32 + d).clamp(0, max_top) as usize);
             }
-            let cur = selected.get_untracked() as i32;
-            selected.set((cur + d).clamp(0, n as i32 - 1) as usize);
+        };
+        // выбор клавишами: окно подтягивается так, чтобы выбранный пункт был виден
+        let shown_k = shown.clone();
+        let select = move |sel: usize| {
+            selected.set(sel);
+            let rows = shown_k.load(std::sync::atomic::Ordering::Relaxed);
+            top.set(follow_top(top.get_untracked(), sel, rows));
         };
         let wheel_acc = Arc::new(crate::core::sync::Mutex::new(0.0f32));
         let scroller = EventHook::new()
@@ -396,12 +409,10 @@ impl CommandPalette {
             .on_key_down(move |key: Key, _mods: Modifiers| {
                 let n = current().len();
                 match key {
-                    Key::Down if n > 0 => selected.set((selected.get_untracked() + 1).min(n - 1)),
-                    Key::Up => selected.set(selected.get_untracked().saturating_sub(1)),
-                    Key::PageDown if n > 0 => {
-                        selected.set((selected.get_untracked() + rows).min(n - 1))
-                    }
-                    Key::PageUp => selected.set(selected.get_untracked().saturating_sub(rows)),
+                    Key::Down if n > 0 => select((selected.get_untracked() + 1).min(n - 1)),
+                    Key::Up => select(selected.get_untracked().saturating_sub(1)),
+                    Key::PageDown if n > 0 => select((selected.get_untracked() + rows).min(n - 1)),
+                    Key::PageUp => select(selected.get_untracked().saturating_sub(rows)),
                     _ => return KeyReply::Ignore,
                 }
                 KeyReply::Handled
@@ -435,6 +446,19 @@ impl CommandPalette {
 /// Прокрутка (логические px) на один пункт: щелчок колеса или протяжка пальцем.
 const WHEEL_STEP: f32 = 40.0;
 
+/// Первая строка окна из `rows`, в котором виден пункт `sel` (окно сдвигается
+/// минимально: выбор ушёл вверх — к нему, ушёл вниз — так, чтобы он был последним).
+fn follow_top(top: usize, sel: usize, rows: usize) -> usize {
+    let rows = rows.max(1);
+    if sel < top {
+        sel
+    } else if sel >= top + rows {
+        sel + 1 - rows
+    } else {
+        top
+    }
+}
+
 /// Накопленная прокрутка → шаги выбора (`dy > 0` — вверх, к началу) и остаток.
 fn wheel_steps(acc: f32) -> (i32, f32) {
     let n = (acc / WHEEL_STEP).trunc();
@@ -456,11 +480,19 @@ mod tests {
 
     #[test]
     fn wheel_accumulates_small_finger_steps() {
-        assert_eq!(wheel_steps(40.0), (-1, 0.0), "щелчок от себя — пункт вверх");
+        assert_eq!(wheel_steps(40.0), (-1, 0.0), "щелчок от себя — строка вверх");
         assert_eq!(wheel_steps(-80.0), (2, 0.0));
         let (n, rest) = wheel_steps(-15.0);
         assert_eq!(n, 0, "мелкий сдвиг пальца копится");
         assert_eq!(wheel_steps(rest - 30.0).0, 1);
+    }
+
+    #[test]
+    fn keyboard_selection_drags_window_minimally() {
+        assert_eq!(follow_top(0, 5, 10), 0, "виден — окно на месте");
+        assert_eq!(follow_top(0, 10, 10), 1, "ушёл вниз — последним в окне");
+        assert_eq!(follow_top(7, 3, 10), 3, "ушёл вверх — первым");
+        assert_eq!(follow_top(4, 8, 10), 4, "после прокрутки пальцем окно не прыгает к выбору");
     }
 
     #[test]
