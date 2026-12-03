@@ -156,6 +156,21 @@ impl winit::application::ApplicationHandler<SynGuiUserEvent> for AppHandler {
         // таймеру и снова вызовет update() — без лишнего рендера.
         // ControlFlow у winit персистентен, поэтому без запроса возвращаем
         // Wait — иначе истёкший WaitUntil будил бы цикл вхолостую.
+        // Android: клавиатуру прячут и мимо программы (кнопка «Назад»,
+        // жест) — событий нет, высота опрашивается только в кадре, и
+        // раскладка оставалась ужатой над пропавшей клавиатурой. Пока она
+        // открыта — сверка высоты пульсом, изменилась — кадр.
+        #[cfg(target_os = "android")]
+        if self.keyboard_height > 0.0 && !self.android_suspended {
+            if (self.query_keyboard_height() - self.keyboard_height).abs() > 1.0 {
+                if let Some(window) = &self.win.window {
+                    crate::perf::redraw_from(file!(), line!());
+                    window.request_redraw();
+                }
+            }
+            let pulse = std::time::Duration::from_millis(150);
+            self.wakeup_after = Some(self.wakeup_after.map_or(pulse, |d| d.min(pulse)));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         match self.wakeup_after.take() {
             Some(delay) => {

@@ -1104,7 +1104,7 @@ impl AppHandler {
     }
 
     #[cfg(target_os = "android")]
-    pub(super) fn query_keyboard_height(&self) -> f32 {
+    pub(in crate::app) fn query_keyboard_height(&self) -> f32 {
         let Some(ref android_app) = self.android_app else {
             return 0.0;
         };
