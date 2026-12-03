@@ -85,6 +85,9 @@ impl VideoEncoder {
         let enc = enc.open_with(dict).map_err(|e| err(&codec_name, e))?;
         ost.set_parameters(&enc);
         ost.set_time_base(tb);
+        // точная частота в заголовке (mkv DefaultDuration, mp4) — иначе её угадывают по меткам
+        ost.set_rate(fr);
+        ost.set_avg_frame_rate(fr);
         octx.write_header().map_err(|e| err("заголовок", e))?;
         let ost_tb = octx.stream(0).map(|s| s.time_base()).unwrap_or(tb);
         let scaler = ff::software::scaling::Context::get(Pixel::RGBA, w, h, Pixel::YUV420P, w, h, ff::software::scaling::Flags::BILINEAR)
@@ -142,6 +145,10 @@ impl VideoEncoder {
         let mut pkt = ff::Packet::empty();
         while self.enc.receive_packet(&mut pkt).is_ok() {
             pkt.set_stream(0);
+            if pkt.duration() <= 0 {
+                // кадр длится один такт: иначе контейнер теряет длительность последнего кадра
+                pkt.set_duration(1);
+            }
             pkt.rescale_ts(self.enc_tb, self.ost_tb);
             pkt.write_interleaved(&mut self.octx).map_err(|e| err("запись", e))?;
         }
@@ -164,7 +171,8 @@ mod tests {
     fn encode_and_read_back() {
         let dir = std::env::temp_dir().join(format!("syngui-enc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("t.mkv");
+        for ext in ["mkv", "mp4"] {
+        let p = dir.join(format!("t.{ext}"));
         let (w, h) = (64u32, 36u32);
         let mut enc = VideoEncoder::create(&p.display().to_string(), w, h, 15.0, &EncodeOptions::default()).unwrap();
         for i in 0..30u32 {
@@ -175,11 +183,13 @@ mod tests {
         enc.finish().unwrap();
         let m = crate::video::probe(&p.display().to_string()).unwrap();
         assert_eq!((m.width, m.height), (w, h));
-        assert!((m.duration_sec - 2.0).abs() < 0.15, "длительность {}", m.duration_sec);
+        assert!((m.duration_sec - 2.0).abs() < 0.02, "{ext}: длительность {}", m.duration_sec);
+        assert!((m.fps_estimate - 15.0).abs() < 0.05, "{ext}: частота {}", m.fps_estimate);
         let mut r = crate::video::FrameReader::open(&p.display().to_string(), w, h).unwrap();
         let f = r.frame_at(1.9).unwrap();
         // последний кадр: R≈232, G≈23
         assert!(f.rgba[0] > 200 && f.rgba[1] < 60, "{:?}", &f.rgba[..4]);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
