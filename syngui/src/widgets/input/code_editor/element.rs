@@ -750,7 +750,31 @@ impl CodeEditorElement {
             C::ApplyEdits(edits) => {
                 self.apply_text_edits(edits);
             }
+            C::Find(q) => {
+                self.find_from_cursor(q);
+            }
         }
+    }
+
+    /// Открыть строку поиска с запросом `q` и выделить ближайшее совпадение после каретки
+    /// (нет после — первое в тексте). Повтор того же запроса — следующее совпадение.
+    fn find_from_cursor(&mut self, q: String) {
+        if self.goto_buffer.is_some() {
+            self.goto_buffer = None;
+        }
+        self.find.open();
+        if q.is_empty() {
+            self.mark_dirty(DirtyFlags::RENDER);
+            return;
+        }
+        let from = self.cursors.primary().pos;
+        self.find.update_query(&self.text_snapshot, q);
+        if !self.find.matches.is_empty() {
+            let i = self.find.matches.iter().position(|m| m.start >= from).unwrap_or(0);
+            self.find.current = Some(i);
+            self.jump_to_match(self.find.matches[i].clone());
+        }
+        self.mark_dirty(DirtyFlags::RENDER);
     }
 
     fn apply_external_reload(&mut self, new_text: String) {
@@ -2756,6 +2780,22 @@ mod tests {
             .completion_triggers(vec!['.'])
             .on_completion_request(move |t| r2.lock().unwrap().push(t));
         (ed, sig, reqs)
+    }
+
+    #[test]
+    fn find_command_selects_next_match_after_cursor() {
+        let ed = CodeEditor::new().text("abc\nfoo x\nfoo y\nfoo z");
+        let mut el = laid_out(&ed);
+        el.process_command(EditorCommand::SetCursor { line: 2, col: 0 });
+        el.process_command(EditorCommand::Find("foo".into()));
+        assert!(el.find.visible);
+        let p = el.cursors.primary();
+        assert_eq!((p.anchor, p.pos), (Some(10), 13));
+        // ещё раз — следующее, после последнего — снова первое
+        el.process_command(EditorCommand::Find("foo".into()));
+        assert_eq!(el.cursors.primary().anchor, Some(16));
+        el.process_command(EditorCommand::Find("foo".into()));
+        assert_eq!(el.cursors.primary().anchor, Some(4));
     }
 
     #[test]
