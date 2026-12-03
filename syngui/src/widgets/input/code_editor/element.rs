@@ -70,6 +70,7 @@ pub struct CodeEditorElement {
     language: Option<Language>,
     custom_highlighter: Option<std::sync::Arc<dyn LineHighlighter>>,
     line_marks: Vec<(usize, Color)>,
+    line_blocks: Vec<super::widget::LineBlock>,
     breakpoints: Vec<usize>,
     on_gutter_click: Option<Arc<Mutex<dyn FnMut(usize) + Send>>>,
     /// Строка, к которой уже прокручено, и ожидающая прокрутка.
@@ -188,6 +189,7 @@ impl CodeEditorElement {
             language: widget.language,
             custom_highlighter: widget.highlighter.clone(),
             line_marks: widget.line_marks.clone(),
+            line_blocks: widget.line_blocks.clone(),
             breakpoints: widget.breakpoints.clone(),
             on_gutter_click: widget.on_gutter_click.clone(),
             revealed: widget.reveal_line,
@@ -1339,6 +1341,10 @@ impl Element for CodeEditorElement {
                 self.line_marks = w.line_marks.clone();
                 self.mark_dirty(DirtyFlags::RENDER);
             }
+            if self.line_blocks != w.line_blocks {
+                self.line_blocks = w.line_blocks.clone();
+                self.mark_dirty(DirtyFlags::RENDER);
+            }
             if self.breakpoints != w.breakpoints {
                 self.breakpoints = w.breakpoints.clone();
                 self.mark_dirty(DirtyFlags::RENDER);
@@ -1529,6 +1535,31 @@ impl Element for CodeEditorElement {
         } else {
             Vec::new()
         };
+
+        // плашки (callout) — под всем остальным: скруглённый фон по видимой части диапазона и полоса слева
+        if !self.line_blocks.is_empty() {
+            let cw = self.char_width();
+            let x0 = self.text_origin_x();
+            let right = self.bounds.x() + self.bounds.size.width - 6.0;
+            for b in &self.line_blocks {
+                let mut top: Option<f32> = None;
+                let mut bottom = 0.0f32;
+                for vis_row in first_visual..last_visual {
+                    let (logical, _, _) = self.visual_to_logical(vis_row);
+                    if logical >= b.first && logical <= b.last {
+                        let y = self.visual_line_y(vis_row);
+                        top.get_or_insert(y);
+                        bottom = y + line_height;
+                    }
+                }
+                let Some(top) = top else { continue };
+                let x = (x0 + b.indent as f32 * cw - 8.0).max(self.bounds.x() + self.gutter_w());
+                let w = (right - x).max(0.0);
+                let r = Rect::new(Point::new(x, top + 1.0), Size::new(w, (bottom - top - 2.0).max(0.0)));
+                list.push_rect(r, b.color.with_alpha(0.12), [6.0; 4]);
+                list.push_rect(Rect::new(Point::new(x, top + 1.0), Size::new(3.0, r.size.height)), b.color, [6.0, 0.0, 0.0, 6.0]);
+            }
+        }
 
         // фон строк и номера — под всей шириной, текст — только правее gutter'а:
         // при горизонтальной прокрутке он уходит под номера, а не поверх них

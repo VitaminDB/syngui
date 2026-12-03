@@ -14,6 +14,6 @@ pub use lsp::{
     CompletionItem, CompletionList, CompletionTrigger, Diagnostic, DiagnosticSeverity, HoverInfo,
 };
 pub use widget::{
-    CodeEditor, CodeEditorChange, CursorInfo, EditorCommand, EditorKeyHook, EditorPersistedState,
+    CodeEditor, CodeEditorChange, LineBlock, CursorInfo, EditorCommand, EditorKeyHook, EditorPersistedState,
     TextEdit,
 };

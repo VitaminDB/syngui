@@ -50,6 +50,16 @@ pub struct TextEdit {
 pub type EditorKeyHook =
     Arc<dyn Fn(crate::input::Key, crate::input::Modifiers) -> bool + Send + Sync>;
 
+/// Плашка на строки `first..=last` (номера с нуля): фон `color` с прозрачностью, полоса слева — `color`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineBlock {
+    pub first: usize,
+    pub last: usize,
+    /// Отступ левого края от начала текста, в символах.
+    pub indent: usize,
+    pub color: crate::core::Color,
+}
+
 pub struct CodeEditorChange<'a> {
     pub full_text: &'a str,
 }
@@ -89,6 +99,7 @@ pub struct CodeEditor {
     pub(crate) state_signal: Option<RwSignal<EditorPersistedState>>,
     pub(crate) classes: Vec<String>,
     pub(crate) line_marks: Vec<(usize, crate::core::Color)>,
+    pub(crate) line_blocks: Vec<LineBlock>,
     pub(crate) reveal_line: Option<usize>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) diagnostics_signal: Option<RwSignal<Vec<Diagnostic>>>,
@@ -122,6 +133,7 @@ impl CodeEditor {
             state_signal: None,
             classes: vec!["code-editor".to_string()],
             line_marks: Vec::new(),
+            line_blocks: Vec::new(),
             reveal_line: None,
             diagnostics: Vec::new(),
             diagnostics_signal: None,
@@ -219,6 +231,13 @@ impl CodeEditor {
     /// текущая инструкция отладчика, точки останова, ошибки.
     pub fn line_marks(mut self, marks: Vec<(usize, crate::core::Color)>) -> Self {
         self.line_marks = marks;
+        self
+    }
+
+    /// Плашки (callout) на диапазоны строк: скруглённый фон и акцентная полоса слева, под текстом —
+    /// вывод команды в журнале, блок предупреждения, вставка. Начинаются с колонки `indent` (в символах).
+    pub fn line_blocks(mut self, blocks: Vec<LineBlock>) -> Self {
+        self.line_blocks = blocks;
         self
     }
 
