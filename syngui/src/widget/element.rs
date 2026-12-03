@@ -154,6 +154,15 @@ pub enum LayoutHint {
         fixed: bool,
     },
     PanZoom,
+    /// Раскладка по ширине: `wide`, а при доступной ширине меньше `breakpoint` —
+    /// `narrow` (ряд «подпись — поле» на узком экране становится колонкой).
+    /// Движок сводит её к одной из двух при измерении, остальной код видит
+    /// только конкретную подсказку (см. `ElementNode::set_hint`).
+    Adaptive {
+        breakpoint: f32,
+        wide: Box<LayoutHint>,
+        narrow: Box<LayoutHint>,
+    },
 }
 
 impl Default for LayoutHint {

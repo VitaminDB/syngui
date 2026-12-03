@@ -206,6 +206,9 @@ impl ElementTree {
             }
         }
 
+        if let Some(n) = self.elements.get_mut_by_idx(idx) {
+            n.resolve_adaptive(constraints.max_width);
+        }
         let hint = self
             .elements
             .get_by_idx(idx)
@@ -382,7 +385,8 @@ impl ElementTree {
                 LayoutHint::Stack { expand } => {
                     self.measure_stack(&children, constraints, id, *expand)
                 }
-                LayoutHint::Center => self.measure_center(&children, constraints, id),
+                // Adaptive сюда не доходит: выше сведена к wide/narrow (resolve_adaptive).
+                LayoutHint::Center | LayoutHint::Adaptive { .. } => self.measure_center(&children, constraints, id),
                 LayoutHint::AspectRatio { ratio, max_height } => {
                     self.measure_aspect_ratio(&children, constraints, *ratio, *max_height, id)
                 }

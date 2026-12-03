@@ -132,7 +132,8 @@ impl ElementTree {
             crate::widget::LayoutHint::Stack { .. } => {
                 self.position_stack_children(&children, parent_pos);
             }
-            crate::widget::LayoutHint::Center => {
+            // Adaptive сюда не доходит: при измерении сведена к wide/narrow.
+            crate::widget::LayoutHint::Center | crate::widget::LayoutHint::Adaptive { .. } => {
                 self.position_center_children(&children, parent_pos, own_size);
             }
             crate::widget::LayoutHint::Grid {

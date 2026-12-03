@@ -369,6 +369,11 @@ impl Element for SliderElement {
             if !self.dragging && !self.editing {
                 self.value = slider.value;
             }
+            // ширина, ориентация и зона числа меняют размер — нужна перекомпоновка,
+            // иначе ползунок остаётся прежней ширины и распирает родителя
+            if self.width != slider.width || self.vertical != slider.vertical || self.value_width != slider.value_width || self.show_value != slider.show_value {
+                self.mark_dirty(DirtyFlags::LAYOUT);
+            }
             self.show_value = slider.show_value;
             self.decimals = slider.decimals;
             self.value_width = slider.value_width;

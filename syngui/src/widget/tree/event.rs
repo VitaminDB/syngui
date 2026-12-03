@@ -1723,6 +1723,30 @@ mod tests {
     /// Вьюпорт не в начале окна: отрисовка, события и `screen_to_world`
     /// в одной модели — экран = начало вьюпорта + мир × масштаб + сдвиг.
     #[test]
+    fn flex_collapse_below_stacks_children_when_narrow() {
+        let place = |w: f32| {
+            let (a, _) = SpyTarget::new(Size::new(120.0, 30.0));
+            let (b, _) = SpyTarget::new(Size::new(120.0, 30.0));
+            let flex = crate::widgets::Flex::row().gap(8.0).collapse_below(400.0).child(a).child(b);
+            let widget: Box<dyn Widget> = Box::new(flex);
+            let mut tree = ElementTree::new();
+            let root_id = tree.insert(widget.create_element(), None);
+            widget.mount(&mut tree, root_id);
+            tree.layout(root_id, Constraints::loose(Size::new(w, 600.0)));
+            let kids = tree.children_of(root_id).to_vec();
+            let ra = tree.get(kids[0]).unwrap().bounds();
+            let rb = tree.get(kids[1]).unwrap().bounds();
+            (ra, rb)
+        };
+        let (a, b) = place(800.0);
+        assert_eq!(a.origin.y, b.origin.y, "широко — в ряд");
+        assert!(b.origin.x >= a.origin.x + 120.0);
+        let (a, b) = place(300.0);
+        assert_eq!(a.origin.x, b.origin.x, "узко — колонкой");
+        assert!(b.origin.y >= a.origin.y + 30.0, "{a:?} {b:?}");
+    }
+
+    #[test]
     fn hit_test_viewport_offset_in_window() {
         let (spy, log) = SpyTarget::new(Size::new(600.0, 500.0));
         let viewport = PanZoomViewport::new()

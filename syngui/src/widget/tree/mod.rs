@@ -43,6 +43,9 @@ pub(crate) struct ElementNode {
     pub(crate) had_mss_rules: bool,
     pub(crate) styles_dirty: bool,
     pub(crate) hint_cache: crate::widget::LayoutHint,
+    /// Исходная `LayoutHint::Adaptive`, если элемент её отдал; `hint_cache` тогда —
+    /// выбранный по последней ширине вариант.
+    pub(crate) adaptive_hint: Option<crate::widget::LayoutHint>,
     /// Результат последнего каскада (см. `mss::cascade::CascadeCache`).
     pub(crate) cascade_cache: Option<Box<crate::mss::cascade::CascadeCache>>,
 }
@@ -58,7 +61,31 @@ impl ElementNode {
 
     #[inline]
     pub(crate) fn refresh_hint_cache(&mut self) {
-        self.hint_cache = self.element.layout_hint();
+        let h = self.element.layout_hint();
+        self.set_hint(h);
+    }
+
+    /// Запомнить подсказку раскладки; адаптивная сохраняется отдельно, а в
+    /// `hint_cache` до первого измерения кладётся широкий вариант.
+    pub(crate) fn set_hint(&mut self, h: crate::widget::LayoutHint) {
+        match h {
+            crate::widget::LayoutHint::Adaptive { ref wide, .. } => {
+                self.hint_cache = (**wide).clone();
+                self.adaptive_hint = Some(h);
+            }
+            other => {
+                self.hint_cache = other;
+                self.adaptive_hint = None;
+            }
+        }
+    }
+
+    /// Выбрать вариант адаптивной подсказки под доступную ширину.
+    pub(crate) fn resolve_adaptive(&mut self, max_width: f32) {
+        if let Some(crate::widget::LayoutHint::Adaptive { breakpoint, wide, narrow }) = &self.adaptive_hint {
+            let narrow_now = max_width.is_finite() && max_width < *breakpoint;
+            self.hint_cache = if narrow_now { (**narrow).clone() } else { (**wide).clone() };
+        }
     }
 }
 
@@ -477,9 +504,12 @@ impl ElementTree {
             inline_styles,
             had_mss_rules: false,
             styles_dirty: true,
-            hint_cache,
+            hint_cache: crate::widget::LayoutHint::Center,
+            adaptive_hint: None,
             cascade_cache: None,
         };
+        let mut node = node;
+        node.set_hint(hint_cache);
 
         self.elements.insert(id, node);
         if needs_anim {

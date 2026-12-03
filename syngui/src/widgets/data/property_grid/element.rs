@@ -1372,13 +1372,15 @@ impl Element for PropertyGridElement {
                         // подпись кнопки — в одну строку (в узкой колонке не переносится на 3 строки)
                         list.push_clip(br);
                         let tr = Rect::new(Point::new(br.origin.x + 6.0, br.origin.y + (br.size.height - 14.0) / 2.0), Size::new((br.size.width - 12.0).max(1.0), 14.0));
-                        list.push_text_singleline(label, tr, fg, 12.0, TextAlign::CENTER, weight);
+                        let label = self.elide_to(label, tr.size.width, 12.0);
+                        list.push_text_singleline(&label, tr, fg, 12.0, TextAlign::CENTER, weight);
                         list.pop_clip();
                     }
                     PropertyValue::Choice(..) => {
                         list.push_clip(value_clip);
                         let tr = Rect::new(value_rect.origin, Size::new((value_w - 30.0).max(1.0), 14.0));
-                        list.push_text_singleline(&prop.value.display(), tr, fg, 12.0, TextAlign::LEFT, weight);
+                        let shown = prop.value.display();
+                        list.push_text_singleline(&self.elide_to(&shown, tr.size.width, 12.0), tr, fg, 12.0, TextAlign::LEFT, weight);
                         let ar = Rect::new(Point::new(value_x + value_w - 22.0, y), Size::new(16.0, rh));
                         // шеврон линиями: глиф ▾ в части шрифтов выглядит точкой
                         let (cx, cy) = (ar.origin.x + ar.size.width / 2.0, ar.origin.y + ar.size.height / 2.0);
@@ -1386,8 +1388,10 @@ impl Element for PropertyGridElement {
                         list.pop_clip();
                     }
                     _ => {
+                        // длинное значение (путь, имя файла, диапазон времени) — с многоточием, а не обрубленным
                         list.push_clip(value_clip);
-                        list.push_text_singleline(&prop.value.display(), value_rect, fg, 12.0, TextAlign::LEFT, weight);
+                        let shown = prop.value.display();
+                        list.push_text_singleline(&self.elide_to(&shown, value_rect.size.width, 12.0), value_rect, fg, 12.0, TextAlign::LEFT, weight);
                         list.pop_clip();
                     }
                 }

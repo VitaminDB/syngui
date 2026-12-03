@@ -217,6 +217,7 @@ impl CommandPalette {
         let commands = self.commands.clone();
         let on_run = self.on_run.clone();
         let rows = self.visible_rows;
+        let margin_top = self.margin_top;
         let placeholder = self.placeholder.clone();
         let grouped = self.grouped;
         let on_dismiss = self.on_dismiss.clone();
@@ -282,6 +283,10 @@ impl CommandPalette {
                         Text::new("Ничего не найдено").class("palette-empty"),
                     )];
                 }
+                // строк не больше, чем помещается в окно: на телефоне палитра иначе
+                // уходит за нижний край и под ней не остаётся места, чтобы закрыть её касанием
+                let rich_rows = items.iter().any(|h| !h.command.description.is_empty());
+                let rows = fit_rows(rows, crate::viewport::viewport_size().get().height, margin_top, rich_rows);
                 // окно из `rows` строк, в котором виден выбранный пункт
                 let start = sel
                     .saturating_sub(rows - 1)
@@ -364,6 +369,29 @@ impl CommandPalette {
             })
         };
 
+        // Колесо двигает выбор (окно строк едет за ним). Палец сюда приходит тем же
+        // колесом: syngui превращает неразобранное движение пальца в прокрутку под
+        // ним. Сдвиги копятся — пункт за каждые WHEEL_STEP px (щелчок колеса — 40 px),
+        // иначе мелкие шаги пальца перескакивали бы по пункту каждый.
+        let step = move |d: i32| {
+            let n = current().len();
+            if n == 0 || d == 0 {
+                return;
+            }
+            let cur = selected.get_untracked() as i32;
+            selected.set((cur + d).clamp(0, n as i32 - 1) as usize);
+        };
+        let wheel_acc = Arc::new(crate::core::sync::Mutex::new(0.0f32));
+        let scroller = EventHook::new()
+            .on_wheel(move |_dx, dy, _| {
+                let mut acc = wheel_acc.lock().unwrap();
+                let (steps, rest) = wheel_steps(*acc + dy);
+                *acc = rest;
+                step(steps);
+                true
+            })
+            .child(list);
+
         let keys = EventHook::new()
             .on_key_down(move |key: Key, _mods: Modifiers| {
                 let n = current().len();
@@ -386,7 +414,7 @@ impl CommandPalette {
                     c = c.child(Text::new(self.title.clone()).class("palette-title"));
                 }
                 c.child(field)
-                    .child(DecoratedBox::new().class("palette-list").child(list))
+                    .child(DecoratedBox::new().class("palette-list").child(scroller))
             }));
 
         Portal::new()
@@ -404,9 +432,43 @@ impl CommandPalette {
     }
 }
 
+/// Прокрутка (логические px) на один пункт: щелчок колеса или протяжка пальцем.
+const WHEEL_STEP: f32 = 40.0;
+
+/// Накопленная прокрутка → шаги выбора (`dy > 0` — вверх, к началу) и остаток.
+fn wheel_steps(acc: f32) -> (i32, f32) {
+    let n = (acc / WHEEL_STEP).trunc();
+    (-(n as i32), acc - n * WHEEL_STEP)
+}
+
+/// Сколько строк показать: не больше заданного и не больше, чем помещается под
+/// отступом сверху (поле ввода и полоса снизу для касания мимо), но не меньше трёх.
+fn fit_rows(rows: usize, viewport_h: f32, margin_top: f32, rich: bool) -> usize {
+    let row_h = if rich { 52.0 } else { 30.0 };
+    let avail = viewport_h - margin_top - 130.0;
+    let fit = (avail / row_h).floor().max(3.0) as usize;
+    rows.min(fit).max(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_accumulates_small_finger_steps() {
+        assert_eq!(wheel_steps(40.0), (-1, 0.0), "щелчок от себя — пункт вверх");
+        assert_eq!(wheel_steps(-80.0), (2, 0.0));
+        let (n, rest) = wheel_steps(-15.0);
+        assert_eq!(n, 0, "мелкий сдвиг пальца копится");
+        assert_eq!(wheel_steps(rest - 30.0).0, 1);
+    }
+
+    #[test]
+    fn rows_fit_viewport() {
+        assert_eq!(fit_rows(12, 1000.0, 64.0, false), 12, "десктоп — как задано");
+        assert_eq!(fit_rows(12, 720.0, 64.0, true), 10);
+        assert_eq!(fit_rows(12, 400.0, 64.0, true), 3, "не меньше трёх");
+    }
 
     #[test]
     fn filter_order() {

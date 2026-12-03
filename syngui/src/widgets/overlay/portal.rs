@@ -240,11 +240,25 @@ impl PortalElement {
             .unwrap_or(Point::zero())
     }
 
+    /// Заданная ширина, но не шире окна (по 8 px полей с краёв): палитра или
+    /// диалог шириной 600 px на телефоне иначе вылезают за обе стороны экрана.
+    fn resolved_width(&self) -> Option<f32> {
+        let vw = self.viewport_size.get().width;
+        self.width.as_ref().map(|d| {
+            let w = d.resolve(vw);
+            if vw > 0.0 {
+                w.min((vw - 16.0).max(0.0))
+            } else {
+                w
+            }
+        })
+    }
+
     fn content_rect(&self) -> Rect {
         let viewport = self.viewport_size.get();
         let content = self.content_size.get();
-        let w = if let Some(ref dim) = self.width {
-            dim.resolve(viewport.width)
+        let w = if let Some(w) = self.resolved_width() {
+            w
         } else {
             content.width
         };
@@ -493,11 +507,7 @@ impl Element for PortalElement {
         _parent_width: f32,
         _parent_height: f32,
     ) -> (Option<f32>, Option<f32>) {
-        let w = self
-            .width
-            .as_ref()
-            .map(|d| d.resolve(self.viewport_size.get().width));
-        (w, None)
+        (self.resolved_width(), None)
     }
 
     fn reset_mss_styles(&mut self) {

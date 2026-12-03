@@ -18,6 +18,9 @@ pub struct Flex {
     pub wrap: bool,
     pub main_axis_alignment: MainAxisAlignment,
     pub cross_axis_alignment: CrossAxisAlignment,
+    /// Ряд становится колонкой (дети во всю ширину), когда доступная ширина
+    /// меньше этого значения: «подпись — поле» на телефоне и в узкой панели.
+    pub collapse_below: Option<f32>,
     classes: Vec<String>,
 }
 
@@ -30,6 +33,7 @@ impl Flex {
             wrap: false,
             main_axis_alignment: MainAxisAlignment::default(),
             cross_axis_alignment: CrossAxisAlignment::default(),
+            collapse_below: None,
             classes: Vec::new(),
         }
     }
@@ -81,6 +85,14 @@ impl Flex {
         crate::widget::push_classes(&mut self.classes, class.into());
         self
     }
+
+    /// Ряд при ширине меньше `width` раскладывается колонкой: дети друг под
+    /// другом во всю ширину, с тем же `gap`. Ширина берётся из фактических
+    /// ограничений раскладки, а не из размера окна.
+    pub fn collapse_below(mut self, width: f32) -> Self {
+        self.collapse_below = Some(width);
+        self
+    }
 }
 
 impl Default for Flex {
@@ -99,6 +111,7 @@ impl Widget for Flex {
             wrap: self.wrap,
             main_axis_alignment: self.main_axis_alignment,
             cross_axis_alignment: self.cross_axis_alignment,
+            collapse_below: self.collapse_below,
             child_ids: Vec::new(),
             classes: self.classes.clone(),
             dirty_flags: DirtyFlags::LAYOUT | DirtyFlags::RENDER,
@@ -147,6 +160,7 @@ pub struct FlexElement {
     wrap: bool,
     main_axis_alignment: MainAxisAlignment,
     cross_axis_alignment: CrossAxisAlignment,
+    collapse_below: Option<f32>,
     child_ids: Vec<ElementId>,
     classes: Vec<String>,
     dirty_flags: DirtyFlags,
@@ -161,6 +175,7 @@ impl Element for FlexElement {
             self.wrap = flex.wrap;
             self.main_axis_alignment = flex.main_axis_alignment;
             self.cross_axis_alignment = flex.cross_axis_alignment;
+            self.collapse_below = flex.collapse_below;
             self.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::RENDER);
         }
     }
@@ -190,6 +205,29 @@ impl Element for FlexElement {
                 justify: self.main_axis_alignment.clone(),
                 align_items: self.cross_axis_alignment.clone(),
             };
+        }
+        let column = |cross_align| LayoutHint::Column {
+            gap: self.gap,
+            cross_align,
+            main_align: self.main_axis_alignment,
+            padding_left: pl,
+            padding_top: pt,
+            padding_right: pr,
+            padding_bottom: pb,
+            expand: false,
+        };
+        if let (Some(bp), FlexDirection::Row) = (self.collapse_below, self.direction) {
+            let wide = LayoutHint::Row {
+                gap: self.gap,
+                offset_x: 0.0,
+                cross_align: self.cross_axis_alignment,
+                main_align: self.main_axis_alignment,
+                padding_left: pl,
+                padding_top: pt,
+                padding_right: pr,
+                padding_bottom: pb,
+            };
+            return LayoutHint::Adaptive { breakpoint: bp, wide: Box::new(wide), narrow: Box::new(column(CrossAxisAlignment::Stretch)) };
         }
         match self.direction {
             FlexDirection::Row => LayoutHint::Row {
