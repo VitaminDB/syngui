@@ -123,5 +123,25 @@ pub fn family_covers(family: &str, text: &str) -> bool {
         return false;
     }
     let maps: Vec<swash::FontRef> = files.iter().filter_map(|d| swash::FontRef::from_index(d, 0)).collect();
-    text.chars().filter(|c| !c.is_whitespace()).all(|c| maps.iter().any(|f| f.charmap().map(c) != 0))
+    let mut ctx = swash::scale::ScaleContext::new();
+    let mut seen = std::collections::HashSet::new();
+    text.chars().filter(|c| !c.is_whitespace() && seen.insert(*c)).all(|c| maps.iter().any(|f| glyph_has_ink(&mut ctx, *f, c)))
+}
+
+/// Есть ли у буквы видимый глиф: в таблице символов и с непустым контуром или
+/// картинкой (у части шрифтов кириллица заведена пустыми глифами — текст
+/// выходит невидимым).
+fn glyph_has_ink(ctx: &mut swash::scale::ScaleContext, f: swash::FontRef, c: char) -> bool {
+    let gid = f.charmap().map(c);
+    if gid == 0 {
+        return false;
+    }
+    let mut sc = ctx.builder(f).size(32.0).build();
+    if let Some(o) = sc.scale_outline(gid) {
+        return !o.points().is_empty();
+    }
+    // цветные/растровые шрифты — по картинке
+    swash::scale::Render::new(&[swash::scale::Source::ColorBitmap(swash::scale::StrikeWith::BestFit), swash::scale::Source::Bitmap(swash::scale::StrikeWith::BestFit)])
+        .render(&mut sc, gid)
+        .is_some_and(|img| img.placement.width > 0 && img.placement.height > 0)
 }
