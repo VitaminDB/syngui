@@ -276,9 +276,36 @@ fn parse_color_stops(parts: &[String]) -> Option<Vec<crate::core::ColorStop>> {
     }
 
     if stops.is_empty() {
-        None
-    } else {
-        Some(stops)
+        return None;
+    }
+    // Полностью прозрачная точка (`transparent` = чёрный с нулевой альфой) берёт цвет
+    // соседней: как в CSS (интерполяция с премультипликацией), иначе переход
+    // «transparent → цвет» темнеет посередине (тёмная полоса вместо затухания).
+    let n = stops.len();
+    for i in 0..n {
+        if stops[i].color.a <= 0.0 {
+            let near = (1..n).find_map(|d| {
+                let l = i.checked_sub(d).filter(|&j| stops[j].color.a > 0.0);
+                let r = Some(i + d).filter(|&j| j < n && stops[j].color.a > 0.0);
+                l.or(r)
+            });
+            if let Some(j) = near {
+                let c = stops[j].color;
+                stops[i].color = crate::core::Color { r: c.r, g: c.g, b: c.b, a: 0.0 };
+            }
+        }
+    }
+    Some(stops)
+}
+
+#[cfg(test)]
+mod transparent_stop_tests {
+    #[test]
+    fn transparent_takes_neighbor_rgb() {
+        let parts = vec!["transparent".to_string(), "#ff0000".to_string()];
+        let stops = super::parse_color_stops(&parts).unwrap();
+        assert_eq!(stops[0].color.a, 0.0);
+        assert!(stops[0].color.r > 0.9 && stops[0].color.g < 0.1);
     }
 }
 
