@@ -1696,6 +1696,38 @@ mod tests {
         assert!(pans > 0, "у ручки палец двигает значение");
     }
 
+    /// Щипок над прокручиваемой областью (таймлайн: ScrollView внутри детектора
+    /// щипка): второй палец превращает прокрутку в щипок, а не перезапускает её.
+    #[test]
+    fn pinch_over_scroll_view_reaches_outer_detector() {
+        let scales = std::sync::Arc::new(std::sync::Mutex::new(Vec::<f32>::new()));
+        let s2 = scales.clone();
+        let sv = crate::widgets::ScrollView::new().both().child(SpyTarget::new(Size::new(2000.0, 2000.0)).0);
+        let gd = crate::widgets::GestureDetector::new()
+            .on_pinch(move |u| s2.lock().unwrap().push(u.scale))
+            .child(sv);
+        let widget: Box<dyn Widget> = Box::new(gd);
+        let mut tree = ElementTree::new();
+        let root_id = tree.insert(widget.create_element(), None);
+        widget.mount(&mut tree, root_id);
+        tree.layout(root_id, Constraints::loose(Size::new(400.0, 400.0)));
+        let ev = |tree: &mut ElementTree, e: Event| {
+            tree.handle_event(root_id, &e);
+        };
+        ev(&mut tree, Event::TouchStart { id: 1, position: Point::new(180.0, 200.0) });
+        ev(&mut tree, Event::TouchMove { id: 1, position: Point::new(178.0, 200.0) });
+        ev(&mut tree, Event::TouchStart { id: 2, position: Point::new(220.0, 200.0) });
+        for k in 1..=10 {
+            let d = 4.0 * k as f32;
+            ev(&mut tree, Event::TouchMove { id: 1, position: Point::new(178.0 - d, 200.0) });
+            ev(&mut tree, Event::TouchMove { id: 2, position: Point::new(220.0 + d, 200.0) });
+        }
+        ev(&mut tree, Event::TouchEnd { id: 1, position: Point::new(138.0, 200.0) });
+        ev(&mut tree, Event::TouchEnd { id: 2, position: Point::new(260.0, 200.0) });
+        let v = scales.lock().unwrap().clone();
+        assert!(v.last().is_some_and(|s| *s > 1.5), "щипок дошёл до детектора: {v:?}");
+    }
+
     #[test]
     fn overlay_follows_ancestor_scroll_after_registration() {
         // Нулевой размер: обычный hit-test элемент не находит, клик
