@@ -261,6 +261,9 @@ image-network = ["dep:ureq", "dep:base64", "image"]
 # `image/svg` (feature `svg` крейта image — её там нет).
 svg = ["image", "dep:resvg"]
 
+# Архивы: чтение zip (stored/deflate) и распаковка zlib (`syngui::archive`).
+archive = ["dep:miniz_oxide"]
+
 # Печать: принтеры CUPS, окно печати с предпросмотром, PDF (`syngui::print`).
 print = ["image", "dep:miniz_oxide"]
 

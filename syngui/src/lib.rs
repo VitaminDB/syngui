@@ -63,6 +63,8 @@ pub mod mss;
 pub mod perf;
 /// Выбор фото/видео, «Поделиться», открыть файл системными средствами.
 pub mod platform;
+#[cfg(feature = "archive")]
+pub mod archive;
 #[cfg(feature = "print")]
 pub mod print;
 pub mod render;
