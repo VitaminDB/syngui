@@ -938,19 +938,33 @@ impl AppHandler {
             self.keyboard_reveal = None;
             return false;
         }
+        // часть элемента (строка сетки свойств) или он весь
+        let (bounds, part) = match self.win.tree.elements.get(&reveal.element) {
+            Some(n) => (n.element.bounds(), n.element.keyboard_reveal_rect()),
+            None => return false,
+        };
+        let part = part.unwrap_or(bounds);
         if !reveal.scrolled {
             reveal.scrolled = true;
             self.keyboard_reveal = Some(reveal);
-            self.win.tree.ensure_element_visible(reveal.element);
+            self.win.tree.ensure_rect_visible(reveal.element, part);
             return true;
         }
         self.keyboard_reveal = None;
         // Экранные координаты: у поля внутри ScrollView `bounds()` — в координатах
         // содержимого, без прокрутки; с ними сдвиг выходил на сотни точек и
         // уводил весь экран вверх, за край (поле «Приготовление» в редакторе).
-        let Some(rect) = self.win.tree.on_screen_bounds(reveal.element) else {
+        let Some(screen) = self.win.tree.on_screen_bounds(reveal.element) else {
             return false;
         };
+        let k = if bounds.size.height > 0.0 { screen.size.height / bounds.size.height } else { 1.0 };
+        let rect = crate::core::Rect::new(
+            crate::core::Point::new(
+                screen.origin.x + (part.origin.x - bounds.origin.x) * k,
+                screen.origin.y + (part.origin.y - bounds.origin.y) * k,
+            ),
+            crate::core::Size::new(part.size.width * k, part.size.height * k),
+        );
         const MARGIN: f32 = 20.0;
         // Видимая область в абсолютных координатах: позиции элементов уже
         // учитывают текущий сдвиг, край экрана — нет.
@@ -1021,11 +1035,15 @@ impl AppHandler {
                     }
                     self.arm_keyboard_reveal();
                 }
-                if _show != self.keyboard_shown {
-                    self.keyboard_shown = _show;
-                    if _show {
-                        self.show_keyboard_jni();
-                    } else {
+                // Показ — всегда: клавиатуру могли закрыть её же кнопкой (без
+                // «назад»), флаг тогда остаётся `true`, и следующее касание
+                // поля её больше не открывало.
+                if _show {
+                    self.keyboard_shown = true;
+                    self.show_keyboard_jni();
+                } else if self.keyboard_shown {
+                    self.keyboard_shown = false;
+                    {
                         self.hide_keyboard_jni();
                         self.keyboard_reveal = None;
                         self.reset_keyboard_pan();

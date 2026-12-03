@@ -69,6 +69,8 @@ impl Widget for PropertyGrid {
             cp_val: 0.0,
             cp_drag: CpDragTarget::None,
             range_drag: None,
+            touch_pending: None,
+            touch_drag: None,
             choice_row: None,
             choice_hover: None,
         })
@@ -129,6 +131,11 @@ pub struct PropertyGridElement {
     cp_drag: CpDragTarget,
     /// Протяжка числа: строка, x нажатия, значение при нажатии, был ли сдвиг.
     range_drag: Option<(usize, f32, f64, bool)>,
+    /// Палец лёг на число: (палец, точка, строка, значение) — протяжкой
+    /// станет, если пойдёт вбок; вверх-вниз — прокрутка предка.
+    touch_pending: Option<(u64, Point, usize, f64)>,
+    /// Палец, который тянет число (`range_drag`).
+    touch_drag: Option<u64>,
     /// Открытый список выбора: строка и пункт под курсором.
     choice_row: Option<usize>,
     choice_hover: Option<usize>,
@@ -401,6 +408,22 @@ impl PropertyGridElement {
         Rect::new(
             Point::new(self.bounds.x() + label_w, self.row_y(row) + rh),
             Size::new(self.bounds.size.width - label_w, n as f32 * self.row_height),
+        )
+    }
+
+    /// Ячейка значения строки под точкой (координаты элемента).
+    fn value_row_at(&self, pos: Point) -> Option<usize> {
+        if !self.bounds.contains(pos) || pos.x < self.bounds.x() + self.label_w() {
+            return None;
+        }
+        self.row_at_y(pos.y)
+    }
+
+    /// Прямоугольник строки (координаты `bounds`).
+    fn row_rect(&self, row: usize) -> Rect {
+        Rect::new(
+            Point::new(self.bounds.x(), self.bounds.y() + self.row_top(row) - self.scroll_offset),
+            Size::new(self.bounds.size.width, self.row_height_for(row)),
         )
     }
 
@@ -695,6 +718,7 @@ impl PropertyGridElement {
             matches!(p.value, PropertyValue::Number(_) | PropertyValue::Range { .. })
         });
         ctx.set_numeric_keyboard(numeric);
+        ctx.set_focused_text(self.edit_buffer.clone());
         ctx.set_virtual_keyboard_visible(true);
     }
 
@@ -706,7 +730,9 @@ impl PropertyGridElement {
         self.edit_buffer = self.properties[idx].value.display();
         self.edit_original = self.edit_buffer.clone();
         self.edit_cursor = self.edit_buffer.len();
-        self.edit_sel_anchor = None;
+        // число выделено целиком: набор заменяет его, а не дописывается в конец
+        let numeric = matches!(self.properties[idx].value, PropertyValue::Number(_) | PropertyValue::Range { .. });
+        self.edit_sel_anchor = numeric.then_some(0);
         self.edit_selecting = false;
         self.edit_scroll_x = 0.0;
         self.edit_scroll_y = 0.0;
@@ -1572,7 +1598,88 @@ impl Element for PropertyGridElement {
         self.cp_sv_rect(popup).contains(pos) || self.cp_hue_rect(popup).contains(pos)
     }
 
+    /// Щелчок по значению, которое набирают с клавиатуры, отдаёт сетке фокус:
+    /// туда идут символы, и над экранной клавиатурой показывается эта строка.
+    fn keyboard_focus_hit(&self, point: Point) -> bool {
+        self.value_row_at(point).is_some_and(|r| {
+            matches!(
+                self.properties[r].value,
+                PropertyValue::Text(_) | PropertyValue::Multiline(_) | PropertyValue::Number(_) | PropertyValue::Range { .. }
+            )
+        })
+    }
+
+    fn keyboard_reveal_rect(&self) -> Option<Rect> {
+        self.editing_row.map(|r| self.row_rect(r))
+    }
+
+    fn preview_event(&mut self, event: &Event) {
+        if let Event::TouchStart { id, position } = event {
+            self.touch_pending = self.value_row_at(*position).and_then(|r| match self.properties[r].value {
+                PropertyValue::Range { value, .. } => Some((*id, *position, r, value)),
+                _ => None,
+            });
+        }
+    }
+
     fn handle_event(&mut self, event: &Event, ctx: &mut EventContext) -> EventResult {
+        // Палец по числу вбок тянет его, как полосу прогресса (вся ширина
+        // ячейки — весь диапазон); вверх-вниз жест остаётся прокрутке предка.
+        match event {
+            Event::TouchMove { id, position } if self.touch_drag == Some(*id) => {
+                if let Some((row, x0, v0, _)) = self.range_drag {
+                    if let Some(pv) = self.range_at(row, position.x - x0, v0) {
+                        let changed = !matches!((&pv, &self.properties[row].value), (PropertyValue::Range { value: a, .. }, PropertyValue::Range { value: b, .. }) if (a - b).abs() < 1e-12);
+                        if changed {
+                            self.properties[row].value = pv.clone();
+                            self.fire_change(row, pv);
+                        }
+                    }
+                }
+                ctx.request_paint();
+                return EventResult::Handled;
+            }
+            Event::TouchMove { id, position } => {
+                let Some((finger, p0, row, v0)) = self.touch_pending else {
+                    return EventResult::Ignored;
+                };
+                if finger != *id {
+                    return EventResult::Ignored;
+                }
+                let (dx, dy) = (position.x - p0.x, position.y - p0.y);
+                let slop = crate::input::touch_config().tap_slop;
+                if dy.abs() > slop && dy.abs() > dx.abs() {
+                    self.touch_pending = None;
+                    return EventResult::Ignored;
+                }
+                if dx.abs() <= slop || dx.abs() < dy.abs() * 1.2 {
+                    return EventResult::Ignored;
+                }
+                self.touch_pending = None;
+                if self.editing_row.is_some() {
+                    self.commit_edit();
+                }
+                // от точки, где протяжка началась: без скачка на величину порога
+                self.range_drag = Some((row, position.x, v0, true));
+                self.touch_drag = Some(*id);
+                ctx.request_paint();
+                return EventResult::Handled;
+            }
+            Event::TouchEnd { id, .. } => {
+                if self.touch_pending.is_some_and(|t| t.0 == *id) {
+                    self.touch_pending = None;
+                }
+                if self.touch_drag == Some(*id) {
+                    self.touch_drag = None;
+                    self.range_drag = None;
+                    ctx.request_paint();
+                    return EventResult::Handled;
+                }
+                return EventResult::Ignored;
+            }
+            Event::TouchStart { .. } => return EventResult::Ignored,
+            _ => {}
+        }
         match event {
             Event::MouseMove(pos) => {
                 // выделение текста мышью в редактируемой ячейке
@@ -2559,6 +2666,42 @@ mod tests {
         assert_eq!(el.editing_row, None);
         assert!(el.properties[1].value.display().ends_with("\n2"));
     }
+    /// Палец по числу вбок тянет его (вся ширина ячейки — весь диапазон),
+    /// вертикальный жест сетка не берёт (он для прокрутки предка).
+    #[test]
+    fn finger_drags_range_sideways_but_not_vertically() {
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<f64>>> = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        let grid = PropertyGrid::new()
+            .properties(vec![Property::range("Сила", 0.5, 0.0, 1.0, 0.01), Property::range("Масштаб", 1.0, 0.0, 2.0, 0.01)])
+            .label_width(100.0)
+            .row_height(40.0)
+            .auto_height(true)
+            .on_change(move |_r, v| {
+                if let PropertyValue::Range { value, .. } = v {
+                    s2.lock().unwrap().push(value);
+                }
+            });
+        let mut boxed = grid.create_element();
+        boxed.layout(Constraints::new(0.0, 300.0, 0.0, 1000.0));
+        let el = boxed.as_any_mut().unwrap().downcast_mut::<PropertyGridElement>().unwrap();
+        let mut ctx = EventContext::new(el.id());
+        // вертикально по второй строке — не наше
+        let p = Point::new(150.0, el.row_y(1) + 20.0);
+        el.preview_event(&Event::TouchStart { id: 7, position: p });
+        assert_eq!(el.handle_event(&Event::TouchMove { id: 7, position: Point::new(152.0, p.y - 60.0) }, &mut ctx), EventResult::Ignored);
+        el.handle_event(&Event::TouchEnd { id: 7, position: Point::new(152.0, p.y - 60.0) }, &mut ctx);
+        assert!(seen.lock().unwrap().is_empty());
+        // вбок по первой: +100 из 200 ширины ячейки — +0.5
+        let p = Point::new(150.0, el.row_y(0) + 20.0);
+        el.preview_event(&Event::TouchStart { id: 8, position: p });
+        assert_eq!(el.handle_event(&Event::TouchMove { id: 8, position: Point::new(170.0, p.y) }, &mut ctx), EventResult::Handled);
+        assert_eq!(el.handle_event(&Event::TouchMove { id: 8, position: Point::new(270.0, p.y + 3.0) }, &mut ctx), EventResult::Handled);
+        assert_eq!(el.handle_event(&Event::TouchEnd { id: 8, position: Point::new(270.0, p.y) }, &mut ctx), EventResult::Handled);
+        let last = *seen.lock().unwrap().last().expect("значение менялось");
+        assert!((last - 1.0).abs() < 1e-9, "{last}");
+    }
+
 }
 
 #[cfg(test)]
@@ -2573,4 +2716,5 @@ mod label_width_tests {
         assert_eq!(label_w_for(Some(150.0), 200.0), 90.0);
         assert_eq!(label_w_for(None, 300.0), 120.0);
     }
+
 }

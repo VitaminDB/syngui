@@ -725,6 +725,12 @@ impl ElementTree {
             Some(n) => n.element.bounds(),
             None => return false,
         };
+        self.ensure_rect_visible(element_id, element_bounds)
+    }
+
+    /// Прокрутить ближайший скролл-контейнер так, чтобы часть `element_bounds`
+    /// элемента (в координатах его `bounds`) была видна.
+    pub fn ensure_rect_visible(&mut self, element_id: ElementId, element_bounds: crate::core::Rect) -> bool {
 
         let mut current_id = element_id;
         loop {
@@ -751,7 +757,11 @@ impl ElementTree {
                     .map(|n| n.element.scroll_offset())
                     .unwrap_or(crate::core::Point::zero());
 
-                let content_y = element_bounds.origin.y - scroll_bounds.origin.y + scroll_offset.y;
+                // `bounds` детей прокрутки — в координатах содержимого (без её
+                // смещения, см. `on_screen_bounds`): прибавлять смещение нельзя,
+                // иначе в прокрученном списке цель уезжала на его величину
+                let _ = scroll_offset;
+                let content_y = element_bounds.origin.y - scroll_bounds.origin.y;
 
                 let child_rect = crate::core::Rect::new(
                     crate::core::Point::new(0.0, content_y),

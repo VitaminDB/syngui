@@ -162,8 +162,9 @@ class SynGuiInputView extends View {
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+        // числа — с дробной частью и знаком (масштаб 1.25, сдвиг −0.3)
         outAttrs.inputType = SynGuiInputHandler.numericInput
-                ? InputType.TYPE_CLASS_NUMBER
+                ? InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED
                 : InputType.TYPE_CLASS_TEXT;
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN;
         outAttrs.initialSelStart = cursorPos;
@@ -311,6 +312,30 @@ class SynGuiInputConnection extends BaseInputConnection {
             } else if (event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
                 removeComposingRegion();
                 SynGuiInputHandler.events.add("K:enter");
+            } else {
+                // Цифровая клавиатура (и часть обычных) шлёт символы клавишами
+                // (KEYCODE_0…9, точка, запятая, минус), а не commitText.
+                int ch = event.getUnicodeChar(event.getMetaState());
+                if (ch == 0) {
+                    // клавиши цифрового блока без NumLock символа не дают
+                    switch (event.getKeyCode()) {
+                        case KeyEvent.KEYCODE_PERIOD: case KeyEvent.KEYCODE_NUMPAD_DOT: ch = '.'; break;
+                        case KeyEvent.KEYCODE_COMMA: case KeyEvent.KEYCODE_NUMPAD_COMMA: ch = ','; break;
+                        case KeyEvent.KEYCODE_MINUS: case KeyEvent.KEYCODE_NUMPAD_SUBTRACT: ch = '-'; break;
+                        case KeyEvent.KEYCODE_PLUS: case KeyEvent.KEYCODE_NUMPAD_ADD: ch = '+'; break;
+                        default:
+                            if (event.getKeyCode() >= KeyEvent.KEYCODE_NUMPAD_0 && event.getKeyCode() <= KeyEvent.KEYCODE_NUMPAD_9) {
+                                ch = '0' + (event.getKeyCode() - KeyEvent.KEYCODE_NUMPAD_0);
+                            }
+                    }
+                }
+                if (ch != 0 && (ch & KeyCharacterMap.COMBINING_ACCENT) == 0) {
+                    // Набранное «составлением» (клавиша «.-» цифровой
+                    // клавиатуры ставит точку так, перебирая «.» и «-»)
+                    // остаётся: следующий символ его закрепляет, а не стирает.
+                    finishComposingText();
+                    commitText(new String(Character.toChars(ch)), 1);
+                }
             }
         }
         return true;

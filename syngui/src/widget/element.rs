@@ -294,6 +294,13 @@ pub trait Element: Send {
         None
     }
 
+    /// Часть элемента, которую показать над экранной клавиатурой (в тех же
+    /// координатах, что `bounds`): редактируемая строка таблицы или сетки
+    /// свойств. `None` — весь элемент.
+    fn keyboard_reveal_rect(&self) -> Option<Rect> {
+        None
+    }
+
     fn mount(&mut self, tree: &mut super::ElementTree);
 
     fn take_focus_request(&mut self) -> bool {
@@ -667,6 +674,10 @@ impl Element for Box<dyn Element> {
 
     fn ime_cursor_area(&self) -> Option<Rect> {
         self.as_ref().ime_cursor_area()
+    }
+
+    fn keyboard_reveal_rect(&self) -> Option<Rect> {
+        self.as_ref().keyboard_reveal_rect()
     }
 
     fn set_position(&mut self, pos: Point) {
