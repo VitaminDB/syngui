@@ -130,6 +130,47 @@ pub(super) fn pick_media(kind: MediaKind, cb: PickCallback) {
     }
 }
 
+/// Несколько файлов: Java отдаёт пути и имена через `\n` с mime `syngui/multi`.
+pub(super) fn pick_media_multi(kind: MediaKind, cb: super::PickMultiCallback) {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let one: PickCallback = Box::new(move |r| {
+        cb(r.map(|o| match o {
+            Some(f) if f.mime == "syngui/multi" => {
+                let paths = f.path.to_string_lossy().into_owned();
+                let names: Vec<&str> = f.name.split('\n').collect();
+                paths
+                    .split('\n')
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let path = PathBuf::from(p);
+                        PickedFile { mime: super::mime_for_path(&path).to_string(), name: names.get(i).map(|s| s.to_string()).unwrap_or_default(), path }
+                    })
+                    .collect()
+            }
+            Some(f) => vec![f],
+            None => Vec::new(),
+        }))
+    });
+    PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(id, one);
+    let kind = match kind {
+        MediaKind::Image => 0,
+        MediaKind::Video => 1,
+        MediaKind::ImageOrVideo => 2,
+    };
+    let r = with_env(|env, cls| {
+        env.call_static_method(cls, "pickMediaMulti", "(JI)V", &[JValue::Long(id as jlong), JValue::Int(kind)])
+            .map(|_| ())
+            .map_err(|e| format!("pickMediaMulti: {e}"))
+    });
+    if let Err(e) = r {
+        deliver(id, Err(e));
+    }
+}
+
 /// Выбор папки общей памяти: системный выбор дерева → путь `/storage/…`.
 pub(super) fn pick_folder(cb: PickCallback) {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);

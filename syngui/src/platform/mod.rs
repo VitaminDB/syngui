@@ -45,6 +45,23 @@ pub struct PickedFile {
 }
 
 type PickCallback = Box<dyn FnOnce(Result<Option<PickedFile>, String>) + Send + 'static>;
+type PickMultiCallback = Box<dyn FnOnce(Result<Vec<PickedFile>, String>) + Send + 'static>;
+
+/// Выбрать сразу несколько фото и/или видео. Колбэк — в UI-потоке: пустой
+/// список — отмена. На Android — системный пикер с множественным выбором
+/// (копии в `cacheDir/syngui-picked/`, как у [`pick_media`]); на остальных
+/// системах — один файл через [`pick_media`].
+pub fn pick_media_multi(kind: MediaKind, on_done: impl FnOnce(Result<Vec<PickedFile>, String>) + Send + 'static) {
+    let cb: PickMultiCallback = Box::new(on_done);
+    #[cfg(target_os = "android")]
+    {
+        android::pick_media_multi(kind, cb);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        pick_media(kind, move |r| cb(r.map(|o| o.into_iter().collect())));
+    }
+}
 
 /// Выбрать фото и/или видео системным диалогом. Не блокирует: колбэк
 /// вызывается в UI-потоке, когда пользователь выбрал файл (`Ok(Some)`),

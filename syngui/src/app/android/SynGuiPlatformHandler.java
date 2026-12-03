@@ -91,6 +91,75 @@ public class SynGuiPlatformHandler {
         });
     }
 
+    /** Несколько файлов сразу: пути и имена — через '\n', mime — "syngui/multi". */
+    public static void pickMediaMulti(final long id, final int kind) {
+        final Activity a = sActivity;
+        if (a == null) {
+            nativeOnPicked(id, null, null, null, "Activity ещё не готова");
+            return;
+        }
+        a.runOnUiThread(() -> {
+            try {
+                ResultHandler handler = (code, data) -> onPickMultiResult(a, id, code, data);
+                if (hasPhotoPicker()) {
+                    try {
+                        Intent i = pickerIntent(kind);
+                        int max = 100;
+                        try {
+                            max = MediaStore.getPickImagesMaxLimit();
+                        } catch (Throwable ignored) {
+                        }
+                        i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, max);
+                        startForResult(a, i, handler);
+                        return;
+                    } catch (ActivityNotFoundException e) {
+                        Log.i(TAG, "photo picker недоступен, ACTION_GET_CONTENT");
+                    }
+                }
+                Intent i = getContentIntent(kind);
+                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                startForResult(a, i, handler);
+            } catch (Throwable t) {
+                Log.w(TAG, "pickMediaMulti", t);
+                nativeOnPicked(id, null, null, null, describe(t));
+            }
+        });
+    }
+
+    private static void onPickMultiResult(final Activity a, final long id, int code, Intent data) {
+        final java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
+        if (code == Activity.RESULT_OK && data != null) {
+            if (data.getClipData() != null) {
+                for (int k = 0; k < data.getClipData().getItemCount(); k++) uris.add(data.getClipData().getItemAt(k).getUri());
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+        }
+        if (uris.isEmpty()) {
+            nativeOnPicked(id, null, null, null, null);
+            return;
+        }
+        new Thread(() -> {
+            try {
+                StringBuilder paths = new StringBuilder();
+                StringBuilder names = new StringBuilder();
+                for (Uri u : uris) {
+                    String[] r = copyOne(a, u);
+                    if (paths.length() > 0) {
+                        paths.append('\n');
+                        names.append('\n');
+                    }
+                    paths.append(r[0]);
+                    names.append(r[1]);
+                }
+                nativeOnPicked(id, paths.toString(), names.toString(), "syngui/multi", null);
+            } catch (Throwable t) {
+                Log.w(TAG, "copy picked", t);
+                nativeOnPicked(id, null, null, null, describe(t));
+            }
+        }, "syngui-pick-copy").start();
+    }
+
     private static boolean hasPhotoPicker() {
         if (Build.VERSION.SDK_INT >= 33) return true;
         // Android 11–12: системный пикер приходит обновлением через Play (SDK extension R ≥ 2).
@@ -160,6 +229,12 @@ public class SynGuiPlatformHandler {
     }
 
     private static void copyToCache(Activity a, long id, Uri uri) throws Exception {
+        String[] r = copyOne(a, uri);
+        nativeOnPicked(id, r[0], r[1], r[2], null);
+    }
+
+    /** Копия выбранного файла в кэш: {путь, имя, mime}. */
+    private static String[] copyOne(Activity a, Uri uri) throws Exception {
         ContentResolver cr = a.getContentResolver();
         String mime = cr.getType(uri);
         String name = null;
@@ -195,7 +270,7 @@ public class SynGuiPlatformHandler {
                 Log.w(TAG, "перекодирование в JPEG не удалось, отдаю исходник", t);
             }
         }
-        nativeOnPicked(id, out.getAbsolutePath(), name, mime, null);
+        return new String[] {out.getAbsolutePath(), name, mime};
     }
 
     /**
