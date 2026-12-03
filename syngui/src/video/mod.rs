@@ -2,6 +2,7 @@
 pub mod android;
 pub mod audio_file;
 pub mod decoder;
+pub mod encoder;
 pub mod error;
 pub mod frame_reader;
 pub mod hwaccel;
@@ -20,6 +21,7 @@ pub use decoder::{
     codec_display_name, probe, AudioStreamInfo, DecodeInfo, FrameFilter, VideoDecoder, VideoFrame,
     VideoMeta,
 };
+pub use encoder::{EncodeOptions, VideoEncoder};
 pub use error::VideoError;
 pub use frame_reader::{FrameReader, RgbaFrame};
 pub use hwaccel::HwAccel;

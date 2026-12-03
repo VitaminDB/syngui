@@ -119,6 +119,13 @@ pub struct VideoMeta {
     pub audio_tracks: Vec<AudioStreamInfo>,
     /// Начало ролика в шкале времени видео (`start_time` контейнера), с.
     pub start_sec: f64,
+    /// Кодек видеопотока для показа («H.264», «ProRes»…).
+    pub codec: String,
+    /// В формате пикселей есть альфа-канал (прозрачный фон: ProRes 4444, PNG, VP9 с альфой).
+    pub has_alpha: bool,
+    /// Имя формата контейнера ffmpeg (`mov,mp4,…`, `image2`, `png_pipe`…):
+    /// по нему картинку отличают от видео.
+    pub container: String,
 }
 
 /// Звуковая дорожка видеофайла — для выбора озвучки
@@ -857,7 +864,15 @@ fn read_meta(ictx: &Input) -> Result<VideoMeta, VideoError> {
     } else {
         0.0
     };
+    // SAFETY: дескриптор формата пикселей — статическая таблица ffmpeg.
+    let has_alpha = unsafe {
+        let d = ffi::av_pix_fmt_desc_get(v_dec.format().into());
+        !d.is_null() && ((*d).flags & ffi::AV_PIX_FMT_FLAG_ALPHA as u64) != 0
+    };
     Ok(VideoMeta {
+        codec: codec_display_name(v.parameters().id()),
+        has_alpha,
+        container: ictx.format().name().to_string(),
         start_sec,
         audio_tracks,
         rotation,
