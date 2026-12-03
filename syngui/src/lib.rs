@@ -1,3 +1,6 @@
+// Проверка `Send`/`Sync` для типов wgpu (Mutex<FontAtlas> → wgpu_core Hub) глубже предела по умолчанию.
+#![recursion_limit = "256"]
+
 pub mod a11y;
 pub mod animation;
 #[cfg(feature = "winit")]
