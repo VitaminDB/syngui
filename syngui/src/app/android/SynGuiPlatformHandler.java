@@ -18,7 +18,9 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.ext.SdkExtensions;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.os.Environment;
 import android.provider.OpenableColumns;
 import android.util.Log;
 import android.webkit.MimeTypeMap;
@@ -288,6 +290,75 @@ public class SynGuiPlatformHandler {
             if (cause instanceof Exception) throw (Exception) cause;
             throw e;
         }
+    }
+
+    // ── Общая память: доступ ко всем файлам и выбор папки ────────────────
+
+    /** Есть ли доступ ко всем файлам общей памяти (MANAGE_EXTERNAL_STORAGE). */
+    public static boolean hasAllFilesAccess() {
+        return Environment.isExternalStorageManager();
+    }
+
+    /** Открыть системный экран «Доступ ко всем файлам» для этого приложения. null — открыт. */
+    public static String requestAllFilesAccess() {
+        final Activity a = sActivity;
+        if (a == null) return "Activity ещё не готова";
+        if (Environment.isExternalStorageManager()) return null;
+        try {
+            Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + a.getPackageName()));
+            a.runOnUiThread(() -> {
+                try {
+                    a.startActivity(i);
+                } catch (ActivityNotFoundException e) {
+                    a.startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                }
+            });
+            return null;
+        } catch (Throwable t) {
+            return describe(t);
+        }
+    }
+
+    /** Выбор папки (системный выбор дерева документов) → путь в файловой системе. */
+    public static void pickFolder(final long id) {
+        final Activity a = sActivity;
+        if (a == null) {
+            nativeOnPicked(id, null, null, null, "Activity ещё не готова");
+            return;
+        }
+        a.runOnUiThread(() -> {
+            try {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                startForResult(a, i, (code, data) -> {
+                    if (code != Activity.RESULT_OK || data == null || data.getData() == null) {
+                        nativeOnPicked(id, null, null, null, null);
+                        return;
+                    }
+                    String path = treeToPath(data.getData());
+                    if (path == null) {
+                        nativeOnPicked(id, null, null, null, "папка не в общей памяти: " + data.getData());
+                    } else {
+                        nativeOnPicked(id, path, new File(path).getName(), "inode/directory", null);
+                    }
+                });
+            } catch (Throwable t) {
+                nativeOnPicked(id, null, null, null, describe(t));
+            }
+        });
+    }
+
+    /** content://…externalstorage…/tree/primary:data/x → /storage/emulated/0/data/x. */
+    private static String treeToPath(Uri tree) {
+        if (!"com.android.externalstorage.documents".equals(tree.getAuthority())) return null;
+        String doc = DocumentsContract.getTreeDocumentId(tree);
+        int c = doc.indexOf(':');
+        if (c < 0) return null;
+        String vol = doc.substring(0, c), rel = doc.substring(c + 1);
+        String root = "primary".equalsIgnoreCase(vol)
+                ? Environment.getExternalStorageDirectory().getAbsolutePath()
+                : "/storage/" + vol;
+        return rel.isEmpty() ? root : root + "/" + rel;
     }
 
     // ── Поделиться / открыть ─────────────────────────────────────────────

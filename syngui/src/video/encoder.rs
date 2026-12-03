@@ -252,6 +252,12 @@ impl VideoEncoder {
             }
             enc.set_frame_rate(Some(fr));
             enc.set_time_base(tb);
+            if codec.name().contains("mediacodec") {
+                // аппаратный кодировщик телефона не знает CRF — битрейт по качеству:
+                // crf 18 ≈ 0,2 бита на пиксель кадра, каждые +6 — вдвое меньше
+                let bpp = 0.2 * 0.5f64.powf((opts.crf as f64 - 18.0) / 6.0);
+                enc.set_bit_rate((w as f64 * h as f64 * fps.max(1.0) * bpp) as usize);
+            }
             if global_header {
                 enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
             }

@@ -130,6 +130,37 @@ pub(super) fn pick_media(kind: MediaKind, cb: PickCallback) {
     }
 }
 
+/// Выбор папки общей памяти: системный выбор дерева → путь `/storage/…`.
+pub(super) fn pick_folder(cb: PickCallback) {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(id, cb);
+    let r = with_env(|env, cls| {
+        env.call_static_method(cls, "pickFolder", "(J)V", &[JValue::Long(id as jlong)])
+            .map(|_| ())
+            .map_err(|e| format!("pickFolder: {e}"))
+    });
+    if let Err(e) = r {
+        deliver(id, Err(e));
+    }
+}
+
+pub(super) fn has_all_files_access() -> bool {
+    with_env(|env, cls| {
+        env.call_static_method(cls, "hasAllFilesAccess", "()Z", &[])
+            .and_then(|v| v.z())
+            .map_err(|e| format!("hasAllFilesAccess: {e}"))
+    })
+    .unwrap_or(false)
+}
+
+pub(super) fn request_all_files_access() -> Result<(), String> {
+    call_status("requestAllFilesAccess", "()Ljava/lang/String;", &[])
+}
+
 fn deliver(id: u64, result: Result<Option<PickedFile>, String>) {
     let cb = PENDING
         .lock()

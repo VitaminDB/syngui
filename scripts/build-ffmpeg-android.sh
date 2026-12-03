@@ -118,7 +118,10 @@ echo "==> configure ($ABI, api $API, prefix $PREFIX)"
 cd "$BUILD_DIR"
 
 # Что включено и почему:
-#  * только декодирование + demux + protocols: приложению нужен playback;
+#  * декодирование + demux + protocols — воспроизведение;
+#  * запись видео (syngui::video::VideoEncoder): кодировщики h264/hevc через
+#    MediaCodec, AAC, программный MPEG-4 как запасной, PCM; муксеры
+#    mp4/mov/matroska/webm/wav;
 #  * network + http/https (TLS через статический mbedTLS)/tcp/udp/hls;
 #  * mediacodec + jni: аппаратное декодирование h264/hevc/vp8/vp9/av1
 #    (требует av_jni_set_java_vm на старте — syngui делает это в
@@ -167,6 +170,16 @@ cd "$BUILD_DIR"
     --enable-decoder=vp9_mediacodec \
     --enable-decoder=av1_mediacodec \
     --enable-decoder=mpeg4_mediacodec \
+    --enable-encoder=h264_mediacodec \
+    --enable-encoder=hevc_mediacodec \
+    --enable-encoder=aac \
+    --enable-encoder=mpeg4 \
+    --enable-encoder=pcm_s16le \
+    --enable-muxer=mp4 \
+    --enable-muxer=mov \
+    --enable-muxer=matroska \
+    --enable-muxer=webm \
+    --enable-muxer=wav \
     --enable-hwaccels \
     --enable-protocol=file,http,https,tls,httpproxy,tcp,udp,rtp,rtmp,hls,data,crypto,concat,pipe
 

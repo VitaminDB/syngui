@@ -61,6 +61,37 @@ pub fn pick_media(
     imp_pick(kind, cb);
 }
 
+/// Выбрать папку. На Android — системный выбор папки общей памяти, ответ —
+/// путь в файловой системе (`/storage/emulated/0/…`; читать по нему можно при
+/// доступе ко всем файлам, см. [`request_all_files_access`]). На других
+/// системах пока `Err` — там приложения берут свой диалог.
+pub fn pick_folder(on_done: impl FnOnce(Result<Option<PickedFile>, String>) + Send + 'static) {
+    let cb: PickCallback = Box::new(on_done);
+    #[cfg(target_os = "android")]
+    android::pick_folder(cb);
+    #[cfg(not(target_os = "android"))]
+    cb(Err("выбор папки: не поддерживается на этой системе".into()));
+}
+
+/// Есть ли доступ ко всем файлам общей памяти (Android: MANAGE_EXTERNAL_STORAGE,
+/// в манифесте нужно разрешение `MANAGE_EXTERNAL_STORAGE`). На других системах — да.
+pub fn has_all_files_access() -> bool {
+    #[cfg(target_os = "android")]
+    return android::has_all_files_access();
+    #[cfg(not(target_os = "android"))]
+    true
+}
+
+/// Попросить доступ ко всем файлам: на Android открывается системный экран
+/// разрешения для приложения (ответ приходит, когда пользователь вернётся —
+/// проверять [`has_all_files_access`]). На других системах ничего не делает.
+pub fn request_all_files_access() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return android::request_all_files_access();
+    #[cfg(not(target_os = "android"))]
+    Ok(())
+}
+
 /// Поделиться текстом (на Linux — копия в буфер обмена, `Ok` значит
 /// «скопировано»: приложение может так и сообщить пользователю).
 pub fn share_text(title: &str, text: &str) -> Result<(), String> {
