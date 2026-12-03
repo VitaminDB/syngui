@@ -307,6 +307,10 @@ mod transparent_stop_tests {
         assert_eq!(stops[0].color.a, 0.0);
         assert!(stops[0].color.r > 0.9 && stops[0].color.g < 0.1);
     }
+    #[test]
+    fn var_inside_gradient_is_deferred() {
+        assert!(super::parse_gradient("linear-gradient(to right, transparent, var(--bg-panel))").is_none());
+    }
 }
 
 fn split_color_and_position(s: &str) -> (&str, Option<&str>) {
