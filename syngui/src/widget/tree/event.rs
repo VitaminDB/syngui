@@ -710,6 +710,18 @@ impl ElementTree {
                     self.mouse_captor = Some(id);
                     self.touch_captors.insert(*finger, id);
                 }
+                // Жест, отданный захватчиком (лента не по своей оси), подхватил
+                // предок (панорама, внешняя прокрутка) — дальше палец ведёт он:
+                // иначе движение и отпускание за его границами уходили бы по
+                // hit-test мимо, и панорама повисала без `on_pan_end`.
+                if let Event::TouchMove { id: finger, .. } = event {
+                    if finger_captor.is_some_and(|c| c != id) {
+                        self.touch_captors.insert(*finger, id);
+                        if self.mouse_captor == finger_captor {
+                            self.mouse_captor = Some(id);
+                        }
+                    }
+                }
                 return r;
             }
         }
@@ -1694,6 +1706,41 @@ mod tests {
         assert!(off > 20.0, "шторка листается: смещение {off}");
         let (pans, _) = run(Point::new(10.0, 140.0 - 120.0));
         assert!(pans > 0, "у ручки палец двигает значение");
+    }
+
+    /// Вертикальный свайп по горизонтальной ленте внутри детектора панорамы:
+    /// лента отдаёт жест, детектор подхватывает его и ведёт палец и за своими
+    /// границами — до `on_pan_end` (раньше движение и отпускание вне полосы
+    /// уходили по hit-test мимо, панорама повисала).
+    #[test]
+    fn pan_picked_up_from_scroll_view_keeps_finger_outside() {
+        let ups = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ends = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (u2, e2) = (ups.clone(), ends.clone());
+        let strip = crate::widgets::ScrollView::new().horizontal().child(SpyTarget::new(Size::new(2000.0, 50.0)).0);
+        let gd = crate::widgets::GestureDetector::new()
+            .on_pan_update(move |_| {
+                u2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            })
+            .on_pan_end(move |_| {
+                e2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            })
+            .child(strip);
+        let col = crate::widgets::Column::new().child(SpyTarget::new(Size::new(200.0, 300.0)).0).child(gd);
+        let widget: Box<dyn Widget> = Box::new(col);
+        let mut tree = ElementTree::new();
+        let root_id = tree.insert(widget.create_element(), None);
+        widget.mount(&mut tree, root_id);
+        tree.layout(root_id, Constraints::loose(Size::new(200.0, 400.0)));
+        let start = Point::new(100.0, 325.0);
+        tree.handle_event(root_id, &Event::TouchStart { id: 1, position: start });
+        for k in 1..=10 {
+            tree.handle_event(root_id, &Event::TouchMove { id: 1, position: Point::new(100.0, 325.0 - 20.0 * k as f32) });
+        }
+        tree.handle_event(root_id, &Event::TouchEnd { id: 1, position: Point::new(100.0, 125.0) });
+        let ups = ups.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(ups >= 8, "панорама шла и вне полосы: {ups} шагов");
+        assert_eq!(ends.load(std::sync::atomic::Ordering::Relaxed), 1, "отпускание дошло до детектора");
     }
 
     /// Щипок над прокручиваемой областью (таймлайн: ScrollView внутри детектора
