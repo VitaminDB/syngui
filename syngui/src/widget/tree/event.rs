@@ -1747,6 +1747,25 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_scroll_strip_takes_content_height() {
+        let (strip_item, _) = SpyTarget::new(Size::new(500.0, 30.0));
+        let (below, _) = SpyTarget::new(Size::new(100.0, 100.0));
+        let col = crate::widgets::Column::new()
+            .child(crate::widgets::ScrollView::new().horizontal().child(strip_item))
+            .child(below);
+        let widget: Box<dyn Widget> = Box::new(col);
+        let mut tree = ElementTree::new();
+        let root_id = tree.insert(widget.create_element(), None);
+        widget.mount(&mut tree, root_id);
+        tree.layout(root_id, Constraints::loose(Size::new(300.0, 600.0)));
+        let kids = tree.children_of(root_id).to_vec();
+        let strip = tree.get(kids[0]).unwrap().bounds();
+        let next = tree.get(kids[1]).unwrap().bounds();
+        assert_eq!(strip.size.height, 30.0, "полоса вбок — по высоте содержимого");
+        assert_eq!(next.origin.y, 30.0, "сосед сразу под полосой: {next:?}");
+    }
+
+    #[test]
     fn hit_test_viewport_offset_in_window() {
         let (spy, log) = SpyTarget::new(Size::new(600.0, 500.0));
         let viewport = PanZoomViewport::new()

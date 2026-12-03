@@ -2079,6 +2079,9 @@ impl ElementTree {
                 .max(constraints.min_width)
                 .min(constraints.max_width)
         };
+        // Прокрутка только вбок (полоса фишек, вкладок): по высоте — содержимое,
+        // а не всё доступное место, иначе полоса в колонке выдавливает соседей.
+        let fit_h = fit_h || (unbounded_width && !unbounded_height);
         let height = if constraints.max_height.is_finite() && !fit_h {
             constraints.max_height
         } else {
