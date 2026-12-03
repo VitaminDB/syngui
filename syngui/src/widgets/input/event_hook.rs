@@ -433,6 +433,17 @@ impl Element for EventHookElement {
             self.on_nav_button = hook.on_nav_button.clone();
             self.on_wheel = hook.on_wheel.clone();
             self.bounds_out = hook.bounds_out.clone();
+            // новый обработчик (виджет пересоздан — его сигналы с начальными
+            // значениями) должен узнать текущий размер, даже если тот не менялся
+            let same = match (&self.on_resize, &hook.on_resize) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                self.reported = Size::zero();
+                self.mark_dirty(DirtyFlags::LAYOUT);
+            }
             self.on_resize = hook.on_resize.clone();
             self.fill = hook.fill;
             self.has_child = hook.child.is_some();
@@ -744,5 +755,25 @@ mod tests {
         let (b, seen) = hook_bounds(true);
         assert_eq!(b.size.width, 200.0);
         assert_eq!(seen.lock().unwrap().width, 200.0);
+    }
+
+    /// Пересозданный хук (новый обработчик, размер тот же) сообщает размер
+    /// новому обработчику: иначе сигналы пересозданного вида остаются с
+    /// начальными значениями.
+    #[test]
+    fn new_handler_after_rebuild_gets_current_size() {
+        let mk = |seen: Arc<Mutex<Size>>| {
+            Box::new(EventHook::new().fill().on_resize(move |s| *seen.lock().unwrap() = s).child(DecoratedBox::new())) as Box<dyn Widget>
+        };
+        let first = Arc::new(Mutex::new(Size::zero()));
+        let mut h = TestHarness::new(mk(first.clone()));
+        h.layout(200.0, 100.0);
+        crate::async_runtime::drain_main_thread_callbacks();
+        assert_eq!(first.lock().unwrap().width, 200.0);
+        let second = Arc::new(Mutex::new(Size::zero()));
+        h.update_widget(mk(second.clone()));
+        h.layout(200.0, 100.0);
+        crate::async_runtime::drain_main_thread_callbacks();
+        assert_eq!(second.lock().unwrap().width, 200.0);
     }
 }
