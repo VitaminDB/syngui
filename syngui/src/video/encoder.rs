@@ -77,14 +77,36 @@ pub struct VideoEncoder {
     height: u32,
     next_pts: i64,
     audio: Option<AudioOut>,
+    /// Пул кадров в видеопамяти (VAAPI) или null.
+    hw_frames: *mut ff::ffi::AVBufferRef,
+    hw_device: *mut ff::ffi::AVBufferRef,
     /// Имя выбранного кодека видео (для журнала и проверок).
     pub codec_name: String,
     /// Имя кодека звука (пусто — без звука).
     pub audio_codec_name: String,
 }
 
+impl Drop for VideoEncoder {
+    fn drop(&mut self) {
+        // SAFETY: свои ссылки на пул и устройство VAAPI
+        unsafe {
+            if !self.hw_frames.is_null() {
+                ff::ffi::av_buffer_unref(&mut self.hw_frames);
+            }
+            if !self.hw_device.is_null() {
+                ff::ffi::av_buffer_unref(&mut self.hw_device);
+            }
+        }
+    }
+}
+
+// SAFETY: все контексты ffmpeg (вывод, кодеки, swscale) принадлежат только
+// кодировщику и вызываются из одного потока за раз (&mut self); передать его
+// в поток записи можно.
+unsafe impl Send for VideoEncoder {}
+
 fn err(what: &str, e: impl std::fmt::Display) -> VideoError {
-    VideoError::DecoderInit(format!("кодирование: {what}: {e}"))
+    VideoError::Other(format!("кодирование: {what}: {e}"))
 }
 
 fn default_codecs(ext: &str) -> Vec<&'static str> {
@@ -109,6 +131,9 @@ fn video_dict(name: &str, opts: &EncodeOptions) -> ff::Dictionary<'static> {
             d.set("rc", "vbr");
             d.set("cq", &crf);
         }
+        "h264_vaapi" | "hevc_vaapi" => {
+            d.set("qp", &crf);
+        }
         "libvpx-vp9" | "libvpx" => {
             d.set("crf", &(opts.crf as u32 + 14).min(63).to_string());
             d.set("row-mt", "1");
@@ -118,6 +143,61 @@ fn video_dict(name: &str, opts: &EncodeOptions) -> ff::Dictionary<'static> {
         _ => {}
     }
     d
+}
+
+/// Узлы `/dev/dri/renderD*`: сначала Intel, потом остальные.
+#[cfg(target_os = "linux")]
+fn render_nodes() -> Vec<String> {
+    let mut v: Vec<(bool, String)> = std::fs::read_dir("/sys/class/drm")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("renderD").then(|| {
+                let vendor = std::fs::read_to_string(e.path().join("device/vendor")).unwrap_or_default();
+                (vendor.trim().eq_ignore_ascii_case("0x8086"), format!("/dev/dri/{name}"))
+            })
+        })
+        .collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    v.into_iter().map(|x| x.1).collect()
+}
+
+/// VAAPI: устройство и пул кадров NV12 размера `w×h` (null — не вышло).
+#[cfg(target_os = "linux")]
+unsafe fn vaapi_frames(w: u32, h: u32) -> (*mut ff::ffi::AVBufferRef, *mut ff::ffi::AVBufferRef) {
+    use ff::ffi;
+    for node in render_nodes() {
+        let mut dev: *mut ffi::AVBufferRef = std::ptr::null_mut();
+        let c = std::ffi::CString::new(node).unwrap();
+        if ffi::av_hwdevice_ctx_create(&mut dev, ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI, c.as_ptr(), std::ptr::null_mut(), 0) < 0 || dev.is_null() {
+            continue;
+        }
+        let mut fr = ffi::av_hwframe_ctx_alloc(dev);
+        if fr.is_null() {
+            ffi::av_buffer_unref(&mut dev);
+            continue;
+        }
+        let fc = (*fr).data as *mut ffi::AVHWFramesContext;
+        (*fc).format = ffi::AVPixelFormat::AV_PIX_FMT_VAAPI;
+        (*fc).sw_format = ffi::AVPixelFormat::AV_PIX_FMT_NV12;
+        (*fc).width = w as i32;
+        (*fc).height = h as i32;
+        (*fc).initial_pool_size = 20;
+        if ffi::av_hwframe_ctx_init(fr) < 0 {
+            ffi::av_buffer_unref(&mut fr);
+            ffi::av_buffer_unref(&mut dev);
+            continue;
+        }
+        return (dev, fr);
+    }
+    (std::ptr::null_mut(), std::ptr::null_mut())
+}
+
+#[cfg(not(target_os = "linux"))]
+unsafe fn vaapi_frames(_w: u32, _h: u32) -> (*mut ff::ffi::AVBufferRef, *mut ff::ffi::AVBufferRef) {
+    (std::ptr::null_mut(), std::ptr::null_mut())
 }
 
 impl VideoEncoder {
@@ -149,11 +229,27 @@ impl VideoEncoder {
             cands.extend(ff::encoder::find(ff::codec::Id::MPEG4));
         }
         let mut opened = None;
+        let (mut hw_device, mut hw_frames) = (std::ptr::null_mut::<ff::ffi::AVBufferRef>(), std::ptr::null_mut::<ff::ffi::AVBufferRef>());
         for codec in cands {
+            let vaapi = codec.name().ends_with("_vaapi");
+            if vaapi && hw_frames.is_null() {
+                // SAFETY: создаём свои ссылки на устройство и пул; освобождаются в Drop
+                (hw_device, hw_frames) = unsafe { vaapi_frames(w, h) };
+                if hw_frames.is_null() {
+                    tried.push(format!("{}: нет устройства VAAPI", codec.name()));
+                    continue;
+                }
+            }
             let mut enc = ff::codec::context::Context::new_with_codec(codec).encoder().video().map_err(|e| err("кодировщик", e))?;
             enc.set_width(w);
             enc.set_height(h);
-            enc.set_format(Pixel::YUV420P);
+            if vaapi {
+                enc.set_format(Pixel::VAAPI);
+                // SAFETY: контекст ещё не открыт; кодек берёт свою ссылку на пул
+                unsafe { (*enc.as_mut_ptr()).hw_frames_ctx = ff::ffi::av_buffer_ref(hw_frames) };
+            } else {
+                enc.set_format(Pixel::YUV420P);
+            }
             enc.set_frame_rate(Some(fr));
             enc.set_time_base(tb);
             if global_header {
@@ -161,13 +257,24 @@ impl VideoEncoder {
             }
             match enc.open_with(video_dict(codec.name(), opts)) {
                 Ok(e) => {
-                    opened = Some((codec, e));
+                    opened = Some((codec, e, vaapi));
                     break;
                 }
                 Err(e) => tried.push(format!("{}: {e}", codec.name())),
             }
         }
-        let (codec, enc) = opened.ok_or_else(|| err("кодек", if tried.is_empty() { "нет кодировщика видео в сборке ffmpeg".into() } else { tried.join("; ") }))?;
+        let free_hw = |d: &mut *mut ff::ffi::AVBufferRef, f: &mut *mut ff::ffi::AVBufferRef| unsafe {
+            if !f.is_null() {
+                ff::ffi::av_buffer_unref(f);
+            }
+            if !d.is_null() {
+                ff::ffi::av_buffer_unref(d);
+            }
+        };
+        if !opened.as_ref().is_some_and(|o| o.2) {
+            free_hw(&mut hw_device, &mut hw_frames);
+        }
+        let (codec, enc, _) = opened.ok_or_else(|| err("кодек", if tried.is_empty() { "нет кодировщика видео в сборке ffmpeg".into() } else { tried.join("; ") }))?;
         let codec_name = codec.name().to_string();
         let mut ost = octx.add_stream(codec).map_err(|e| err("поток", e))?;
         ost.set_parameters(&enc);
@@ -222,20 +329,23 @@ impl VideoEncoder {
         if let Some(a) = audio.as_mut() {
             a.ost_tb = octx.stream(a.stream).map(|s| s.time_base()).unwrap_or(a.tb);
         }
-        let scaler = ff::software::scaling::Context::get(Pixel::RGBA, w, h, Pixel::YUV420P, w, h, ff::software::scaling::Flags::BILINEAR)
+        let sw_fmt = if hw_frames.is_null() { Pixel::YUV420P } else { Pixel::NV12 };
+        let scaler = ff::software::scaling::Context::get(Pixel::RGBA, w, h, sw_fmt, w, h, ff::software::scaling::Flags::BILINEAR)
             .map_err(|e| err("преобразование", e))?;
         Ok(Self {
             octx,
             enc,
             scaler,
             src: ff::frame::Video::new(Pixel::RGBA, w, h),
-            dst: ff::frame::Video::new(Pixel::YUV420P, w, h),
+            dst: ff::frame::Video::new(sw_fmt, w, h),
             enc_tb: tb,
             ost_tb,
             width: w,
             height: h,
             next_pts: 0,
             audio,
+            hw_frames,
+            hw_device,
             codec_name,
             audio_codec_name,
         })
@@ -268,6 +378,24 @@ impl VideoEncoder {
             }
         }
         self.scaler.run(&self.src, &mut self.dst).map_err(|e| err("преобразование", e))?;
+        if !self.hw_frames.is_null() {
+            // VAAPI: кадр из пула видеопамяти, NV12 выгружается туда
+            let mut hw = ff::frame::Video::empty();
+            // SAFETY: пул жив (держим ссылку); кадры свои
+            unsafe {
+                if ff::ffi::av_hwframe_get_buffer(self.hw_frames, hw.as_mut_ptr(), 0) < 0 {
+                    return Err(err("кадр", "VAAPI: нет кадра в пуле"));
+                }
+                let r = ff::ffi::av_hwframe_transfer_data(hw.as_mut_ptr(), self.dst.as_ptr(), 0);
+                if r < 0 {
+                    return Err(err("кадр", ff::Error::from(r)));
+                }
+            }
+            hw.set_pts(Some(self.next_pts));
+            self.next_pts += 1;
+            self.enc.send_frame(&hw).map_err(|e| err("кадр", e))?;
+            return self.drain();
+        }
         self.dst.set_pts(Some(self.next_pts));
         self.next_pts += 1;
         self.enc.send_frame(&self.dst).map_err(|e| err("кадр", e))?;
@@ -414,6 +542,33 @@ mod tests {
         // последний кадр: R≈232, G≈23
         assert!(f.rgba[0] > 200 && f.rgba[1] < 60, "{:?}", &f.rgba[..4]);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn encode_vaapi_if_available() {
+        let dir = std::env::temp_dir().join(format!("syngui-encv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("v.mp4").display().to_string();
+        let opts = EncodeOptions { codecs: vec!["h264_vaapi".into()], ..Default::default() };
+        let mut enc = VideoEncoder::create(&p, 320, 180, 25.0, &opts).unwrap();
+        if enc.codec_name != "h264_vaapi" {
+            eprintln!("VAAPI недоступен — {}", enc.codec_name);
+        }
+        for i in 0..50u32 {
+            let v = (i * 5) as u8;
+            let frame: Vec<u8> = (0..320 * 180).flat_map(|_| [v, 255 - v, 128, 255]).collect();
+            enc.push_rgba(&frame).unwrap();
+        }
+        let name = enc.codec_name.clone();
+        enc.finish().unwrap();
+        let m = crate::video::probe(&p).unwrap();
+        assert_eq!((m.width, m.height), (320, 180), "{name}");
+        assert!((m.duration_sec - 2.0).abs() < 0.05, "{name}: {}", m.duration_sec);
+        let mut r = crate::video::FrameReader::open(&p, 320, 180).unwrap();
+        let f = r.frame_at(1.9).unwrap();
+        assert!(f.rgba[0] > 200 && f.rgba[1] < 60, "{name}: {:?}", &f.rgba[..4]);
+        eprintln!("кодек {name}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
