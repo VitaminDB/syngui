@@ -118,14 +118,26 @@ pub fn register_font_file_auto(path: impl AsRef<std::path::Path>) -> std::io::Re
 /// зарегистрированного семейства — иначе их нарисует запасной шрифт.
 /// Незарегистрированное семейство — `false`.
 pub fn family_covers(family: &str, text: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
     let files = family_fonts(family);
     if files.is_empty() {
         return false;
     }
+    // Ответ зависит от набора файлов семейства: кэш по (семейство, число файлов,
+    // текст) — вызывается из построения виджетов на каждой перерисовке.
+    static CACHE: OnceLock<Mutex<HashMap<(String, usize, String), bool>>> = OnceLock::new();
+    let key = (family.to_string(), files.len(), text.to_string());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(&v) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return v;
+    }
     let maps: Vec<swash::FontRef> = files.iter().filter_map(|d| swash::FontRef::from_index(d, 0)).collect();
     let mut ctx = swash::scale::ScaleContext::new();
     let mut seen = std::collections::HashSet::new();
-    text.chars().filter(|c| !c.is_whitespace() && seen.insert(*c)).all(|c| maps.iter().any(|f| glyph_has_ink(&mut ctx, *f, c)))
+    let v = text.chars().filter(|c| !c.is_whitespace() && seen.insert(*c)).all(|c| maps.iter().any(|f| glyph_has_ink(&mut ctx, *f, c)));
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, v);
+    v
 }
 
 /// Есть ли у буквы видимый глиф: в таблице символов и с непустым контуром или
