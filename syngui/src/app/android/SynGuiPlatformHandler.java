@@ -18,6 +18,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.ext.SdkExtensions;
+import android.media.MediaScannerConnection;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.os.Environment;
@@ -346,6 +347,19 @@ public class SynGuiPlatformHandler {
                 nativeOnPicked(id, null, null, null, describe(t));
             }
         });
+    }
+
+    /** Внести файл общей памяти в медиатеку (галерея, музыка): MediaScanner. null — отправлено. */
+    public static String addToGallery(String path) {
+        final Activity a = sActivity;
+        if (a == null) return "Activity ещё не готова";
+        try {
+            MediaScannerConnection.scanFile(a.getApplicationContext(), new String[] {path}, null,
+                    (p, uri) -> Log.i(TAG, "медиатека: " + p + " → " + uri));
+            return null;
+        } catch (Throwable t) {
+            return describe(t);
+        }
     }
 
     /** content://…externalstorage…/tree/primary:data/x → /storage/emulated/0/data/x. */

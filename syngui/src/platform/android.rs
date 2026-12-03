@@ -157,6 +157,10 @@ pub(super) fn has_all_files_access() -> bool {
     .unwrap_or(false)
 }
 
+pub(super) fn add_to_gallery(path: &Path) -> Result<(), String> {
+    call_status("addToGallery", "(Ljava/lang/String;)Ljava/lang/String;", &[&path.display().to_string()])
+}
+
 pub(super) fn request_all_files_access() -> Result<(), String> {
     call_status("requestAllFilesAccess", "()Ljava/lang/String;", &[])
 }

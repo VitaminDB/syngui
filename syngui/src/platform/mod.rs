@@ -92,6 +92,19 @@ pub fn request_all_files_access() -> Result<(), String> {
     Ok(())
 }
 
+/// Показать файл общей памяти в галерее/медиатеке телефона (Android:
+/// MediaScanner; файл уже лежит, например, в `Movies/…`). На других системах
+/// ничего не делает.
+pub fn add_to_gallery(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return android::add_to_gallery(path);
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 /// Поделиться текстом (на Linux — копия в буфер обмена, `Ok` значит
 /// «скопировано»: приложение может так и сообщить пользователю).
 pub fn share_text(title: &str, text: &str) -> Result<(), String> {

@@ -580,6 +580,9 @@ pub struct ImageStore {
     pending_frees: Vec<ImageHandle>,
     /// Анимированные картинки по handle.
     animations: HashMap<u32, AnimState>,
+    /// Свой бюджет простаивающих картинок вместо общего
+    /// [`set_idle_image_budget`] (рендерер без окна: кадры видео).
+    idle_budget: Option<usize>,
 }
 
 impl ImageStore {
@@ -594,7 +597,16 @@ impl ImageStore {
             idle_bytes: 0,
             pending_frees: Vec::new(),
             animations: HashMap::new(),
+            idle_budget: None,
         }
+    }
+
+    /// Задать этому стору свой бюджет простаивающих картинок (байт; 0 — не
+    /// выгружать). Покадровый рендер (экспорт видео) получает новую картинку
+    /// на каждый кадр: без бюджета все кадры копятся в видеопамяти.
+    pub fn set_idle_budget(&mut self, bytes: usize) {
+        self.idle_budget = Some(bytes);
+        self.evict_idle();
     }
 
     fn start_animation(&mut self, handle: ImageHandle, data: &ImageData) {
@@ -813,7 +825,7 @@ impl ImageStore {
 
     /// Выгрузить самые давние простаивающие картинки сверх бюджета.
     fn evict_idle(&mut self) {
-        let budget = idle_image_budget();
+        let budget = self.idle_budget.unwrap_or_else(idle_image_budget);
         if budget == 0 {
             return;
         }

@@ -92,6 +92,9 @@ impl Offscreen {
         let mut tree = ElementTree::new();
         tree.text_measure = Some(renderer.font_atlas.clone() as Arc<dyn TextMeasure>);
         tree.image_store = Some(renderer.image_store.clone());
+        // каждый кадр видео — новая картинка: отпущенные выгружать сразу,
+        // иначе все кадры экспорта копятся в видеопамяти (телефон — до lmkd)
+        renderer.image_store.lock().unwrap_or_else(|e| e.into_inner()).set_idle_budget(64 << 20);
         let sheet = parse_stylesheet_str(mss).map_err(|e| format!("MSS: {e}"))?;
         let engine = StyleEngine::new(sheet);
         let logical = Size::new(size.0 as f32, size.1 as f32);
@@ -216,5 +219,42 @@ impl Offscreen {
             return Err(format!("GPU: {e}"));
         }
         Ok(rgba)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::containers::Positioned;
+    use crate::prelude::*;
+    use crate::widgets::{DecoratedBox, Image, ImageFit, Stack};
+
+    /// Картинка, уменьшенная при выводе (масштаб < 1, мипы), не пропадает:
+    /// тонкие линии на прозрачном видны и вдвое меньше.
+    #[test]
+    fn downscaled_shared_image_stays_visible() {
+        let Ok(mut off) = Offscreen::new((640, 360), "") else { return };
+        off.background = Color::from_srgb(0, 0, 0, 0.0);
+        let (w, h) = (640u32, 360u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for x in 100..300 {
+            for y in [200u32, 201] {
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        let rgba = Arc::new(rgba);
+        for k in [1.0f32, 0.7, 0.5, 0.3] {
+            let px = rgba.clone();
+            let out = off
+                .render(move || {
+                    let img = Image::from_rgba_shared("t", w, h, px).fit(ImageFit::Fill).placeholder(false);
+                    let (iw, ih) = (w as f32 * k, h as f32 * k);
+                    Box::new(DecoratedBox::new().child(Stack::new().child(Positioned::new(DecoratedBox::new().child(img)).at((640.0 - iw) / 2.0, (360.0 - ih) / 2.0).dimensions(iw, ih))).style("width", 640.0).style("height", 360.0))
+                })
+                .unwrap();
+            let n = out.chunks(4).filter(|p| p[3] > 0).count();
+            assert!(n > 0, "при масштабе {k} картинка пропала");
+        }
     }
 }
