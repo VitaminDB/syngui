@@ -629,6 +629,38 @@ AnimatedSize::new(widget)
     .spring(420.0, 40.0)              // пружина: перенацеливание без рывка; MSS: transition: size …
 ```
 
+### SignalBox
+
+Бокс с размером из сигнала: смена сигнала (шаг пальца, анимация) — только раскладка,
+содержимое не перестраивается; ребёнок получает ровно этот размер, лишнее обрезается.
+
+```rust
+let h = use_signal(210.0f32);
+SignalBox::new().height(h).child(timeline)      // .width(w), .clip(false)
+```
+
+### Detents (остановки: плеер, нижняя панель, шторка)
+
+Значение со сколькими угодно остановками. Палец ведёт его 1:1, отпущенное доезжает
+плавно: рывок — к следующей остановке по ходу, иначе к ближайшей, но сдвиг больше
+22 % пути до соседней (`threshold`) — уже к ней. Все `Detents` одного сигнала делят
+доводку (кнопка и палец не тянут в разные стороны). Раскладку по значению делает
+приложение (обычно через `SignalBox`).
+
+```rust
+let pos = use_signal(0.0f32);                   // −1 свёрнута, 0 обычная, 1 развёрнута
+Detents::new(pos)
+    .gesture(PanAxis::Vertical, || vec![-1.0, 0.0, 1.0],
+             // единиц значения на пиксель (значение, шаг): «−» — растёт, когда палец идёт вверх;
+             // участки разной длины на экране — разный масштаб
+             move |v, step| if v > 0.0 || (v == 0.0 && step < 0.0) { -1.0 / span_up() } else { -1.0 / span_down() })
+    .enabled(move || !zooming.get_untracked())
+    .on_settle(|stop| ..)
+    .child(handle);
+Detents::new(pos).animate_to(1.0, px_per_unit);  // с кнопки
+pick_stop(&stops, start, cur, velocity, flick, 0.22) // само правило — отдельно
+```
+
 ### Presence / AnimatedSwitcher / AnimatedPosition
 
 Перетекания (см. [07-animation.md](07-animation.md#перетекания-material-3-expressive)):

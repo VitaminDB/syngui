@@ -646,3 +646,7 @@ required-features = ["testing", "winit"]
 [[example]]
 name = "minimize_probe"
 path = "probes/minimize_probe.rs"
+
+[[test]]
+name = "signal_box"
+required-features = ["testing"]

@@ -23,11 +23,11 @@ pub use charts::{
 };
 pub use containers::{
     reveal_named, scroll_to_named, Animated, AnimatedPosition, AnimatedSize, AnimatedSwitcher,
-    AnimationAxis, AspectRatio, Carousel, ClickAway, Column, DecoratedBox, DismissDirection,
+    AnimationAxis, AspectRatio, Carousel, ClickAway, Column, DecoratedBox, Detents, DismissDirection,
     Dismissible, DockArea, DockSpec, DockState, DropZone, Falloff, Fisheye, FisheyeAnchor, Flex,
     GestureDetector, Grid, IntoWidget, Motion, MultiTouch, Named, Padding, Page, PanAxis,
     PanUpdate, PinchUpdate, Presence, Reactive, RepeatMode, Row, ScaleBox, ScrollPhysics,
-    ScrollTarget, ScrollbarPolicy, ShowIf, SplitDirection, SplitView, Stack, StackFit,
+    ScrollTarget, ScrollbarPolicy, ShowIf, SignalBox, SplitDirection, SplitView, Stack, StackFit,
     SwipeDirection, TouchPhase, TouchPoint, TransformBox, TransformOrigin, TransformState,
     VirtualFlex,
 };

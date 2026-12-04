@@ -217,7 +217,7 @@ use syngui::mgui;          // макрос (он #[macro_export], путь от 
 **Нет в prelude — импортируй явно** (проще всего `use syngui::widgets::*;`):
 `GestureDetector`, `ShowIf`, `Named`, `Page`, `ScrollbarPolicy`,
 `ScrollPhysics`, `ScrollTarget`, `VirtualFlex`, `PanZoomViewport`,
-`Positioned`, `TransformBox`, `Animated`, `AnimatedSize`, `RepeatMode`,
+`Positioned`, `TransformBox`, `Animated`, `AnimatedSize`, `SignalBox`, `Detents`, `RepeatMode`,
 `TransformOrigin`, `AnimationAxis`, `IntoWidget`, `Sidebar`, `Breadcrumb`,
 `Stepper`, `MultilineTextEdit`, `CodeEditor`, `MarkdownView`,
 `MarkdownEditor`, `Terminal`, `PopupPanel`, `PopupAnchor`, `PortalAnchor`,
