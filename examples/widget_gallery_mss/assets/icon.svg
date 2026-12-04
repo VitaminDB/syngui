@@ -1,24 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:#3B82F6"/>
-      <stop offset="100%" style="stop-color:#8B5CF6"/>
-    </linearGradient>
-    <linearGradient id="shine" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" style="stop-color:rgba(255,255,255,0.25)"/>
-      <stop offset="50%" style="stop-color:rgba(255,255,255,0)"/>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1A1A1C"/>
+      <stop offset="100%" stop-color="#050506"/>
     </linearGradient>
   </defs>
-  <!-- Rounded square background -->
-  <rect x="16" y="16" width="480" height="480" rx="96" ry="96" fill="url(#bg)"/>
-  <!-- Shine overlay -->
-  <rect x="16" y="16" width="480" height="240" rx="96" ry="96" fill="url(#shine)"/>
-  <!-- Letter M - bold geometric -->
-  <path d="M 128 384 L 128 160 L 196 160 L 256 260 L 316 160 L 384 160 L 384 384 L 328 384 L 328 248 L 272 340 L 240 340 L 184 248 L 184 384 Z"
-        fill="#FFFFFF" opacity="0.95"/>
-  <!-- Small UI squares decoration (bottom-right) -->
-  <rect x="340" y="370" width="24" height="24" rx="4" fill="rgba(255,255,255,0.4)"/>
-  <rect x="370" y="370" width="24" height="24" rx="4" fill="rgba(255,255,255,0.3)"/>
-  <rect x="340" y="400" width="24" height="24" rx="4" fill="rgba(255,255,255,0.2)"/>
-  <rect x="370" y="400" width="24" height="24" rx="4" fill="rgba(255,255,255,0.3)"/>
+  <!-- чёрный скруглённый квадрат с тонкой каймой -->
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="url(#bg)"/>
+  <rect x="17.5" y="17.5" width="477" height="477" rx="102.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="3"/>
+
+  <!-- галерея: четыре плитки-виджета 2×2 -->
+  <g fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="4">
+    <rect x="88" y="88" width="152" height="152" rx="32"/>
+    <rect x="272" y="88" width="152" height="152" rx="32"/>
+    <rect x="88" y="272" width="152" height="152" rx="32"/>
+    <rect x="272" y="272" width="152" height="152" rx="32"/>
+  </g>
+
+  <!-- кнопка -->
+  <rect x="112" y="142" width="104" height="44" rx="22" fill="#FFFFFF"/>
+  <rect x="138" y="160" width="52" height="8" rx="4" fill="#0B0B0C"/>
+
+  <!-- переключатель (включён) -->
+  <rect x="296" y="140" width="104" height="48" rx="24" fill="#FFFFFF"/>
+  <circle cx="376" cy="164" r="17" fill="#0B0B0C"/>
+
+  <!-- ползунок -->
+  <rect x="112" y="344" width="104" height="8" rx="4" fill="#FFFFFF" fill-opacity="0.30"/>
+  <rect x="112" y="344" width="62" height="8" rx="4" fill="#FFFFFF"/>
+  <circle cx="174" cy="348" r="16" fill="#FFFFFF"/>
+
+  <!-- флажок (отмечен) -->
+  <rect x="318" y="318" width="60" height="60" rx="16" fill="#FFFFFF"/>
+  <path d="M 333 349 L 344 360 L 364 336" fill="none" stroke="#0B0B0C" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

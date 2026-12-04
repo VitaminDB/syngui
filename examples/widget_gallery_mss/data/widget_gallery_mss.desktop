@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=syngui Widget Gallery
+Name[ru]=Галерея виджетов syngui
+Comment=syngui UI framework widget gallery
+Comment[ru]=Все виджеты фреймворка syngui в одном окне
+Exec=widget_gallery_mss
+Icon=widget_gallery_mss
+Terminal=false
+Categories=Development;GUIDesigner;
+StartupWMClass=widget_gallery_mss

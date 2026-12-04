@@ -38,6 +38,12 @@ winres = "0.1"
 name = "widget_gallery_mss"
 path = "src/main.rs"
 
+[package.metadata.syngui]
+name = "Галерея виджетов syngui"
+id = "io.github.vitamindb.widget_gallery_mss"
+icon = "assets/icon.svg"
+description_en = "syngui widget gallery — UI framework demo"
+
 # syngui build -t web / syngui run -d web: возможности по умолчанию (map, terminal, ffmpeg)
 # тянут десктопные бэкенды — в браузере их нет; набор syngui для wasm задан выше.
 # Страница — web/index.html; содержимое assets/ (fonts/, lottie/) кладётся в корень сайта.
