@@ -16,6 +16,18 @@ use std::sync::Arc;
 pub struct BreadcrumbItem {
     pub text: String,
     pub icon: Option<String>,
+    /// Этап пройден (вид [`BreadcrumbVariant::Steps`]: сегмент залит `accent-color`).
+    pub done: bool,
+}
+
+/// Вид крошек: текст с разделителями или этапы — сегменты-стрелки (шевроны) встык.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BreadcrumbVariant {
+    #[default]
+    Text,
+    /// Этапы: сегменты-стрелки; пройденный — `accent-color` (текст — `color` на нём контрастный), остальные —
+    /// `background-color`; все сегменты нажимаются.
+    Steps,
 }
 
 impl BreadcrumbItem {
@@ -23,11 +35,18 @@ impl BreadcrumbItem {
         Self {
             text: text.into(),
             icon: None,
+            done: false,
         }
     }
 
     pub fn icon(mut self, icon: impl Into<String>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Этап пройден.
+    pub fn done(mut self, done: bool) -> Self {
+        self.done = done;
         self
     }
 }
@@ -37,6 +56,7 @@ pub struct Breadcrumb {
     pub separator: String,
     pub separator_icon: Option<String>,
     pub on_click: Option<Arc<Mutex<dyn FnMut(usize) + Send>>>,
+    pub variant: BreadcrumbVariant,
 }
 
 impl Breadcrumb {
@@ -46,7 +66,14 @@ impl Breadcrumb {
             separator: ">".to_string(),
             separator_icon: None,
             on_click: None,
+            variant: BreadcrumbVariant::Text,
         }
+    }
+
+    /// Этапы: сегменты-стрелки встык ([`BreadcrumbVariant::Steps`]).
+    pub fn steps(mut self) -> Self {
+        self.variant = BreadcrumbVariant::Steps;
+        self
     }
 
     pub fn item(mut self, item: impl Into<String>) -> Self {
@@ -95,6 +122,7 @@ impl Widget for Breadcrumb {
             separator: self.separator.clone(),
             separator_icon: self.separator_icon.clone(),
             on_click: self.on_click.clone(),
+            variant: self.variant,
             item_rects: Vec::new(),
             hover_index: None,
             classes: Vec::new(),
@@ -126,6 +154,7 @@ pub struct BreadcrumbElement {
     separator: String,
     separator_icon: Option<String>,
     on_click: Option<Arc<Mutex<dyn FnMut(usize) + Send>>>,
+    variant: BreadcrumbVariant,
     item_rects: Vec<Rect>,
     hover_index: Option<usize>,
     classes: Vec<String>,
@@ -211,6 +240,79 @@ impl BreadcrumbElement {
         }
     }
 
+    /// Глубина стрелки сегмента этапов (выступ справа и выемка слева).
+    fn arrow_depth(&self) -> f32 {
+        (self.item_height() * 0.32).round()
+    }
+
+    /// Поля сегмента этапов по горизонтали.
+    fn step_padding(&self) -> f32 {
+        self.mss.padding_left.filter(|p| *p > 0.0).unwrap_or(10.0)
+    }
+
+    /// Этапы: сегмент i — `[L, R + A]`, текст — от `L + выемка + поле` до `R − поле`; следующий начинается в
+    /// `R + 2` (его выемка обходит стрелку предыдущего с зазором).
+    fn layout_steps(&mut self, constraints: Constraints) -> Size {
+        self.item_rects.clear();
+        let bold: u16 = self.mss.font_weight_or(400);
+        let (h, a, pad) = (self.item_height() + 4.0, self.arrow_depth(), self.step_padding());
+        let mut l = 0.0f32;
+        let mut right = 0.0f32;
+        for (i, item) in self.items.iter().enumerate() {
+            let notch = if i > 0 { a } else { 0.0 };
+            let r = l + notch + pad + self.item_content_width(item, bold) + pad;
+            self.item_rects.push(Rect::new(Point::new(l, 0.0), Size::new(r + a - l, h)));
+            right = r + a;
+            l = r + 2.0;
+        }
+        let width = right.min(constraints.max_width).max(constraints.min_width);
+        self.bounds = Rect::new(Point::zero(), Size::new(width, h.min(constraints.max_height)));
+        self.bounds.size
+    }
+
+    fn paint_steps(&self, list: &mut DisplayList) {
+        let h = self.bounds.height();
+        let a = self.arrow_depth();
+        let pad = self.step_padding();
+        let accent = self.mss.accent_color.unwrap_or(Color::from_hex("#16A34A"));
+        let idle = self.mss.background_color.unwrap_or_else(crate::theme_fallback::fallback_hover);
+        let fg = self.mss.color.unwrap_or_else(crate::theme_fallback::fallback_fg);
+        let font_size = self.font_size();
+        let weight = self.mss.font_weight_or(400);
+        let icon_size = self.icon_size();
+        let (ox, oy) = (self.bounds.x(), self.bounds.y());
+        let mut canvas = crate::core::canvas::CanvasContext::new(Point::new(ox, oy), self.bounds.size);
+        for (i, (item, r)) in self.items.iter().zip(&self.item_rects).enumerate() {
+            let (l, rr) = (r.x(), r.x() + r.width() - a);
+            let hover = self.hover_index == Some(i);
+            let mut c = if item.done { accent } else { idle };
+            if hover {
+                c = c.with_alpha((c.a * 0.8).max(0.25));
+            }
+            canvas.set_color(c);
+            let mut pts = vec![(l, 0.0), (rr, 0.0), (rr + a, h / 2.0), (rr, h), (l, h)];
+            if i > 0 {
+                pts.push((l + a, h / 2.0));
+                canvas.fill_polygon_concave(&pts);
+            } else {
+                canvas.fill_polygon(&pts);
+            }
+        }
+        canvas.flush(list);
+        for (i, (item, r)) in self.items.iter().zip(&self.item_rects).enumerate() {
+            let text_color = if item.done { Color::from_hex("#FFFFFF") } else { fg };
+            let mut x = ox + r.x() + if i > 0 { a } else { 0.0 } + pad;
+            if let Some(icon) = &item.icon {
+                let ir = Rect::new(Point::new(x, oy), Size::new(icon_size, h));
+                list.push_text_centered(icon, ir, self.mss.icon_color(IconState::Normal, text_color), icon_size);
+                x += icon_size + self.icon_gap();
+            }
+            let tw = self.text_width(&item.text, weight);
+            let tr = Rect::new(Point::new(x, oy + (h - font_size * 1.3) / 2.0), Size::new(tw + 2.0, font_size * 1.3));
+            list.push_text_styled(&item.text, tr, text_color, font_size, crate::mss::TextAlign::DEFAULT, crate::mss::TextDecoration::None, weight, self.mss.font_family.clone());
+        }
+    }
+
     fn hit_test_item(&self, pos: Point) -> Option<usize> {
         for (i, rect) in self.item_rects.iter().enumerate() {
             let offset_rect = Rect::new(
@@ -232,11 +334,15 @@ impl Element for BreadcrumbElement {
             self.separator = bc.separator.clone();
             self.separator_icon = bc.separator_icon.clone();
             self.on_click = bc.on_click.clone();
+            self.variant = bc.variant;
             self.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::RENDER);
         }
     }
 
     fn layout(&mut self, constraints: Constraints) -> Size {
+        if self.variant == BreadcrumbVariant::Steps {
+            return self.layout_steps(constraints);
+        }
         let mut total_width: f32 = 0.0;
         self.item_rects.clear();
         let bold: u16 = self.mss.font_weight_or(400);
@@ -267,6 +373,10 @@ impl Element for BreadcrumbElement {
     }
 
     fn build_display_list(&self, list: &mut DisplayList, _clip: Rect) {
+        if self.variant == BreadcrumbVariant::Steps {
+            self.paint_steps(list);
+            return;
+        }
         let gray_500 = self
             .mss
             .color
@@ -404,7 +514,7 @@ impl Element for BreadcrumbElement {
             Event::MouseDown { button, position } => {
                 if *button == MouseButton::Left && self.bounds.contains(*position) {
                     if let Some(i) = self.hit_test_item(*position) {
-                        if i + 1 < self.items.len() {
+                        if i + 1 < self.items.len() || self.variant == BreadcrumbVariant::Steps {
                             if let Some(ref callback) = self.on_click {
                                 if let Ok(mut cb) = callback.lock() {
                                     cb(i);

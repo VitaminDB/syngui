@@ -11,7 +11,7 @@ pub mod tab_bar;
 pub mod toolbar;
 pub mod top_app_bar;
 
-pub use breadcrumb::{Breadcrumb, BreadcrumbItem};
+pub use breadcrumb::{Breadcrumb, BreadcrumbItem, BreadcrumbVariant};
 pub use focus_scroll::FocusScroll;
 pub use grid_focus::{shelf_offset, GridFocus};
 pub use menu_bar::MenuBar;
