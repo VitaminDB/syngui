@@ -948,33 +948,7 @@ impl<'a> MdRenderer<'a> {
         let min_row_h = font_size * self.style.line_height + pad_v * 2.0;
         let border_color = self.style.table_border_color;
 
-        let mut col_widths = vec![60.0f32; num_cols];
-        for (j, header) in headers.iter().enumerate() {
-            let w = measure_inlines_width(&header.inlines, font_size) + pad_h * 2.0;
-            col_widths[j] = col_widths[j].max(w);
-        }
-        for row in rows {
-            for (j, cell) in row.iter().enumerate() {
-                if j < num_cols {
-                    let w = measure_inlines_width(&cell.inlines, font_size) + pad_h * 2.0;
-                    col_widths[j] = col_widths[j].max(w);
-                }
-            }
-        }
-
-        let total_w: f32 = col_widths.iter().sum();
-        let available = self.max_width;
-        if total_w > available && total_w > 0.0 {
-            let scale = available / total_w;
-            for w in &mut col_widths {
-                *w *= scale;
-            }
-        } else if total_w < available {
-            let extra = (available - total_w) / num_cols as f32;
-            for w in &mut col_widths {
-                *w += extra;
-            }
-        }
+        let col_widths = table_col_widths(headers, rows, &self.style, self.max_width, self.text_measure.as_deref());
 
         let table_w: f32 = col_widths.iter().sum();
 
@@ -1539,31 +1513,7 @@ fn measure_table_height(
     let font_size = style.text_size;
     let min_row_h = font_size * style.line_height + pad_v * 2.0;
 
-    let mut col_widths = vec![60.0f32; num_cols];
-    for (j, header) in headers.iter().enumerate() {
-        let w = measure_inlines_width(&header.inlines, font_size) + pad_h * 2.0;
-        col_widths[j] = col_widths[j].max(w);
-    }
-    for row in rows {
-        for (j, cell) in row.iter().enumerate() {
-            if j < num_cols {
-                let w = measure_inlines_width(&cell.inlines, font_size) + pad_h * 2.0;
-                col_widths[j] = col_widths[j].max(w);
-            }
-        }
-    }
-    let total_w: f32 = col_widths.iter().sum();
-    if total_w > max_width && total_w > 0.0 {
-        let scale = max_width / total_w;
-        for w in &mut col_widths {
-            *w *= scale;
-        }
-    } else if total_w < max_width {
-        let extra = (max_width - total_w) / num_cols as f32;
-        for w in &mut col_widths {
-            *w += extra;
-        }
-    }
+    let col_widths = table_col_widths(headers, rows, style, max_width, tm);
 
     let span_w = |t: &str, fs: f32, bold: bool| span_text_width(t, fs, bold, tm);
     let flat_cell = |inlines: &[MdInline], bold: bool| -> Vec<FlatSpan> {
@@ -1596,6 +1546,84 @@ fn measure_table_height(
         total += row_height(row, false);
     }
     total
+}
+
+/// Ширины колонок таблицы — как авто-раскладка таблиц в браузере: колонке
+/// гарантирована ширина самого длинного слова (короткие колонки вида «№»,
+/// «~ сек» не рвутся посреди слова и не вылезают за край), а нехватку до
+/// однострочной ширины несут колонки с длинным текстом — пропорционально
+/// тому, сколько им не хватает. Заголовки меряются жирным, как рисуются.
+fn table_col_widths(
+    headers: &[MdTableCell],
+    rows: &[Vec<MdTableCell>],
+    style: &MdStyle,
+    max_width: f32,
+    tm: Option<&dyn TextMeasure>,
+) -> Vec<f32> {
+    let num_cols = headers.len().max(1);
+    let pad = style.table_cell_padding_h * 2.0;
+    let fs = style.text_size;
+    let mut natural = vec![60.0f32; num_cols];
+    let mut minimal = vec![0.0f32; num_cols];
+    let mut take = |j: usize, inlines: &[MdInline], bold: bool| {
+        let bold_inl;
+        let measured: &[MdInline] = if bold {
+            bold_inl = [MdInline::Bold(inlines.to_vec())];
+            &bold_inl
+        } else {
+            inlines
+        };
+        natural[j] = natural[j].max(measure_inlines_width_tm(measured, fs, tm) + pad);
+        let mut text = String::new();
+        collect_inline_text(inlines, &mut text);
+        let word = text
+            .split_whitespace()
+            .map(|w| span_text_width(w, fs, bold, tm))
+            .fold(0.0f32, f32::max);
+        minimal[j] = minimal[j].max(word + pad);
+    };
+    for (j, h) in headers.iter().enumerate().take(num_cols) {
+        take(j, &h.inlines, true);
+    }
+    for row in rows {
+        for (j, c) in row.iter().enumerate().take(num_cols) {
+            take(j, &c.inlines, false);
+        }
+    }
+    for j in 0..num_cols {
+        minimal[j] = minimal[j].min(natural[j]);
+    }
+    let total: f32 = natural.iter().sum();
+    if total <= max_width {
+        let extra = (max_width - total) / num_cols as f32;
+        return natural.iter().map(|w| w + extra).collect();
+    }
+    let floor: f32 = minimal.iter().sum();
+    if floor >= max_width || floor <= 0.0 {
+        let scale = if floor > 0.0 { max_width / floor } else { 1.0 };
+        return minimal.iter().map(|w| w * scale).collect();
+    }
+    let slack: Vec<f32> = natural.iter().zip(&minimal).map(|(n, m)| n - m).collect();
+    let slack_sum: f32 = slack.iter().sum();
+    let room = max_width - floor;
+    minimal
+        .iter()
+        .zip(&slack)
+        .map(|(m, sl)| m + if slack_sum > 0.0 { room * sl / slack_sum } else { 0.0 })
+        .collect()
+}
+
+fn collect_inline_text(inlines: &[MdInline], out: &mut String) {
+    for inline in inlines {
+        match inline {
+            MdInline::Text(t) | MdInline::Code(t) => out.push_str(t),
+            MdInline::Bold(c) | MdInline::Italic(c) | MdInline::Strikethrough(c) => collect_inline_text(c, out),
+            MdInline::Link { children, .. } => collect_inline_text(children, out),
+            MdInline::Image { alt, .. } => out.push_str(alt),
+            MdInline::SoftBreak | MdInline::HardBreak => out.push(' '),
+            MdInline::FootnoteRef(label) => out.push_str(label),
+        }
+    }
 }
 
 fn measure_inlines_width(inlines: &[MdInline], font_size: f32) -> f32 {
@@ -2116,6 +2144,8 @@ mod code_wrap_tests {
 mod table_measure_tests {
     use super::super::parser::parse_markdown;
     use super::{measure_block, MdBlock, MdStyle};
+    #[allow(unused_imports)]
+    use super::super::model::MdTableCell;
 
     fn table_block() -> MdBlock {
         let md = "| Показатель | Ваш результат | Интерпретация по времени |\n\
@@ -2148,6 +2178,33 @@ mod table_measure_tests {
             (wide - single_row * 3.0).abs() < 1.0,
             "без переноса — три однострочных ряда: wide={wide}, row={single_row}"
         );
+    }
+    /// Узкие колонки рядом с длинной не рвутся посреди слова: длинная
+    /// колонка («Событие») раньше задавала общий коэффициент сжатия, и «~ сек»
+    /// ужималась уже одного слова — «~» и «10» на разных строках, заголовок
+    /// за краем таблицы.
+    #[test]
+    fn short_columns_keep_their_longest_word() {
+        let md = "| № | Место и время | Событие | ~ сек |\n|---|---|---|---|\n\
+                  | 1 | Остановка, день | Роман стоит в толпе на остановке; экстремально крупные планы лиц стоящих в очереди за автобусом — анонимность в толпе, долгий план, звук улицы | ~ 10 |\n\
+                  | 2 | Подъезд/двор дома, вечер (продолжение) | Прощание Романа; ФОРД и ГАЙ обсуждают Романа: 6 лет назад жена и сын погибли в аварии, он не был в машине | ~ 35 |\n";
+        let MdBlock::Table { headers, rows, .. } = parse_markdown(md)
+            .into_iter()
+            .find(|b| matches!(b, MdBlock::Table { .. }))
+            .expect("таблица")
+        else {
+            unreachable!()
+        };
+        let style = MdStyle::default();
+        let pad = style.table_cell_padding_h * 2.0;
+        let max = 700.0;
+        let w = super::table_col_widths(&headers, &rows, &style, max, None);
+        let word = |t: &str, bold: bool| super::span_text_width(t, style.text_size, bold, None) + pad;
+        assert!((w.iter().sum::<f32>() - max).abs() < 0.5, "таблица во всю ширину: {w:?}");
+        assert!(w[0] + 0.01 >= word("№", true), "№: {w:?}");
+        assert!(w[3] + 0.01 >= word("сек", true), "заголовок «~ сек» не уже слова: {w:?}");
+        assert!(w[1] + 0.01 >= word("(продолжение)", false), "«Место и время» не рвёт слова: {w:?}");
+        assert!(w[2] > w[1] && w[2] > w[3], "переносы несёт длинная колонка: {w:?}");
     }
 }
 
