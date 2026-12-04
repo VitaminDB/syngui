@@ -757,12 +757,19 @@ impl AppHandler {
             }
 
             let t_render = Instant::now();
+            if let Some(window) = &self.win.window {
+                let w = window.clone();
+                renderer.set_pre_present(Some(Box::new(move || {
+                    w.winit_window().pre_present_notify()
+                })));
+            }
             let render_stats = renderer.render(
                 gpu,
                 surface,
                 &self.win.display_list,
                 self.win.background_color,
             );
+            renderer.set_pre_present(None);
             let render_elapsed = t_render.elapsed();
             // Запоминаем только действительно показанный кадр: при ошибке
             // поверхности рендер ничего не рисует, и следующий такой же кадр

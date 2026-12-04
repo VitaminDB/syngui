@@ -642,3 +642,7 @@ path = "probes/multi_window.rs"
 [[test]]
 name = "multi_window"
 required-features = ["testing", "winit"]
+
+[[example]]
+name = "minimize_probe"
+path = "probes/minimize_probe.rs"

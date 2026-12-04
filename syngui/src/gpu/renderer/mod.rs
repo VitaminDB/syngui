@@ -151,6 +151,15 @@ pub struct Renderer {
     staging_belt: Option<wgpu::util::StagingBelt>,
     throughput_buffer: Option<wgpu::Buffer>,
     staging_belt_enabled: bool,
+
+    /// Зовётся прямо перед выводом кадра (`present`): окно просит у
+    /// композитора отклик кадра (Wayland frame callback), и следующий кадр
+    /// winit отдаёт только после него. Без этого скрытое или свёрнутое окно,
+    /// которое продолжает перерисовываться (прогресс фоновой работы),
+    /// выводило кадры дальше; драйвер (Mesa Vulkan, FIFO) ждал отклика,
+    /// которого композитор свёрнутому окну не шлёт, и главный поток вставал
+    /// до разворачивания окна. Ставится на один кадр (`set_pre_present`).
+    pre_present: Option<Box<dyn FnOnce() + Send>>,
 }
 
 #[derive(Default)]
@@ -838,7 +847,16 @@ impl Renderer {
             staging_belt: None,
             throughput_buffer: None,
             staging_belt_enabled: false,
+            pre_present: None,
         }
+    }
+
+    /// Действие перед выводом следующего кадра (один раз) — см. поле
+    /// `pre_present`. Кадр без вывода (ошибка поверхности) действие не
+    /// зовёт: отклик без коммита поверхности не пришёл бы никогда, и окно
+    /// перестало бы рисоваться.
+    pub fn set_pre_present(&mut self, f: Option<Box<dyn FnOnce() + Send>>) {
+        self.pre_present = f;
     }
 
     pub fn set_staging_belt(&mut self, enabled: bool, device: &wgpu::Device) {

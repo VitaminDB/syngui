@@ -219,6 +219,9 @@ impl Renderer {
         }
         crate::perf::add_time(crate::perf::TimeKind::RenderSubmit, t.elapsed());
         let t = web_time::Instant::now();
+        if let Some(f) = self.pre_present.take() {
+            f();
+        }
         surface_texture.present();
         crate::perf::add_time(crate::perf::TimeKind::RenderPresent, t.elapsed());
 
