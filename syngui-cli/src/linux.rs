@@ -106,8 +106,18 @@ pub fn cross_env(target_dir: &Path, c: &mut Command) -> Result<()> {
             }
         }
         let l = ff.join("lib");
-        let _ = std::fs::remove_file(&l);
-        std::os::unix::fs::symlink(sysroot.join("usr/lib"), &l)?;
+        if l.is_symlink() {
+            let _ = std::fs::remove_file(&l);
+        }
+        std::fs::create_dir_all(&l)?;
+        for e in std::fs::read_dir(sysroot.join("usr/lib"))?.filter_map(|e| e.ok()) {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with("libav") || n.starts_with("libsw") || n.starts_with("libpostproc") {
+                let dst = l.join(&n);
+                let _ = std::fs::remove_file(&dst);
+                std::os::unix::fs::symlink(e.path(), &dst)?;
+            }
+        }
         c.env("FFMPEG_DIR", &ff);
     }
     Ok(())
