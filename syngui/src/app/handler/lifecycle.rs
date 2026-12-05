@@ -691,6 +691,13 @@ impl AppHandler {
                 GpuBackend::Gl => wgpu::Backends::GL,
                 _ => wgpu::Backends::VULKAN | wgpu::Backends::GL,
             }
+        } else if cfg!(target_os = "windows") && transparent {
+            match backend {
+                GpuBackend::Auto | GpuBackend::Dx12 => wgpu::Backends::DX12,
+                GpuBackend::Vulkan => wgpu::Backends::VULKAN,
+                GpuBackend::Gl => wgpu::Backends::GL,
+                GpuBackend::Metal => wgpu::Backends::METAL,
+            }
         } else {
             match backend {
                 GpuBackend::Auto => wgpu::Backends::all(),
@@ -706,9 +713,15 @@ impl AppHandler {
             GpuPowerPreference::LowPower => wgpu::PowerPreference::LowPower,
         };
 
+        let mut backend_options = wgpu::BackendOptions::default();
+        if cfg!(target_os = "windows") && transparent {
+            backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+        }
+
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends,
             flags: crate::gpu::instance_flags(),
+            backend_options,
             ..Default::default()
         });
 

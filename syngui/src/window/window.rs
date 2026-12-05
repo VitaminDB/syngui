@@ -150,6 +150,14 @@ impl Window {
             .with_decorations(builder.decorations)
             .with_transparent(builder.transparent);
 
+        #[cfg(target_os = "windows")]
+        let attributes = if builder.transparent {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes.with_no_redirection_bitmap(true)
+        } else {
+            attributes
+        };
+
         #[cfg(all(
             unix,
             not(target_os = "android"),
