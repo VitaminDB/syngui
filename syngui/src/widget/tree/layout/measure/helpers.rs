@@ -1999,6 +1999,40 @@ impl ElementTree {
             node.element.set_viewport_size(vp);
         }
 
+        let (explicit_w, explicit_h, min_w, max_w, min_h, max_h) =
+            if let Some(node) = self.elements.get(&id) {
+                let (ew, eh) = node.element.explicit_dimensions(
+                    constraints.containing_block.width,
+                    constraints.containing_block.height,
+                );
+                let (minw, maxw, minh, maxh) = node.element.min_max_dimensions(
+                    constraints.containing_block.width,
+                    constraints.containing_block.height,
+                );
+                (ew, eh, minw, maxw, minh, maxh)
+            } else {
+                (None, None, None, None, None, None)
+            };
+        let eff_max_w = explicit_w
+            .unwrap_or_else(|| max_w.map_or(constraints.max_width, |m| constraints.max_width.min(m)))
+            .min(constraints.max_width);
+        let eff_max_h = explicit_h
+            .unwrap_or_else(|| max_h.map_or(constraints.max_height, |m| constraints.max_height.min(m)))
+            .min(constraints.max_height);
+        let eff_min_w = explicit_w
+            .unwrap_or_else(|| min_w.map_or(constraints.min_width, |m| constraints.min_width.max(m)))
+            .min(eff_max_w);
+        let eff_min_h = explicit_h
+            .unwrap_or_else(|| min_h.map_or(constraints.min_height, |m| constraints.min_height.max(m)))
+            .min(eff_max_h);
+        let constraints = Constraints {
+            min_width: eff_min_w,
+            max_width: eff_max_w,
+            min_height: eff_min_h,
+            max_height: eff_max_h,
+            containing_block: constraints.containing_block,
+        };
+
         let scroll_cb_w = if unbounded_width {
             constraints.containing_block.width
         } else {
@@ -2059,8 +2093,6 @@ impl ElementTree {
             Size::zero()
         };
 
-        // `width/height: fit-content` (как в CSS): по содержимому, но не больше
-        // доступного — лист с прокруткой и `max-height` не растягивается пустым.
         let (fit_w, fit_h) = self
             .elements
             .get(&id)
@@ -2072,6 +2104,7 @@ impl ElementTree {
                 )
             })
             .unwrap_or((false, false));
+        let fit_w = fit_w || (explicit_w.is_none() && max_w.is_some());
         let width = if constraints.max_width.is_finite() && !fit_w {
             constraints.max_width
         } else {
@@ -2079,9 +2112,7 @@ impl ElementTree {
                 .max(constraints.min_width)
                 .min(constraints.max_width)
         };
-        // Прокрутка только вбок (полоса фишек, вкладок): по высоте — содержимое,
-        // а не всё доступное место, иначе полоса в колонке выдавливает соседей.
-        let fit_h = fit_h || (unbounded_width && !unbounded_height);
+        let fit_h = fit_h || (unbounded_width && !unbounded_height) || (explicit_h.is_none() && max_h.is_some());
         let height = if constraints.max_height.is_finite() && !fit_h {
             constraints.max_height
         } else {

@@ -660,6 +660,30 @@ impl Element for ScrollViewElement {
         }
     }
 
+    fn explicit_dimensions(
+        &self,
+        parent_width: f32,
+        parent_height: f32,
+    ) -> (Option<f32>, Option<f32>) {
+        (
+            self.mss.width.and_then(|d| d.resolve_opt(parent_width)),
+            self.mss.height.and_then(|d| d.resolve_opt(parent_height)),
+        )
+    }
+
+    fn min_max_dimensions(
+        &self,
+        parent_width: f32,
+        parent_height: f32,
+    ) -> (Option<f32>, Option<f32>, Option<f32>, Option<f32>) {
+        (
+            self.mss.min_width.and_then(|d| d.resolve_opt(parent_width)),
+            self.mss.max_width.and_then(|d| d.resolve_opt(parent_width)),
+            self.mss.min_height.and_then(|d| d.resolve_opt(parent_height)),
+            self.mss.max_height.and_then(|d| d.resolve_opt(parent_height)),
+        )
+    }
+
     fn layout(&mut self, constraints: Constraints) -> Size {
         let width = constraints.max_width;
         let height = constraints.max_height;
