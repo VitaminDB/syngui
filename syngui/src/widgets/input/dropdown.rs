@@ -1024,6 +1024,28 @@ impl Element for DropdownElement {
                 );
             }
 
+            let max_sc = self.max_scroll();
+            if max_sc > 0.5 && inset.size.height > 16.0 {
+                let total_h = inset.size.height + max_sc;
+                let track_pad = 4.0;
+                let track_h = (inset.size.height - track_pad * 2.0).max(8.0);
+                let thumb_h = ((inset.size.height / total_h) * track_h).clamp(20.0, track_h);
+                let frac = (self.scroll_offset / max_sc).clamp(0.0, 1.0);
+                let thumb_y = inset.y() + track_pad + frac * (track_h - thumb_h);
+                let bar_w = 4.0;
+                let bar_x = inset.x() + inset.size.width - bar_w - 3.0;
+                let track_rect = Rect::new(
+                    Point::new(bar_x, inset.y() + track_pad),
+                    Size::new(bar_w, track_h),
+                );
+                let thumb_rect = Rect::new(
+                    Point::new(bar_x, thumb_y),
+                    Size::new(bar_w, thumb_h),
+                );
+                list.push_rect(track_rect, popup_fg.with_alpha(0.07), [2.0; 4]);
+                list.push_rect(thumb_rect, popup_fg.with_alpha(0.32), [2.0; 4]);
+            }
+
             list.pop_clip();
 
             list.end_overlay();
