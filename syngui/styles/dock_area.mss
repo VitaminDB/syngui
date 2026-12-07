@@ -44,11 +44,22 @@
     color: var(--text, #DCE1EA);
 }
 
+.dock-tab-close-btn {
+    padding: 0px 4px;
+    border-radius: 4px;
+    background-color: transparent;
+}
+
+.dock-tab-close-btn:hover {
+    background-color: var(--surface-hover, rgba(255, 255, 255, 0.12));
+}
+
 .dock-tab-close {
     font-size: 14px;
     color: var(--text-subtle, #5D6779);
 }
 
+.dock-tab-close-btn:hover .dock-tab-close,
 .dock-tab-close:hover {
     color: var(--text, #DCE1EA);
 }

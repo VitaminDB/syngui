@@ -1070,7 +1070,7 @@ impl DockArea {
                     let (on_close, id) = (on_close.clone(), id.clone());
                     row = row.child(
                         Draggable::new("syngui-dock-close", "")
-                            .cursor(None)
+                            .cursor(Some(crate::input::CursorIcon::Pointer))
                             .threshold(f32::MAX)
                             .on_click(move || {
                                 state.close(&id);
@@ -1078,7 +1078,11 @@ impl DockArea {
                                     f(&id);
                                 }
                             })
-                            .child(Text::new("×").class("dock-tab-close")),
+                            .child(
+                                DecoratedBox::new()
+                                    .class("dock-tab-close-btn")
+                                    .child(Text::new("×").class("dock-tab-close")),
+                            ),
                     );
                 }
                 row
