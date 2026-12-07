@@ -102,7 +102,7 @@ use crate::gpu::tile_atlas::{TileAtlas, TileKey};
 use crate::input::{CursorIcon, Event, EventResult};
 use crate::layout::Constraints;
 use crate::mss::{ComputedStyle, MssFields};
-use crate::render::{DisplayList, TextureId};
+use crate::render::{Border, DisplayList, TextureId};
 use crate::widget::context::TextMeasure;
 use crate::widget::{DirtyFlags, Element, ElementId, ElementTree, Widget};
 
@@ -1518,8 +1518,6 @@ impl MapViewElement {
     }
 }
 
-/// Метки на области `bounds` при центре и масштабе `view` — общая отрисовка
-/// для [`MapView`] и [`MarkerOverlay`].
 pub(crate) fn paint_markers(
     list: &mut DisplayList,
     markers: &[MapMarker],
@@ -1570,15 +1568,18 @@ pub(crate) fn paint_markers(
             Point::new(screen_x - r, screen_y - r),
             Size::new(effective_size, effective_size),
         );
-        list.push_rect(pin_rect, pin_color, [r, r, r, r]);
+        let radii = [r, r, r, r];
+        let shadow_color = Color::new(0.0, 0.0, 0.0, 0.32 * opacity);
+        list.push_shadow(pin_rect, shadow_color, 3.0, (0.0, 1.0), radii);
 
-        let dot_r = r * 0.4;
-        let dot_rect = Rect::new(
-            Point::new(screen_x - dot_r, screen_y - dot_r),
-            Size::new(dot_r * 2.0, dot_r * 2.0),
+        let border_width = (effective_size * 0.2).clamp(1.0, 2.0);
+        let border_color = Color::new(1.0, 1.0, 1.0, 0.9 * opacity);
+        list.push_rect_bordered(
+            pin_rect,
+            pin_color,
+            radii,
+            Border::new(border_width, border_color),
         );
-        let dot_color = Color::new(1.0, 1.0, 1.0, opacity);
-        list.push_rect(dot_rect, dot_color, [dot_r, dot_r, dot_r, dot_r]);
 
         if let Some(ref label) = marker.label {
             let label_font = 12.0;
