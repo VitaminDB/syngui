@@ -934,13 +934,17 @@ impl DockArea {
                     let (state, name) = (this.state, g.name.clone());
                     row = row.child(
                         Draggable::new("syngui-dock-close", "")
-                            .cursor(None)
+                            .cursor(Some(crate::input::CursorIcon::Pointer))
                             .threshold(f32::MAX)
                             .on_click(move || state.close_group(&name))
                             .child(
                                 DecoratedBox::new()
                                     .class("dock-tab dock-group-close")
-                                    .child(Text::new("×").class("dock-tab-close")),
+                                    .child(
+                                        DecoratedBox::new()
+                                            .class("dock-tab-close-btn")
+                                            .child(Text::new("×").class("dock-tab-close")),
+                                    ),
                             ),
                     );
                 }
