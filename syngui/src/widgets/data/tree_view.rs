@@ -1,10 +1,11 @@
 use crate::core::sync::Mutex;
 use crate::core::{Color, Point, Rect, RectExt, Size};
+use crate::gpu::image_store::{ImageLoadState, ImageSource, ImageStore};
 use crate::input::{CursorIcon, Event, EventResult, Key, Modifiers, MouseButton};
 use crate::layout::Constraints;
 use crate::mss::{ComputedStyle, Dimension, TextAlign, TextDecoration};
 use crate::mss::{IconState, MssFields};
-use crate::render::{Border, DisplayList};
+use crate::render::{Border, DisplayList, TextureId};
 use crate::widget::context::{EventContext, EventContextExt};
 use crate::widget::{
     DirtyFlags, Element, ElementId, ElementTree, StyledElement, UpdateContext, Widget,
@@ -30,10 +31,11 @@ pub struct TreeNode {
     pub id: String,
     pub label: String,
     pub icon: Option<String>,
+    pub icon_image: Option<(String, Arc<Vec<u8>>)>,
+    pub opacity: Option<f32>,
     pub children: Vec<TreeNode>,
     pub expanded: bool,
     pub decoration: Option<TreeNodeDecoration>,
-    /// Подсказка при наведении (многострочная; длинные строки переносятся).
     pub tooltip: Option<String>,
 }
 
@@ -43,6 +45,8 @@ impl TreeNode {
             id: id.into(),
             label: label.into(),
             icon: None,
+            icon_image: None,
+            opacity: None,
             children: Vec::new(),
             expanded: false,
             decoration: None,
@@ -59,6 +63,8 @@ impl TreeNode {
             id: id.into(),
             label: label.into(),
             icon: None,
+            icon_image: None,
+            opacity: None,
             children,
             expanded: false,
             decoration: None,
@@ -66,7 +72,6 @@ impl TreeNode {
         }
     }
 
-    /// Подсказка при наведении на строку узла.
     pub fn tooltip(mut self, text: impl Into<String>) -> Self {
         let t = text.into();
         self.tooltip = (!t.trim().is_empty()).then_some(t);
@@ -75,6 +80,16 @@ impl TreeNode {
 
     pub fn icon(mut self, icon: impl Into<String>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn icon_image(mut self, key: impl Into<String>, bytes: Vec<u8>) -> Self {
+        self.icon_image = Some((key.into(), Arc::new(bytes)));
+        self
+    }
+
+    pub fn opacity(mut self, alpha: f32) -> Self {
+        self.opacity = Some(alpha.clamp(0.0, 1.0));
         self
     }
 
@@ -124,6 +139,8 @@ struct FlatNode {
     id: String,
     label: String,
     icon: Option<String>,
+    icon_image: Option<(String, Arc<Vec<u8>>)>,
+    opacity: Option<f32>,
     depth: usize,
     has_children: bool,
     expanded: bool,
@@ -142,6 +159,8 @@ fn flatten_nodes(nodes: &[TreeNode], depth: usize, result: &mut Vec<FlatNode>) {
             id: node.id.clone(),
             label: node.label.clone(),
             icon: node.icon.clone(),
+            icon_image: node.icon_image.clone(),
+            opacity: node.opacity,
             depth,
             has_children: !node.children.is_empty(),
             expanded: node.expanded,
@@ -400,6 +419,7 @@ impl TreeView {
             rows: Vec::new(),
             rows_width: -1.0,
             text_measure: None,
+            image_store: None,
             tip: None,
             hovered_index: None,
             bounds: Rect::zero(),
@@ -514,7 +534,7 @@ pub struct TreeViewElement {
     rows: Vec<RowGeometry>,
     rows_width: f32,
     text_measure: Option<Arc<dyn crate::widget::context::TextMeasure>>,
-    /// Подсказка: строка под мышью, позиция мыши, сколько ждём (с).
+    image_store: Option<Arc<Mutex<ImageStore>>>,
     tip: Option<(usize, Point, f32)>,
 }
 
@@ -1206,8 +1226,39 @@ impl Element for TreeViewElement {
                 );
             }
 
+            let row_alpha = node.opacity.filter(|&a| a < 1.0);
+            if let Some(a) = row_alpha {
+                list.push_opacity(a);
+            }
+
             let mut text_x = x_base + ARROW_ZONE_WIDTH;
 
+            let mut drew_img = false;
+            if let (Some((key, bytes)), Some(store)) = (&node.icon_image, &self.image_store) {
+                let src = ImageSource::Bytes {
+                    key: key.clone(),
+                    data: bytes.clone(),
+                };
+                let (handle, state) = store
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .request(&src);
+                if state == ImageLoadState::Ready {
+                    let sz = 18.0f32;
+                    let icon_top = y + (geom.height - sz) / 2.0;
+                    let icon_rect = Rect::new(Point::new(text_x, icon_top), Size::new(sz, sz));
+                    list.push_image(
+                        icon_rect,
+                        TextureId(handle.0),
+                        Rect::new(Point::zero(), Size::new(1.0, 1.0)),
+                        Color::WHITE,
+                    );
+                    text_x += 24.0;
+                    drew_img = true;
+                }
+            }
+
+            if !drew_img {
             if let Some(ref icon) = node.icon {
                 let icon_top = y + (geom.height - ICON_GLYPH_SIZE) / 2.0;
                 let icon_rect = Rect::new(
@@ -1242,6 +1293,7 @@ impl Element for TreeViewElement {
                 }
 
                 text_x += 24.0;
+            }
             }
 
             // Rect подписи занимает строку целиком: рендерер центрирует
@@ -1299,8 +1351,10 @@ impl Element for TreeViewElement {
                     .and_then(|d| d.label_color)
                     .unwrap_or(fg)
             };
-            // строка переименовывается — вместо подписи поле (рисуется после строк)
             if self.edit.as_ref().is_some_and(|e| e.id == node.id) {
+                if row_alpha.is_some() {
+                    list.pop_opacity();
+                }
                 continue;
             }
             let strikethrough = node
@@ -1320,6 +1374,9 @@ impl Element for TreeViewElement {
                 );
             } else {
                 list.push_text(&node.label, label_rect, text_color, LABEL_FONT_SIZE);
+            }
+            if row_alpha.is_some() {
+                list.pop_opacity();
             }
         }
 
@@ -1781,6 +1838,7 @@ impl Element for TreeViewElement {
     /// подпись, и заложить под неё высоту строки.
     fn mount(&mut self, tree: &mut ElementTree) {
         self.text_measure = tree.text_measure.clone();
+        self.image_store = tree.image_store.clone();
         self.recompute_rows();
     }
 
