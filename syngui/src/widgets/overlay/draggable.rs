@@ -26,6 +26,7 @@ pub struct Draggable {
     /// Перенос начался (порог пройден) — с границами источника.
     pub on_drag_start: Option<Arc<Mutex<dyn FnMut(Rect) + Send>>>,
     pub label: Option<String>,
+    pub hover_cursor: Option<CursorIcon>,
 }
 
 impl Draggable {
@@ -40,6 +41,7 @@ impl Draggable {
             on_double_click: None,
             on_drag_start: None,
             label: None,
+            hover_cursor: Some(CursorIcon::Grab),
         }
     }
 
@@ -76,6 +78,11 @@ impl Draggable {
         self
     }
 
+    pub fn cursor(mut self, cursor: Option<CursorIcon>) -> Self {
+        self.hover_cursor = cursor;
+        self
+    }
+
     /// Перенос начался: порог пройден, `bounds` — границы источника.
     pub fn on_drag_start(mut self, cb: impl FnMut(Rect) + Send + 'static) -> Self {
         self.on_drag_start = Some(Arc::new(Mutex::new(cb)));
@@ -95,6 +102,7 @@ impl Widget for Draggable {
             on_double_click: self.on_double_click.clone(),
             on_drag_start: self.on_drag_start.clone(),
             label: self.label.clone(),
+            hover_cursor: self.hover_cursor,
             bounds: Rect::zero(),
             click_window_bounds: Rect::zero(),
             mouse_down_pos: None,
@@ -145,6 +153,7 @@ struct DraggableElement {
     on_double_click: Option<Arc<Mutex<dyn FnMut() + Send>>>,
     on_drag_start: Option<Arc<Mutex<dyn FnMut(Rect) + Send>>>,
     label: Option<String>,
+    hover_cursor: Option<CursorIcon>,
     bounds: Rect,
     click_window_bounds: Rect,
     mouse_down_pos: Option<Point>,
@@ -209,14 +218,15 @@ impl Element for DraggableElement {
                 if *button == MouseButton::Left && self.bounds.contains(*position) {
                     self.mouse_down_pos = Some(*position);
                     self.drag_started = false;
-                    ctx.set_cursor(CursorIcon::Grabbing);
                     return EventResult::Handled;
                 }
                 EventResult::Ignored
             }
             Event::MouseMove(pos) => {
                 if self.bounds.contains(*pos) && self.mouse_down_pos.is_none() {
-                    ctx.set_cursor(CursorIcon::Grab);
+                    if let Some(c) = self.hover_cursor {
+                        ctx.set_cursor(c);
+                    }
                 }
                 if let Some(down_pos) = self.mouse_down_pos {
                     if !self.drag_started {
@@ -225,6 +235,7 @@ impl Element for DraggableElement {
                         let distance = (dx * dx + dy * dy).sqrt();
                         if distance > self.threshold {
                             self.drag_started = true;
+                            ctx.set_cursor(CursorIcon::Grabbing);
                             ctx.cursor_position = *pos;
                             let mut data = DragData::new(
                                 self.drag_type.clone(),

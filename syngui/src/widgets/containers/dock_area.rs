@@ -934,6 +934,7 @@ impl DockArea {
                     let (state, name) = (this.state, g.name.clone());
                     row = row.child(
                         Draggable::new("syngui-dock-close", "")
+                            .cursor(None)
                             .threshold(f32::MAX)
                             .on_click(move || state.close_group(&name))
                             .child(
@@ -1069,6 +1070,7 @@ impl DockArea {
                     let (on_close, id) = (on_close.clone(), id.clone());
                     row = row.child(
                         Draggable::new("syngui-dock-close", "")
+                            .cursor(None)
                             .threshold(f32::MAX)
                             .on_click(move || {
                                 state.close(&id);
@@ -1106,6 +1108,7 @@ impl DockArea {
         };
         let state_click = self.state;
         let drag = Draggable::new(DOCK_DRAG_TYPE, panel)
+            .cursor(None)
             .label(title)
             .on_click(move || {
                 let changed = active_sig.get_untracked() != id;
