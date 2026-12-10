@@ -674,6 +674,13 @@ impl Element for SpinBoxElement {
                     ctx.request_paint();
                     EventResult::Handled
                 }
+                Key::Up | Key::Down => {
+                    self.commit_editing();
+                    let dir = if matches!(key, Key::Up) { 1.0 } else { -1.0 };
+                    self.set_value(self.value + dir * self.step);
+                    ctx.request_paint();
+                    EventResult::Handled
+                }
                 _ => EventResult::Handled,
             },
             Event::FocusGained => EventResult::Handled,
@@ -827,6 +834,10 @@ impl Element for SpinBoxElement {
     ) {
         self.mss
             .apply_transitions(base, hover, active, focus, selected);
+    }
+
+    fn keyboard_focus_hit(&self, point: Point) -> bool {
+        !self.disabled && self.bounds.contains(point)
     }
 
     fn accessibility_info(&self) -> Option<crate::a11y::AccessibilityInfo> {
