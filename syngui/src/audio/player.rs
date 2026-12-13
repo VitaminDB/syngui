@@ -11,7 +11,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use super::recorder::AudioError;
 
-const INIT_TIMEOUT: Duration = Duration::from_secs(3);
+const INIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Насколько часы воспроизведения разрешено вести по системному времени
 /// без нового якоря. Колбэк вывода приходит раз в 10–45 мс; больше этого —
@@ -604,7 +604,7 @@ impl AudioPlayer {
                     input_done_cb,
                     init_tx,
                     stop_rx,
-                    &device,
+                    device,
                     &config,
                     sample_format,
                     channels,
@@ -619,10 +619,18 @@ impl AudioPlayer {
                 stop_tx: Some(stop_tx),
                 join: Some(join),
             }),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(AudioError::Cpal(
-                "timeout инициализации streaming output stream".into(),
-            )),
+            Ok(Err(e)) => {
+                state.done.store(true, Ordering::Release);
+                let _ = stop_tx.send(());
+                Err(e)
+            }
+            Err(_) => {
+                state.done.store(true, Ordering::Release);
+                let _ = stop_tx.send(());
+                Err(AudioError::Cpal(
+                    "timeout инициализации streaming output stream".into(),
+                ))
+            }
         }
     }
 
@@ -678,7 +686,7 @@ impl AudioPlayer {
                     buf_thread,
                     init_tx,
                     stop_rx,
-                    &device,
+                    device,
                     &config,
                     sample_format,
                     device_channels,
@@ -706,10 +714,18 @@ impl AudioPlayer {
                     writer,
                 ))
             }
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(AudioError::Cpal(
-                "timeout инициализации growing output stream".into(),
-            )),
+            Ok(Err(e)) => {
+                state.done.store(true, Ordering::Release);
+                let _ = stop_tx.send(());
+                Err(e)
+            }
+            Err(_) => {
+                state.done.store(true, Ordering::Release);
+                let _ = stop_tx.send(());
+                Err(AudioError::Cpal(
+                    "timeout инициализации growing output stream".into(),
+                ))
+            }
         }
     }
 
@@ -852,11 +868,32 @@ pub(super) fn pick_output_device(
         }
     }
 
-    let outputs = host
+    let mut outputs: Vec<(u8, String, cpal::Device)> = host
         .output_devices()
-        .map_err(|e| AudioError::Cpal(format!("output_devices: {e}")))?;
-    for device in outputs {
-        let name = device.name().unwrap_or_else(|_| "<unnamed>".into());
+        .map_err(|e| AudioError::Cpal(format!("output_devices: {e}")))?
+        .filter_map(|device| {
+            let name = device.name().unwrap_or_else(|_| "<unnamed>".into());
+            let low = name.to_ascii_lowercase();
+            if matches!(
+                low.as_str(),
+                "null" | "discard" | "oss" | "lavrate" | "samplerate" | "speexrate" | "speex" | "upmix" | "vdownmix"
+            ) {
+                return None;
+            }
+            let prio = if low == "pipewire" || low == "default" {
+                0
+            } else if low == "pulse" || low.contains("pipewire") || low.contains("pulse") {
+                1
+            } else if low.starts_with("sysdefault") {
+                2
+            } else {
+                3
+            };
+            Some((prio, name, device))
+        })
+        .collect();
+    outputs.sort_by_key(|(prio, _, _)| *prio);
+    for (_, name, device) in outputs {
         match device.default_output_config() {
             Ok(cfg) => {
                 eprintln!("[syngui/audio/player] fallback на устройство '{name}'");
@@ -893,7 +930,7 @@ fn run_player_thread_streaming(
     input_done: Arc<AtomicBool>,
     init_tx: mpsc::SyncSender<Result<(), AudioError>>,
     stop_rx: mpsc::Receiver<()>,
-    device: &cpal::Device,
+    device: cpal::Device,
     config: &cpal::StreamConfig,
     sample_format: cpal::SampleFormat,
     channels: u16,
@@ -949,6 +986,7 @@ fn run_player_thread_streaming(
             return Err(err);
         }
     };
+    drop(device);
     let stream = match stream {
         Ok(s) => s,
         Err(e) => {
@@ -957,6 +995,10 @@ fn run_player_thread_streaming(
             return Err(err);
         }
     };
+    if state.done.load(Ordering::Acquire) {
+        drop(stream);
+        return Ok(());
+    }
     if let Err(e) = stream.play() {
         let err = AudioError::Cpal(format!("streaming stream.play: {e}"));
         let _ = init_tx.send(Err(err.clone()));
@@ -1438,7 +1480,7 @@ fn run_player_thread_growing(
     buf: Arc<GrowingPcm>,
     init_tx: mpsc::SyncSender<Result<(), AudioError>>,
     stop_rx: mpsc::Receiver<()>,
-    device: &cpal::Device,
+    device: cpal::Device,
     config: &cpal::StreamConfig,
     sample_format: cpal::SampleFormat,
     channels: u16,
@@ -1514,6 +1556,7 @@ fn run_player_thread_growing(
             return Err(err);
         }
     };
+    drop(device);
     let stream = match stream {
         Ok(s) => s,
         Err(e) => {
@@ -1522,6 +1565,10 @@ fn run_player_thread_growing(
             return Err(err);
         }
     };
+    if state.done.load(Ordering::Acquire) {
+        drop(stream);
+        return Ok(());
+    }
     if let Err(e) = stream.play() {
         let err = AudioError::Cpal(format!("growing stream.play: {e}"));
         let _ = init_tx.send(Err(err.clone()));
