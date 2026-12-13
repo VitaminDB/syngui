@@ -112,6 +112,7 @@ impl Widget for Tooltip {
             mss: MssFields::new(),
             text_measure: None,
             overlay_registered: false,
+            rich_overlay_open: Cell::new(false),
         })
     }
 
@@ -172,9 +173,78 @@ pub struct TooltipElement {
     mss: MssFields,
     text_measure: Option<Arc<dyn TextMeasure>>,
     overlay_registered: bool,
+    rich_overlay_open: Cell<bool>,
 }
 
 impl TooltipElement {
+    fn hide(&mut self, ctx: &mut EventContext) {
+        if !self.hovered && !self.visible && !self.overlay_registered {
+            return;
+        }
+        self.hovered = false;
+        self.visible = false;
+        self.hover_elapsed = Duration::ZERO;
+        if self.overlay_registered {
+            ctx.unregister_overlay();
+            self.overlay_registered = false;
+        }
+        ctx.request_paint();
+    }
+
+    fn visible_anchor(&self, clip: Rect) -> Option<Rect> {
+        if clip.size.width <= 0.0 || clip.size.height <= 0.0 {
+            return None;
+        }
+        self.bounds
+            .intersection(&clip)
+            .filter(|r| r.size.width >= 1.0 && r.size.height >= 1.0)
+    }
+
+    fn place_in_viewport(&self, anchor: Rect, tip_size: Size, surface: Size) -> Rect {
+        let gap = 6.0;
+        let margin = 8.0;
+        let mut pos = self.position;
+        if surface.height > 0.0 {
+            if pos == TooltipPosition::Below
+                && anchor.y() + anchor.size.height + gap + tip_size.height > surface.height - margin
+                && anchor.y() - gap - tip_size.height >= margin
+            {
+                pos = TooltipPosition::Above;
+            } else if pos == TooltipPosition::Above
+                && anchor.y() - gap - tip_size.height < margin
+                && anchor.y() + anchor.size.height + gap + tip_size.height <= surface.height - margin
+            {
+                pos = TooltipPosition::Below;
+            }
+        }
+        let (mut x, mut y) = match pos {
+            TooltipPosition::Below => (
+                anchor.x() + (anchor.size.width - tip_size.width) / 2.0,
+                anchor.y() + anchor.size.height + gap,
+            ),
+            TooltipPosition::Above => (
+                anchor.x() + (anchor.size.width - tip_size.width) / 2.0,
+                anchor.y() - tip_size.height - gap,
+            ),
+            TooltipPosition::Right => (
+                anchor.x() + anchor.size.width + gap,
+                anchor.y() + (anchor.size.height - tip_size.height) / 2.0,
+            ),
+            TooltipPosition::Left => (
+                anchor.x() - tip_size.width - gap,
+                anchor.y() + (anchor.size.height - tip_size.height) / 2.0,
+            ),
+        };
+        if surface.width > 0.0 {
+            let max_x = (surface.width - tip_size.width - margin).max(margin);
+            x = x.clamp(margin, max_x);
+        }
+        if surface.height > 0.0 {
+            let max_y = (surface.height - tip_size.height - margin).max(margin);
+            y = y.clamp(margin, max_y);
+        }
+        Rect::new(Point::new(x, y), tip_size)
+    }
     fn text_width(&self, s: &str, font_size: f32) -> f32 {
         self.text_measure
             .as_ref()
@@ -392,12 +462,14 @@ impl Element for TooltipElement {
         (w, h)
     }
 
-    fn build_display_list(&self, list: &mut DisplayList, _clip: Rect) {
+    fn build_display_list(&self, list: &mut DisplayList, clip: Rect) {
+        self.rich_overlay_open.set(false);
         if self.is_rich {
-            if !self.visible {
+            if !self.visible || self.visible_anchor(clip).is_none() {
                 return;
             }
             list.begin_overlay();
+            self.rich_overlay_open.set(true);
 
             let tip = self.rich_tooltip_rect();
             let bg = self
@@ -436,9 +508,9 @@ impl Element for TooltipElement {
         }
     }
 
-    fn post_build_display_list(&self, list: &mut DisplayList, _clip: Rect) {
+    fn post_build_display_list(&self, list: &mut DisplayList, clip: Rect) {
         if self.is_rich {
-            if self.visible {
+            if self.rich_overlay_open.replace(false) {
                 list.pop_clip();
                 list.end_overlay();
             }
@@ -448,8 +520,18 @@ impl Element for TooltipElement {
         if !self.visible {
             return;
         }
+        let Some(vis_bounds) = self.visible_anchor(clip) else {
+            return;
+        };
 
-        let tip = self.text_tooltip_rect();
+        let base_tip = self.text_tooltip_rect();
+        let tr = list.current_transform();
+        let screen_anchor = if tr != crate::core::Transform::identity() {
+            tr.outer_transformed_rect(&vis_bounds)
+        } else {
+            vis_bounds
+        };
+        let tip = self.place_in_viewport(screen_anchor, base_tip.size, list.surface_size());
         let bg = self
             .mss
             .background_color
@@ -463,7 +545,7 @@ impl Element for TooltipElement {
         let (pad_l, pad_t, pad_r, _) = self.text_pads();
         let line_height = font_size + 4.0;
 
-        list.begin_overlay();
+        list.begin_overlay_absolute();
         if let Some(ref shadows) = self.mss.box_shadow {
             for sh in &shadows.0 {
                 if !sh.inset {
@@ -548,22 +630,25 @@ impl Element for TooltipElement {
             Event::MouseMove(pos) => {
                 let now_hovered = self.bounds.contains(*pos);
                 if now_hovered != self.hovered {
-                    self.hovered = now_hovered;
                     if !now_hovered {
-                        self.visible = false;
-                        self.hover_elapsed = Duration::ZERO;
-                        if self.overlay_registered {
-                            ctx.unregister_overlay();
-                            self.overlay_registered = false;
-                        }
+                        self.hide(ctx);
+                    } else {
+                        self.hovered = true;
+                        ctx.request_paint();
                     }
-                    ctx.request_paint();
                 }
                 if self.is_rich && self.visible && !self.overlay_registered {
                     let tip = self.rich_tooltip_rect();
                     ctx.register_overlay(tip, false);
                     self.overlay_registered = true;
                 }
+                EventResult::Ignored
+            }
+            Event::MouseWheel { .. }
+            | Event::MouseDown { .. }
+            | Event::TouchStart { .. }
+            | Event::KeyDown(_) => {
+                self.hide(ctx);
                 EventResult::Ignored
             }
             _ => EventResult::Ignored,
@@ -682,7 +767,35 @@ mod tests {
             mss: MssFields::new(),
             text_measure: None,
             overlay_registered: false,
+            rich_overlay_open: Cell::new(false),
         }
+    }
+
+    #[test]
+    fn wheel_and_click_hide_tooltip() {
+        let mut e = element("Подсказка");
+        e.hovered = true;
+        e.visible = true;
+        let mut ctx = EventContext::new(e.id);
+        let r = e.handle_event(
+            &Event::MouseWheel {
+                delta: -1.0,
+                delta_x: 0.0,
+                position: Point::new(110.0, 110.0),
+            },
+            &mut ctx,
+        );
+        assert_eq!(r, EventResult::Ignored);
+        assert!(!e.hovered && !e.visible);
+    }
+
+    #[test]
+    fn tooltip_flips_above_near_bottom_and_clamps_x() {
+        let e = element("Длинная подсказка");
+        let anchor = Rect::new(Point::new(10.0, 700.0), Size::new(80.0, 32.0));
+        let placed = e.place_in_viewport(anchor, Size::new(260.0, 70.0), Size::new(1000.0, 760.0));
+        assert!(placed.x() >= 8.0);
+        assert!(placed.y() + placed.size.height <= anchor.y());
     }
 
     #[test]
