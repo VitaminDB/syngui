@@ -686,7 +686,7 @@ impl Element for TerminalElement {
                     return EventResult::Handled;
                 }
                 let mods = ctx.modifiers;
-                if mods.ctrl && c.is_ascii_alphabetic() {
+                if mods.ctrl && !mods.alt {
                     return EventResult::Handled;
                 }
                 self.clear_selection_if_any(ctx);
@@ -1249,18 +1249,7 @@ impl TerminalElement {
             }
             C::Paste => {
                 if let Some(text) = crate::clipboard::paste() {
-                    let cleaned = clipboard_filter::sanitize_paste(&text);
-                    let bracketed = self
-                        .session
-                        .as_ref()
-                        .map(|s| s.with_state_ref(|st| st.grid.bracketed_paste()))
-                        .unwrap_or(false);
-                    let bytes = if bracketed {
-                        clipboard_filter::wrap_bracketed(&cleaned)
-                    } else {
-                        cleaned.into_bytes()
-                    };
-                    self.write_pty(&bytes);
+                    self.paste_text(&text);
                 }
             }
             C::Clear => {
@@ -1280,10 +1269,13 @@ impl TerminalElement {
     }
 
     fn do_paste(&mut self, ctx: &mut EventContext) {
-        let Some(text) = ctx.paste_from_clipboard() else {
-            return;
-        };
-        let cleaned = clipboard_filter::sanitize_paste(&text);
+        if let Some(text) = ctx.paste_from_clipboard() {
+            self.paste_text(&text);
+        }
+    }
+
+    fn paste_text(&self, text: &str) {
+        let cleaned = clipboard_filter::sanitize_paste(text);
         let bracketed = self
             .session
             .as_ref()

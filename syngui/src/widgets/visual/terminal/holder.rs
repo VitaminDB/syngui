@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError};
 
+use super::modes::ModeTracker;
 use super::pty::PtySession;
 
 /// Как подключать терминал к хранителю.
@@ -392,14 +393,19 @@ struct Client {
     stream: UnixStream,
 }
 
+#[derive(Default)]
+struct HeldOut {
+    buf: Vec<u8>,
+    modes: ModeTracker,
+    client: Option<Client>,
+}
+
 struct Held {
     pid: u32,
     meta: Mutex<String>,
     pty: Mutex<Option<PtySession>>,
     size: Mutex<(u16, u16)>,
-    /// Последний вывод и подключённый клиент — под одним замком: повтор
-    /// экрана при подключении и пересылка нового вывода не перемешиваются.
-    out: Mutex<(Vec<u8>, Option<Client>)>,
+    out: Mutex<HeldOut>,
 }
 
 #[derive(Default)]
@@ -493,7 +499,7 @@ fn serve_connection(holder: &Arc<Holder>, mut stream: UnixStream) -> io::Result<
             let sessions = holder.sessions.lock().map(|s| {
                 s.iter()
                     .map(|(k, h)| {
-                        let attached = h.out.lock().map(|o| o.1.is_some()).unwrap_or(false);
+                        let attached = h.out.lock().map(|o| o.client.is_some()).unwrap_or(false);
                         let meta = h.meta.lock().map(|m| m.clone()).unwrap_or_default();
                         (k.clone(), h.pid, meta, attached)
                     })
@@ -559,7 +565,7 @@ fn serve_terminal(holder: &Arc<Holder>, mut stream: UnixStream, payload: &[u8]) 
                 meta: Mutex::new(meta),
                 pty: Mutex::new(Some(pty)),
                 size: Mutex::new((cols, rows)),
-                out: Mutex::new((Vec::new(), None)),
+                out: Mutex::new(HeldOut::default()),
             });
             if let Ok(mut s) = holder.sessions.lock() {
                 s.insert(key.clone(), h.clone());
@@ -573,14 +579,19 @@ fn serve_terminal(holder: &Arc<Holder>, mut stream: UnixStream, payload: &[u8]) 
     {
         let mut out = held.out.lock().map_err(|_| io::Error::other("poisoned"))?;
         write_frame(&mut stream, T_OK, &Enc::default().u32(held.pid).0)?;
-        if !out.0.is_empty() {
-            write_frame(&mut stream, T_OUTPUT, &out.0)?;
+        if !out.buf.is_empty() {
+            let pre = out.modes.pre_replay_bytes();
+            let post = out.modes.post_replay_bytes();
+            let mut replay = Vec::with_capacity(pre.len() + out.buf.len() + post.len());
+            replay.extend_from_slice(&pre);
+            replay.extend_from_slice(&out.buf);
+            replay.extend_from_slice(&post);
+            write_frame(&mut stream, T_OUTPUT, &replay)?;
         }
-        // Новое подключение вытесняет прежнее (второе окно, «зависшее» старое).
-        if let Some(old) = out.1.take() {
+        if let Some(old) = out.client.take() {
             let _ = old.stream.shutdown(std::net::Shutdown::Both);
         }
-        out.1 = Some(Client {
+        out.client = Some(Client {
             id: client_id,
             stream: stream.try_clone()?,
         });
@@ -629,10 +640,9 @@ fn serve_terminal(holder: &Arc<Holder>, mut stream: UnixStream, payload: &[u8]) 
             _ => {}
         }
     }
-    // Отключение: терминал живёт дальше, отцепляем только этого клиента.
     if let Ok(mut out) = held.out.lock() {
-        if out.1.as_ref().is_some_and(|c| c.id == client_id) {
-            out.1 = None;
+        if out.client.as_ref().is_some_and(|c| c.id == client_id) {
+            out.client = None;
         }
     }
     Ok(())
@@ -646,23 +656,22 @@ fn spawn_output_pump(holder: Arc<Holder>, key: String, held: Arc<Held>, rx: Rece
                 match rx.recv_timeout(Duration::from_millis(500)) {
                     Ok(chunk) => {
                         let Ok(mut out) = held.out.lock() else { break };
-                        let (buf, client) = &mut *out;
-                        buf.extend_from_slice(&chunk);
-                        if buf.len() > REPLAY_BYTES {
-                            // Режем по границе строки, чтобы не начинать
-                            // повтор с середины escape-последовательности.
-                            let cut = buf.len() - REPLAY_BYTES;
-                            let cut = buf[cut..]
+                        out.modes.feed(&chunk);
+                        out.buf.extend_from_slice(&chunk);
+                        if out.buf.len() > REPLAY_BYTES {
+                            let cut = out.buf.len() - REPLAY_BYTES;
+                            let cut = out.buf[cut..]
                                 .iter()
                                 .position(|b| *b == b'\n')
                                 .map_or(cut, |p| cut + p + 1);
-                            buf.drain(..cut);
+                            out.buf.drain(..cut);
                         }
-                        let failed = client
+                        let failed = out
+                            .client
                             .as_mut()
                             .is_some_and(|c| write_frame(&mut c.stream, T_OUTPUT, &chunk).is_err());
                         if failed {
-                            *client = None;
+                            out.client = None;
                         }
                     }
                     Err(RecvTimeoutError::Timeout) => {}
@@ -677,7 +686,7 @@ fn spawn_output_pump(holder: Arc<Holder>, key: String, held: Arc<Held>, rx: Rece
             }
             kill_held(&held);
             if let Ok(mut out) = held.out.lock() {
-                if let Some(mut c) = out.1.take() {
+                if let Some(mut c) = out.client.take() {
                     let _ = write_frame(&mut c.stream, T_EXIT, &[]);
                     let _ = c.stream.shutdown(std::net::Shutdown::Both);
                 }
@@ -794,6 +803,30 @@ mod tests {
         s.write(b"exit\n");
         assert!(wait_until(Duration::from_secs(3), || s.has_exited()));
         assert!(wait_until(Duration::from_secs(3), || list(&socket).unwrap().is_empty()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reattach_preserves_bracketed_paste_after_replay_overflow() {
+        let dir = std::env::temp_dir().join(format!("syngui-holder-test3-{}", std::process::id()));
+        let socket = dir.join("h.sock");
+        let sock = socket.clone();
+        thread::spawn(move || run_holder(&sock).unwrap());
+        assert!(wait_until(Duration::from_secs(3), || UnixStream::connect(&socket).is_ok()));
+
+        let s = held(&socket, "bp", true);
+        s.write(b"printf '\\033[?2004h'; head -c 1200000 /dev/zero | tr '\\0' 'A'; printf '\\nREADY-BP\\n'\n");
+        assert!(wait_until(Duration::from_secs(5), || screen(&s).contains("READY-BP")));
+        assert!(s.with_state_ref(|st| st.grid.bracketed_paste()));
+        drop(s);
+
+        thread::sleep(Duration::from_millis(150));
+        let s2 = held(&socket, "bp", false);
+        assert!(wait_until(Duration::from_secs(3), || screen(&s2).contains("READY-BP")));
+        assert!(s2.with_state_ref(|st| st.grid.bracketed_paste()));
+
+        s2.terminate();
+        assert!(wait_until(Duration::from_secs(3), || s2.has_exited()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

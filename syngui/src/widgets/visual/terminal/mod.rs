@@ -11,6 +11,8 @@ mod grid;
 #[cfg(unix)]
 pub mod holder;
 mod input;
+#[cfg(unix)]
+mod modes;
 mod mouse;
 mod palette;
 mod parser;
