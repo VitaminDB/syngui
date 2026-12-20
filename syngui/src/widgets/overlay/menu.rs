@@ -24,6 +24,9 @@ pub struct MenuItem {
     pub icon_color: Option<Color>,
     pub shortcut: Option<String>,
     pub disabled: bool,
+    /// Разрушительное действие («Удалить»): текст и значок цветом
+    /// `--popup-danger-color` (по умолчанию красный), подсветка — его оттенком.
+    pub danger: bool,
     pub separator: bool,
     pub children: Vec<MenuItem>,
 }
@@ -37,6 +40,7 @@ impl MenuItem {
             icon_color: None,
             shortcut: None,
             disabled: false,
+            danger: false,
             separator: false,
             children: Vec::new(),
         }
@@ -50,6 +54,7 @@ impl MenuItem {
             icon_color: None,
             shortcut: None,
             disabled: false,
+            danger: false,
             separator: true,
             children: Vec::new(),
         }
@@ -73,6 +78,12 @@ impl MenuItem {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Пометить пункт как разрушительный (удаление и т. п.).
+    pub fn danger(mut self, danger: bool) -> Self {
+        self.danger = danger;
         self
     }
 
@@ -199,6 +210,7 @@ impl PopupMenu {
             mss_popup_hover_bg: None,
             mss_popup_hover_fg: None,
             mss_popup_arrow: None,
+            mss_popup_danger: None,
             text_measure: RefCell::new(None),
             level_widths: RefCell::new(Vec::new()),
         }
@@ -264,6 +276,7 @@ struct PopupMenuElement {
     mss_popup_hover_bg: Option<Color>,
     mss_popup_hover_fg: Option<Color>,
     mss_popup_arrow: Option<Color>,
+    mss_popup_danger: Option<Color>,
     text_measure: RefCell<Option<Arc<dyn crate::widget::context::TextMeasure>>>,
     /// Ширина уровня вместе с путём к нему (`open_path[..level]`): другой
     /// родитель — другие пункты, кэш такого уровня не годится.
@@ -534,12 +547,16 @@ impl PopupMenuElement {
 
             let is_hover = hover_idx == Some(i);
 
+            let danger = self.mss_popup_danger.unwrap_or_else(|| Color::from_hex("#EF4444"));
             if is_hover && !item.disabled {
-                list.push_rect(item_rect, hover_bg, [6.0; 4]);
+                let bg = if item.danger { danger.with_alpha(0.14) } else { hover_bg };
+                list.push_rect(item_rect, bg, [6.0; 4]);
             }
 
             let text_color = if item.disabled {
                 fg.with_alpha(0.4)
+            } else if item.danger {
+                danger
             } else if is_hover {
                 self.mss_popup_hover_fg.unwrap_or(fg)
             } else {
@@ -562,6 +579,7 @@ impl PopupMenuElement {
                 let icon_color = match item.icon_color {
                     Some(c) if item.disabled => c.with_alpha(0.4),
                     Some(c) => c,
+                    None if item.danger && !item.disabled => text_color,
                     None => {
                         let mut m = self.mss.clone();
                         m.color = None;
@@ -1019,6 +1037,9 @@ impl Element for PopupMenuElement {
         }
         if let Some(c) = style.get("--popup-color").and_then(|v| v.as_color()) {
             self.mss_popup_fg = Some(mss_color_to_core(c));
+        }
+        if let Some(c) = style.get("--popup-danger-color").and_then(|v| v.as_color()) {
+            self.mss_popup_danger = Some(mss_color_to_core(c));
         }
         if let Some(c) = style.get("--popup-border").and_then(|v| v.as_color()) {
             self.mss_popup_border = Some(mss_color_to_core(c));
