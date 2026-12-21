@@ -214,6 +214,12 @@ mod desktop {
         session_id_for(app_id, std::env::var_os("XDG_RUNTIME_DIR").as_deref().map(std::path::Path::new))
     }
 
+    #[cfg(not(unix))]
+    fn session_id_for(app_id: &str, _runtime: Option<&std::path::Path>) -> String {
+        app_id.to_string()
+    }
+
+    #[cfg(unix)]
     fn session_id_for(app_id: &str, runtime: Option<&std::path::Path>) -> String {
         let default = std::path::PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
         match runtime {
@@ -230,7 +236,7 @@ mod desktop {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     mod tests {
         use super::session_id_for;
         use std::path::Path;
