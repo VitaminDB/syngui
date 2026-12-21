@@ -56,22 +56,22 @@ pub(crate) mod i18n {
         out
     }
 }
+#[cfg(feature = "archive")]
+pub mod archive;
 pub mod input;
 pub mod layout;
 pub mod lottie;
 pub mod mss;
+/// Покадровый рендерер без окна (экспорт видео, превью).
+#[cfg(feature = "image")]
+pub mod offscreen;
 pub mod perf;
 /// Выбор фото/видео, «Поделиться», открыть файл системными средствами.
 pub mod platform;
-#[cfg(feature = "archive")]
-pub mod archive;
 #[cfg(feature = "print")]
 pub mod print;
 pub mod render;
 pub mod scale;
-/// Покадровый рендерер без окна (экспорт видео, превью).
-#[cfg(feature = "image")]
-pub mod offscreen;
 /// Снимок интерфейса без окна в PNG.
 #[cfg(feature = "image")]
 pub mod shot;
@@ -89,10 +89,10 @@ pub mod external_url;
 pub mod fuzzy;
 pub use external_url::open_url;
 
-pub use web_time;
-pub use wgpu;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pollster;
+pub use web_time;
+pub use wgpu;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -157,7 +157,9 @@ pub mod prelude {
     pub use crate::context_provider::{provide_context, try_use_context, use_context};
 
     #[cfg(feature = "i18n")]
-    pub use crate::i18n::{tr, tr_args, trn, trn_args, try_tr, Lang};
+    pub use crate::i18n::{
+        tr, tr_args, tr_in, tr_in_args, trn, trn_args, trn_in, trn_in_args, try_tr, try_tr_in, Lang,
+    };
     /// Перевод исходных строк (`t!("Процессор")`, `tn!`, пометка `n_!`).
     #[cfg(feature = "i18n")]
     pub use crate::{n_, t, tn};
@@ -174,11 +176,11 @@ pub mod prelude {
         ImageFit, ListItem, ListView, Lottie, MainAxisAlignment, MenuItem, Motion, Multiselect,
         NotificationCtx, NotificationHost, NotificationItem, NotificationSeverity, OptionGroup,
         OptionItem, Padding, Pagination, PopupMenu, Portal, Presence, ProgressBar, Property,
-        PropertyGrid, PropertyMark, PropertyValue, RadioButton, RadioGroup, Reactive, RichText, Router,
-        RouterView, Row, ScrollDirection, ScrollHandle, ScrollView, SegmentedButton, SelectionMode, Slider,
-        Snackbar, SnackbarPosition, SpinBox, SplitDirection, SplitView, Stack, StackFit, Tab,
-        TabBar, TabPosition, TabState, TableColumn, TableView, TextField, TextSpan, Time,
-        TimePicker, Toggle, ToolButton, Toolbar, Tooltip, TooltipPosition, TopAppBar,
-        TransformOrigin, TreeNode, TreeView,
+        PropertyGrid, PropertyMark, PropertyValue, RadioButton, RadioGroup, Reactive, RichText,
+        Router, RouterView, Row, ScrollDirection, ScrollHandle, ScrollView, SegmentedButton,
+        SelectionMode, Slider, Snackbar, SnackbarPosition, SpinBox, SplitDirection, SplitView,
+        Stack, StackFit, Tab, TabBar, TabPosition, TabState, TableColumn, TableView, TextField,
+        TextSpan, Time, TimePicker, Toggle, ToolButton, Toolbar, Tooltip, TooltipPosition,
+        TopAppBar, TransformOrigin, TreeNode, TreeView,
     };
 }

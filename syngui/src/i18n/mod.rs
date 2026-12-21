@@ -95,20 +95,24 @@ impl Registry {
         tags
     }
 
-    fn recompute_chain(&mut self) {
+    fn chain_for(&self, requested: &Lang) -> Vec<Lang> {
         let available = self.available();
         let mut chain: Vec<Lang> = Vec::new();
-        if let Some(resolved) = lang::resolve(&self.requested, &available) {
+        if let Some(resolved) = lang::resolve(requested, &available) {
             chain.push(resolved);
         }
-        let base = Lang::new(self.requested.base());
+        let base = Lang::new(requested.base());
         if available.contains(&base) && !chain.contains(&base) {
             chain.push(base);
         }
         if !chain.contains(&Lang::en()) {
             chain.push(Lang::en());
         }
-        self.chain = chain;
+        chain
+    }
+
+    fn recompute_chain(&mut self) {
+        self.chain = self.chain_for(&self.requested);
     }
 
     fn catalogs_for<'a>(&'a self, lang: &'a Lang) -> impl Iterator<Item = &'a Catalog> + 'a {
@@ -118,16 +122,25 @@ impl Registry {
             .filter(move |c| &c.tag == lang)
     }
 
-    fn lookup(&self, key: &str) -> Option<String> {
-        self.chain.iter().find_map(|lang| {
+    fn lookup_in_chain(&self, chain: &[Lang], key: &str) -> Option<String> {
+        chain.iter().find_map(|lang| {
             self.catalogs_for(lang)
                 .find_map(|c| c.get(key))
                 .map(str::to_string)
         })
     }
 
-    fn lookup_plural(&self, key: &str, n: u64) -> Option<String> {
-        for lang in &self.chain {
+    fn lookup(&self, key: &str) -> Option<String> {
+        self.lookup_in_chain(&self.chain, key)
+    }
+
+    fn lookup_in(&self, lang: &Lang, key: &str) -> Option<String> {
+        let chain = self.chain_for(lang);
+        self.lookup_in_chain(&chain, key)
+    }
+
+    fn lookup_plural_in_chain(&self, chain: &[Lang], key: &str, n: u64) -> Option<String> {
+        for lang in chain {
             for cat in self.catalogs_for(lang) {
                 let form = format!("{key}.{}", cat.plural.category(n).suffix());
                 let other = format!("{key}.other");
@@ -141,6 +154,15 @@ impl Registry {
             }
         }
         None
+    }
+
+    fn lookup_plural(&self, key: &str, n: u64) -> Option<String> {
+        self.lookup_plural_in_chain(&self.chain, key, n)
+    }
+
+    fn lookup_plural_in(&self, lang: &Lang, key: &str, n: u64) -> Option<String> {
+        let chain = self.chain_for(lang);
+        self.lookup_plural_in_chain(&chain, key, n)
     }
 
     /// Перевод исходной строки (`t!`): по цепочке языков; язык исходных
@@ -398,6 +420,52 @@ pub fn trn_args(key: &str, n: u64, args: &[(&str, &dyn Display)]) -> String {
     format::substitute(&template, &all)
 }
 
+pub fn tr_in(lang: impl Into<Lang>, key: &str) -> String {
+    let lang = lang.into();
+    with_registry(|reg| {
+        reg.lookup_in(&lang, key).unwrap_or_else(|| {
+            if reg.missing.insert(key.to_string()) {
+                log::debug!("i18n: missing key `{key}`");
+            }
+            key.to_string()
+        })
+    })
+}
+
+pub fn try_tr_in(lang: impl Into<Lang>, key: &str) -> Option<String> {
+    let lang = lang.into();
+    with_registry(|reg| reg.lookup_in(&lang, key))
+}
+
+pub fn tr_in_args(lang: impl Into<Lang>, key: &str, args: &[(&str, &dyn Display)]) -> String {
+    format::substitute(&tr_in(lang, key), args)
+}
+
+pub fn trn_in(lang: impl Into<Lang>, key: &str, n: u64) -> String {
+    trn_in_args(lang, key, n, &[])
+}
+
+pub fn trn_in_args(
+    lang: impl Into<Lang>,
+    key: &str,
+    n: u64,
+    args: &[(&str, &dyn Display)],
+) -> String {
+    let lang = lang.into();
+    let template = with_registry(|reg| {
+        reg.lookup_plural_in(&lang, key, n).unwrap_or_else(|| {
+            if reg.missing.insert(key.to_string()) {
+                log::debug!("i18n: missing plural key `{key}`");
+            }
+            key.to_string()
+        })
+    });
+    let mut all: Vec<(&str, &dyn Display)> = Vec::with_capacity(args.len() + 1);
+    all.push(("n", &n));
+    all.extend_from_slice(args);
+    format::substitute(&template, &all)
+}
+
 /// Язык исходных строк [`t`] — на нём написан код (`"ru"` у synshell);
 /// без него исходные строки считаются английскими.
 pub fn set_source_language(lang: impl Into<Lang>) {
@@ -625,6 +693,28 @@ mod tests {
         let _serial = setup();
         let s = std::thread::spawn(|| tr("test.only_en")).join().unwrap();
         assert_eq!(s, "only en");
+    }
+
+    #[test]
+    fn fixed_language_lookup_does_not_mutate_active_language() {
+        let _serial = setup();
+        set_language("en");
+        assert_eq!(
+            tr_in_args("ru", "test.hello", &[("name", &"Аня")]),
+            "Привет, Аня"
+        );
+        assert_eq!(tr_in("ru", "test.only_en"), "only en");
+        assert_eq!(tr_in("ru", "test.nope"), "test.nope");
+        assert_eq!(try_tr_in("ru", "test.nope"), None);
+        assert_eq!(
+            try_tr_in("ru", "test.hello").as_deref(),
+            Some("Привет, {name}")
+        );
+        assert_eq!(trn_in("ru", "test.files", 1), "1 файл");
+        assert_eq!(trn_in("ru", "test.files", 3), "3 файла");
+        assert_eq!(trn_in("ru", "test.files", 11), "11 файлов");
+        assert_eq!(trn_in("en", "test.files", 2), "2 files");
+        assert_eq!(language().tag(), "en");
     }
 
     #[test]
