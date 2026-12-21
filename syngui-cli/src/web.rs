@@ -323,6 +323,19 @@ pub fn build(app: &App, profile: Profile, extra: &[String], package: bool) -> Re
     Ok(out)
 }
 
+/// Возможности wasm, которые rustc включает для wasm32-unknown-unknown и которые есть во всех
+/// актуальных браузерах. Не `--all-features`: свежий binaryen с ним кодирует модуль
+/// экспериментальными расширениями (compact imports, custom descriptors), и браузер
+/// отказывается его компилировать.
+const WASM_OPT_FEATURES: &[&str] = &[
+    "--enable-bulk-memory",
+    "--enable-nontrapping-float-to-int",
+    "--enable-sign-ext",
+    "--enable-mutable-globals",
+    "--enable-multivalue",
+    "--enable-reference-types",
+];
+
 /// Уменьшить .wasm через wasm-opt -Oz (binaryen), если он есть; ошибка — только предупреждение.
 fn wasm_opt(wasm: &Path) {
     if util::which("wasm-opt").is_none() {
@@ -331,7 +344,7 @@ fn wasm_opt(wasm: &Path) {
     }
     let tmp = wasm.with_extension("opt.wasm");
     let mut c = Command::new("wasm-opt");
-    c.args(["-Oz", "--all-features", "-o"]).arg(&tmp).arg(wasm);
+    c.arg("-Oz").args(WASM_OPT_FEATURES).arg("-o").arg(&tmp).arg(wasm);
     util::step("wasm-opt -Oz");
     match util::run(c).and_then(|_| Ok(std::fs::rename(&tmp, wasm)?)) {
         Ok(()) => {}
