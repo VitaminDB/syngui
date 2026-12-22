@@ -75,6 +75,13 @@ struct Light {
     area_params: vec4<f32>,
 };
 
+struct TextureMeta {
+    width: u32,
+    height: u32,
+    offset: u32,
+    flags: u32,
+};
+
 struct HitInfo {
     t: f32,
     u: f32,
@@ -99,6 +106,8 @@ struct HitInfo {
 @group(0) @binding(5) var<storage, read> materials: array<Material>;
 @group(0) @binding(6) var<storage, read> lights: array<Light>;
 @group(0) @binding(7) var<storage, read> vol_grid: array<vec2<f32>>;
+@group(0) @binding(8) var<storage, read> tex_meta: array<TextureMeta>;
+@group(0) @binding(9) var<storage, read> tex_data: array<u32>;
 
 @group(1) @binding(0) var<storage, read_write> accum_radiance: array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read_write> aov_albedo: array<vec4<f32>>;
@@ -157,7 +166,7 @@ fn intersect_blas(
     any_hit: bool,
 ) -> bool {
     let inv_rd = safe_inv(rd_local);
-    var stack: array<u32, 24>;
+    var stack: array<u32, 32>;
     var sp: i32 = 0;
     stack[0] = 0u;
     var found = false;
@@ -206,20 +215,20 @@ fn intersect_blas(
             let dl = intersect_aabb(ro_local, inv_rd, blas_nodes[node_offset + l].aabb_min, blas_nodes[node_offset + l].aabb_max, *t_best);
             let dr = intersect_aabb(ro_local, inv_rd, blas_nodes[node_offset + r].aabb_min, blas_nodes[node_offset + r].aabb_max, *t_best);
             if dl < dr {
-                if dr < *t_best && sp + 1 < 24 {
+                if dr < *t_best && sp + 1 < 32 {
                     sp += 1;
                     stack[sp] = r;
                 }
-                if dl < *t_best && sp + 1 < 24 {
+                if dl < *t_best && sp + 1 < 32 {
                     sp += 1;
                     stack[sp] = l;
                 }
             } else {
-                if dl < *t_best && sp + 1 < 24 {
+                if dl < *t_best && sp + 1 < 32 {
                     sp += 1;
                     stack[sp] = l;
                 }
-                if dr < *t_best && sp + 1 < 24 {
+                if dr < *t_best && sp + 1 < 32 {
                     sp += 1;
                     stack[sp] = r;
                 }
@@ -244,7 +253,7 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
     }
 
     let inv_rd = safe_inv(rd);
-    var stack: array<u32, 16>;
+    var stack: array<u32, 28>;
     var sp: i32 = 0;
     stack[0] = 0u;
 
@@ -295,20 +304,20 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
             let dl = intersect_aabb(ro, inv_rd, tlas_nodes[l].aabb_min, tlas_nodes[l].aabb_max, hit.t);
             let dr = intersect_aabb(ro, inv_rd, tlas_nodes[r].aabb_min, tlas_nodes[r].aabb_max, hit.t);
             if dl < dr {
-                if dr < hit.t && sp + 1 < 16 {
+                if dr < hit.t && sp + 1 < 28 {
                     sp += 1;
                     stack[sp] = r;
                 }
-                if dl < hit.t && sp + 1 < 16 {
+                if dl < hit.t && sp + 1 < 28 {
                     sp += 1;
                     stack[sp] = l;
                 }
             } else {
-                if dl < hit.t && sp + 1 < 16 {
+                if dl < hit.t && sp + 1 < 28 {
                     sp += 1;
                     stack[sp] = l;
                 }
-                if dr < hit.t && sp + 1 < 16 {
+                if dr < hit.t && sp + 1 < 28 {
                     sp += 1;
                     stack[sp] = r;
                 }

@@ -2,7 +2,7 @@ pub mod optical;
 pub mod physical;
 pub mod presets;
 
-pub use optical::{GpuMaterial, OpticalMaterial};
+pub use optical::{GpuMaterial, GpuTextureMeta, OpticalMaterial, Texture3D};
 pub use physical::PhysicalMaterial;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

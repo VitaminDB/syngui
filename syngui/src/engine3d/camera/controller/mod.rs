@@ -10,6 +10,8 @@ pub struct OrbitController {
     pub sensitivity: f64,
     pub zoom_speed: f64,
     pub pan_speed: f64,
+    pub min_distance: f64,
+    pub max_distance: f64,
 }
 
 impl Default for OrbitController {
@@ -22,6 +24,8 @@ impl Default for OrbitController {
             sensitivity: 0.0055,
             zoom_speed: 0.12,
             pan_speed: 0.0025,
+            min_distance: 0.1,
+            max_distance: 50_000.0,
         }
     }
 }
@@ -61,7 +65,14 @@ impl OrbitController {
 
     pub fn zoom(&mut self, scroll_delta: f64) {
         let factor = (-scroll_delta * self.zoom_speed).exp();
-        self.distance = (self.distance * factor).clamp(0.1, 1000.0);
+        self.distance = (self.distance * factor).clamp(self.min_distance, self.max_distance);
+    }
+
+    pub fn move_local(&mut self, forward_in: f64, right_in: f64, up_in: f64, dt: f64) {
+        let horiz_fwd = DVec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos());
+        let right = DVec3::new(self.yaw.cos(), 0.0, -self.yaw.sin());
+        let speed = (self.distance * 0.65).clamp(8.0, 6000.0);
+        self.target += (horiz_fwd * forward_in + right * right_in + DVec3::Y * up_in) * (speed * dt);
     }
 
     pub fn apply(&self, cam: &mut Camera3D) {

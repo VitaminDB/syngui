@@ -31,6 +31,23 @@ pub struct OpticalMaterial {
     pub albedo_tex: i32,
     pub normal_tex: i32,
     pub roughness_metallic_tex: i32,
+    pub emission_tex: i32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Texture3D {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuTextureMeta {
+    pub width: u32,
+    pub height: u32,
+    pub offset: u32,
+    pub flags: u32,
 }
 
 impl Default for OpticalMaterial {
@@ -65,6 +82,7 @@ impl Default for OpticalMaterial {
             albedo_tex: -1,
             normal_tex: -1,
             roughness_metallic_tex: -1,
+            emission_tex: -1,
         }
     }
 }
@@ -143,7 +161,7 @@ impl From<&OpticalMaterial> for GpuMaterial {
                 m.emission_color.z,
                 m.emission_strength.max(0.0),
             ],
-            tex_indices: [m.albedo_tex, m.normal_tex, m.roughness_metallic_tex, -1],
+            tex_indices: [m.albedo_tex, m.normal_tex, m.roughness_metallic_tex, m.emission_tex],
         }
     }
 }

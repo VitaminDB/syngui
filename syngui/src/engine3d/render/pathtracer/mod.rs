@@ -156,6 +156,8 @@ impl Engine3dRenderer {
                 ro_storage(5),
                 ro_storage(6),
                 ro_storage(7),
+                ro_storage(8),
+                ro_storage(9),
             ],
         });
 
@@ -317,6 +319,7 @@ impl Engine3dRenderer {
     pub fn invalidate_scene(&mut self) {
         self.scene_buffers.uploaded_mesh_rev = 0;
         self.scene_buffers.uploaded_scene_rev = 0;
+        self.scene_buffers.uploaded_texture_rev = 0;
         self.scene_buffers.blas_cache.clear();
         self.gpu_fluid = None;
         self.accumulated_samples = 0;
@@ -790,6 +793,8 @@ fn create_scene_bg(
             wgpu::BindGroupEntry { binding: 5, resource: s.mat_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 6, resource: s.light_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 7, resource: s.vol_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 8, resource: s.tex_meta_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 9, resource: s.tex_data_buf.as_entire_binding() },
         ],
     })
 }

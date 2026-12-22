@@ -1,7 +1,7 @@
 use super::storage::{ComponentStorage, EntityAllocator, EntityId};
 use super::transform::Transform3D;
 use crate::engine3d::camera::Camera3D;
-use crate::engine3d::materials::Material3D;
+use crate::engine3d::materials::{Material3D, Texture3D};
 use crate::engine3d::math::{DVec3, Vec3};
 use compact_str::CompactString;
 
@@ -103,6 +103,8 @@ pub struct Scene3D {
     pub allocator: EntityAllocator,
     pub components: EntityComponents,
     pub materials: Vec<Material3D>,
+    pub textures: Vec<Texture3D>,
+    pub texture_revision: u64,
     pub camera: Camera3D,
     pub sky: SkyConfig,
     pub ambient_color: Vec3,
@@ -124,6 +126,8 @@ impl Scene3D {
             allocator: EntityAllocator::new(),
             components: EntityComponents::default(),
             materials: vec![Material3D::default()],
+            textures: Vec::new(),
+            texture_revision: 1,
             camera: Camera3D::default(),
             sky: SkyConfig::default(),
             ambient_color: Vec3::new(0.02, 0.025, 0.035),
@@ -147,6 +151,24 @@ impl Scene3D {
         self.materials.push(mat);
         self.bump_revision();
         MaterialHandle(idx)
+    }
+
+    pub fn add_texture(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> i32 {
+        let idx = self.textures.len() as i32;
+        self.textures.push(Texture3D { width, height, rgba });
+        self.texture_revision = self.texture_revision.wrapping_add(1);
+        self.bump_revision();
+        idx
+    }
+
+    pub fn update_texture(&mut self, idx: i32, width: u32, height: u32, rgba: Vec<u8>) {
+        if let Some(tex) = self.textures.get_mut(idx as usize) {
+            tex.width = width;
+            tex.height = height;
+            tex.rgba = rgba;
+            self.texture_revision = self.texture_revision.wrapping_add(1);
+            self.bump_revision();
+        }
     }
 
     pub fn spawn(&mut self, name: impl Into<CompactString>, transform: Transform3D) -> EntityId {

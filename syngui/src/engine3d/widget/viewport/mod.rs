@@ -3,8 +3,9 @@ use crate::engine3d::camera::OrbitController;
 use crate::engine3d::geometry::MeshLibrary;
 use crate::engine3d::render::{Engine3dRenderer, GpuVolumeHeader, RenderQuality};
 use crate::engine3d::scene::Scene3D;
+use crate::engine3d::widget::picking::{pick_entity_cached, PickHit};
 use crate::gpu::{GpuProducedFrame, GpuShared, GpuTextureProducer, ImageHandle, ImageStore};
-use crate::input::{Event, EventResult, MouseButton};
+use crate::input::{Event, EventResult, Key, MouseButton};
 use crate::layout::Constraints;
 use crate::mss::{ComputedStyle, MssFields};
 use crate::render::{DisplayList, TextureId};
@@ -19,6 +20,10 @@ struct OpaqueRenderer(Box<dyn Any + Send>);
 impl OpaqueRenderer {
     fn new(r: Engine3dRenderer) -> Self {
         Self(Box::new(r))
+    }
+
+    fn as_ref(&self) -> &Engine3dRenderer {
+        self.0.downcast_ref::<Engine3dRenderer>().unwrap()
     }
 
     fn as_mut(&mut self) -> &mut Engine3dRenderer {
@@ -44,6 +49,7 @@ pub struct Viewport3DState {
     pub orbit: OrbitController,
     pub interactive_camera: bool,
     pub on_tick: Option<Box<dyn FnMut(&mut Scene3D, &mut MeshLibrary, f64) + Send>>,
+    pub on_click: Option<Box<dyn FnMut(f32, f32, u32, u32, MouseButton) + Send>>,
     pub pending_volume: Option<(GpuVolumeHeader, Vec<[f32; 2]>)>,
     pub gpu_fluid_paused: bool,
     pub pending_snapshot_path: Option<String>,
@@ -63,6 +69,7 @@ impl Viewport3DState {
             orbit,
             interactive_camera: true,
             on_tick: None,
+            on_click: None,
             pending_volume: None,
             gpu_fluid_paused: false,
             pending_snapshot_path: None,
@@ -92,6 +99,35 @@ impl Viewport3DState {
         f: F,
     ) {
         self.on_tick = Some(Box::new(f));
+    }
+
+    pub fn set_on_click<F: FnMut(f32, f32, u32, u32, MouseButton) + Send + 'static>(
+        &mut self,
+        f: F,
+    ) {
+        self.on_click = Some(Box::new(f));
+    }
+
+    pub fn pick_at(&self, local_x: f32, local_y: f32) -> Option<PickHit> {
+        let (w, h) = self.viewport_px;
+        let cache = self
+            .renderer
+            .as_ref()
+            .map(|r| r.as_ref().scene_buffers.blas_cache.as_slice())
+            .unwrap_or(&[]);
+        pick_entity_cached(
+            &self.scene,
+            &self.meshes,
+            cache,
+            local_x,
+            local_y,
+            w as f32,
+            h as f32,
+        )
+    }
+
+    pub fn viewport_size(&self) -> (u32, u32) {
+        self.viewport_px
     }
 
     pub fn set_volume(&mut self, header: GpuVolumeHeader, voxels: Vec<[f32; 2]>) {
@@ -240,6 +276,10 @@ impl Widget for Viewport3D {
             dragging_orbit: false,
             dragging_pan: false,
             last_pointer: Point::zero(),
+            press_pointer: Point::zero(),
+            press_button: None,
+            drag_distance: 0.0,
+            keys_held: [false; 7],
             classes: Vec::new(),
             dirty: DirtyFlags::LAYOUT | DirtyFlags::RENDER,
             mss: MssFields::new(),
@@ -280,6 +320,10 @@ pub struct Viewport3DElement {
     dragging_orbit: bool,
     dragging_pan: bool,
     last_pointer: Point,
+    press_pointer: Point,
+    press_button: Option<MouseButton>,
+    drag_distance: f32,
+    keys_held: [bool; 7],
     classes: Vec<String>,
     dirty: DirtyFlags,
     mss: MssFields,
@@ -354,7 +398,17 @@ impl Element for Viewport3DElement {
 
     fn animate(&mut self, dt: std::time::Duration) -> bool {
         let dt_sec = dt.as_secs_f64().min(0.1);
+        let fwd = (self.keys_held[0] as i32 - self.keys_held[1] as i32) as f64;
+        let right = (self.keys_held[3] as i32 - self.keys_held[2] as i32) as f64;
+        let up = (self.keys_held[5] as i32 - self.keys_held[4] as i32) as f64;
+        let boost = if self.keys_held[6] { 3.0 } else { 1.0 };
         if let Ok(mut st) = self.state.lock() {
+            if st.interactive_camera && (fwd != 0.0 || right != 0.0 || up != 0.0) {
+                st.scene.camera.snapshot_previous();
+                st.orbit.move_local(fwd * boost, right * boost, up * boost, dt_sec);
+                let orbit = st.orbit;
+                orbit.apply(&mut st.scene.camera);
+            }
             let mut cb = st.on_tick.take();
             if let Some(ref mut f) = cb {
                 let Viewport3DState { scene, meshes, .. } = &mut *st;
@@ -386,6 +440,9 @@ impl Element for Viewport3DElement {
                     return EventResult::Ignored;
                 }
                 self.last_pointer = *position;
+                self.press_pointer = *position;
+                self.press_button = Some(*button);
+                self.drag_distance = 0.0;
                 match button {
                     MouseButton::Left => {
                         self.dragging_orbit = true;
@@ -398,10 +455,27 @@ impl Element for Viewport3DElement {
                     _ => {}
                 }
             }
-            Event::MouseUp { .. } => {
+            Event::MouseUp { position, button, .. } => {
                 if self.dragging_orbit || self.dragging_pan {
                     self.dragging_orbit = false;
                     self.dragging_pan = false;
+                    let was_click = self.drag_distance < 5.0 && self.press_button == Some(*button);
+                    self.press_button = None;
+                    if was_click && self.bounds.contains(*position) {
+                        let lx = position.x - self.bounds.origin.x;
+                        let ly = position.y - self.bounds.origin.y;
+                        let vw = self.bounds.size.width.round().max(1.0) as u32;
+                        let vh = self.bounds.size.height.round().max(1.0) as u32;
+                        let mut cb = self.state.lock().ok().and_then(|mut s| s.on_click.take());
+                        if let Some(ref mut f) = cb {
+                            f(lx, ly, vw, vh, *button);
+                        }
+                        if let Ok(mut s) = self.state.lock() {
+                            if s.on_click.is_none() {
+                                s.on_click = cb;
+                            }
+                        }
+                    }
                     return EventResult::Handled;
                 }
             }
@@ -409,6 +483,7 @@ impl Element for Viewport3DElement {
                 if self.dragging_orbit || self.dragging_pan {
                     let dx = (position.x - self.last_pointer.x) as f64;
                     let dy = (position.y - self.last_pointer.y) as f64;
+                    self.drag_distance += ((dx * dx + dy * dy).sqrt()) as f32;
                     self.last_pointer = *position;
                     if let Ok(mut st) = self.state.lock() {
                         st.scene.camera.snapshot_previous();
@@ -422,6 +497,36 @@ impl Element for Viewport3DElement {
                     }
                     self.dirty |= DirtyFlags::RENDER;
                     return EventResult::Handled;
+                }
+            }
+            Event::KeyDown(key) => {
+                let idx = match key {
+                    Key::W => Some(0),
+                    Key::S => Some(1),
+                    Key::A => Some(2),
+                    Key::D => Some(3),
+                    Key::Q => Some(4),
+                    Key::E => Some(5),
+                    Key::Shift => Some(6),
+                    _ => None,
+                };
+                if let Some(i) = idx {
+                    self.keys_held[i] = true;
+                }
+            }
+            Event::KeyUp(key) => {
+                let idx = match key {
+                    Key::W => Some(0),
+                    Key::S => Some(1),
+                    Key::A => Some(2),
+                    Key::D => Some(3),
+                    Key::Q => Some(4),
+                    Key::E => Some(5),
+                    Key::Shift => Some(6),
+                    _ => None,
+                };
+                if let Some(i) = idx {
+                    self.keys_held[i] = false;
                 }
             }
             Event::MouseWheel {

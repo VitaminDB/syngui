@@ -1,7 +1,7 @@
 use crate::engine3d::geometry::{
     build_blas_sah, build_tlas_sah, bvh::transform_aabb, Blas, GpuInstance, MeshLibrary,
 };
-use crate::engine3d::materials::GpuMaterial;
+use crate::engine3d::materials::{GpuMaterial, GpuTextureMeta};
 use crate::engine3d::math::{Aabb, DVec3, Mat4};
 use crate::engine3d::scene::{LightKind, Scene3D};
 
@@ -67,6 +67,8 @@ pub struct GpuSceneBuffers {
     pub mat_buf: wgpu::Buffer,
     pub light_buf: wgpu::Buffer,
     pub vol_buf: wgpu::Buffer,
+    pub tex_meta_buf: wgpu::Buffer,
+    pub tex_data_buf: wgpu::Buffer,
     pub tlas_node_count: u32,
     pub instance_count: u32,
     pub triangle_count: u32,
@@ -76,6 +78,7 @@ pub struct GpuSceneBuffers {
     blas_offsets: Vec<(u32, u32, Aabb)>,
     pub uploaded_scene_rev: u64,
     pub uploaded_mesh_rev: u64,
+    pub uploaded_texture_rev: u64,
 }
 
 fn create_growable_buf(device: &wgpu::Device, label: &str, min_bytes: u64) -> wgpu::Buffer {
@@ -129,6 +132,8 @@ impl GpuSceneBuffers {
             mat_buf: create_growable_buf(device, "e3d_mat", 4096),
             light_buf: create_growable_buf(device, "e3d_light", 4096),
             vol_buf: create_growable_buf(device, "e3d_vol", 65536),
+            tex_meta_buf: create_growable_buf(device, "e3d_tex_meta", 1024),
+            tex_data_buf: create_growable_buf(device, "e3d_tex_data", 4096),
             tlas_node_count: 0,
             instance_count: 0,
             triangle_count: 0,
@@ -138,6 +143,7 @@ impl GpuSceneBuffers {
             blas_offsets: Vec::new(),
             uploaded_scene_rev: 0,
             uploaded_mesh_rev: 0,
+            uploaded_texture_rev: 0,
         }
     }
 
@@ -171,11 +177,42 @@ impl GpuSceneBuffers {
     ) -> (bool, bool) {
         let meshes_dirty = self.uploaded_mesh_rev != meshes.revision;
         let scene_dirty = self.uploaded_scene_rev != scene.revision;
-        if !meshes_dirty && !scene_dirty {
+        let textures_dirty = self.uploaded_texture_rev != scene.texture_revision;
+        if !meshes_dirty && !scene_dirty && !textures_dirty {
             return (false, false);
         }
 
         let mut rebind = false;
+
+        if textures_dirty {
+            let mut metas = Vec::with_capacity(scene.textures.len());
+            let total_px: usize = scene
+                .textures
+                .iter()
+                .map(|t| (t.width as usize) * (t.height as usize))
+                .sum();
+            let mut pixels = Vec::with_capacity(total_px.max(1));
+            for tex in &scene.textures {
+                let offset = pixels.len() as u32;
+                let expected = (tex.width as usize) * (tex.height as usize);
+                if tex.rgba.len() == expected * 4 && expected > 0 {
+                    for px in tex.rgba.chunks_exact(4) {
+                        pixels.push(u32::from_le_bytes([px[0], px[1], px[2], px[3]]));
+                    }
+                    metas.push(GpuTextureMeta {
+                        width: tex.width,
+                        height: tex.height,
+                        offset,
+                        flags: 0,
+                    });
+                } else {
+                    metas.push(GpuTextureMeta::default());
+                }
+            }
+            rebind |= upload_slice_inplace(device, queue, &mut self.tex_meta_buf, "e3d_tex_meta", &metas);
+            rebind |= upload_slice_inplace(device, queue, &mut self.tex_data_buf, "e3d_tex_data", &pixels);
+            self.uploaded_texture_rev = scene.texture_revision;
+        }
 
         if meshes_dirty {
             if self.blas_cache.len() < meshes.meshes.len() {

@@ -1,4 +1,56 @@
 pub const WGSL_PATHTRACE_MAIN: &str = r#"
+fn srgb_to_lin_ch(c: f32) -> f32 {
+    if c <= 0.04045 {
+        return c * (1.0 / 12.92);
+    }
+    return pow((c + 0.055) * (1.0 / 1.055), 2.4);
+}
+
+fn unpack_srgb_rgb(p: u32) -> vec3<f32> {
+    let r = f32(p & 255u) * (1.0 / 255.0);
+    let g = f32((p >> 8u) & 255u) * (1.0 / 255.0);
+    let b = f32((p >> 16u) & 255u) * (1.0 / 255.0);
+    return vec3<f32>(srgb_to_lin_ch(r), srgb_to_lin_ch(g), srgb_to_lin_ch(b));
+}
+
+fn sample_tex_bilinear(tex_idx: i32, uv: vec2<f32>) -> vec3<f32> {
+    if tex_idx < 0 {
+        return vec3<f32>(1.0);
+    }
+    let tinfo = tex_meta[u32(tex_idx)];
+    if tinfo.width == 0u || tinfo.height == 0u {
+        return vec3<f32>(1.0);
+    }
+    let u = clamp(uv.x, 0.0, 1.0) * f32(tinfo.width - 1u);
+    let v = clamp(uv.y, 0.0, 1.0) * f32(tinfo.height - 1u);
+    let x0 = u32(floor(u));
+    let y0 = u32(floor(v));
+    let x1 = min(x0 + 1u, tinfo.width - 1u);
+    let y1 = min(y0 + 1u, tinfo.height - 1u);
+    let fx = u - f32(x0);
+    let fy = v - f32(y0);
+    let w = tinfo.width;
+    let off = tinfo.offset;
+    let c00 = unpack_srgb_rgb(tex_data[off + y0 * w + x0]);
+    let c10 = unpack_srgb_rgb(tex_data[off + y0 * w + x1]);
+    let c01 = unpack_srgb_rgb(tex_data[off + y1 * w + x0]);
+    let c11 = unpack_srgb_rgb(tex_data[off + y1 * w + x1]);
+    return mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
+}
+
+fn resolve_material(mat_in: Material, uv: vec2<f32>) -> Material {
+    var m = mat_in;
+    if m.tex_indices.x >= 0 {
+        let c = sample_tex_bilinear(m.tex_indices.x, uv);
+        m.base_color_metallic = vec4<f32>(m.base_color_metallic.xyz * c, m.base_color_metallic.w);
+    }
+    if m.tex_indices.w >= 0 && m.emission_strength.w > 1e-4 {
+        let e = sample_tex_bilinear(m.tex_indices.w, uv);
+        m.emission_strength = vec4<f32>(m.emission_strength.xyz * e, m.emission_strength.w);
+    }
+    return m;
+}
+
 fn sample_polygon_aperture(u: vec2<f32>, blades: u32) -> vec2<f32> {
     if blades < 3u {
         let r = sqrt(u.x);
@@ -255,7 +307,7 @@ fn trace_realtime_hybrid(
             throughput *= atten;
         }
 
-        let mat = materials[hit.mat_id];
+        let mat = resolve_material(materials[hit.mat_id], hit.uv);
         let wo = -rd;
 
         if depth == 0u {
@@ -633,7 +685,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
             }
 
-            let mat = materials[hit.mat_id];
+            let mat = resolve_material(materials[hit.mat_id], hit.uv);
             let wo = -rd;
 
             if bounce == 0u && s == 0u {
