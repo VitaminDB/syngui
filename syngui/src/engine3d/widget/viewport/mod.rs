@@ -50,6 +50,7 @@ pub struct Viewport3DState {
     pub interactive_camera: bool,
     pub on_tick: Option<Box<dyn FnMut(&mut Scene3D, &mut MeshLibrary, f64) + Send>>,
     pub on_click: Option<Box<dyn FnMut(f32, f32, u32, u32, MouseButton) + Send>>,
+    pub on_key: Option<Box<dyn FnMut(Key, bool) + Send>>,
     pub on_overlay: Option<Box<dyn Fn(&mut DisplayList, Rect, &Camera3D) + Send>>,
     pub pending_volume: Option<(GpuVolumeHeader, Vec<[f32; 2]>)>,
     pub gpu_fluid_paused: bool,
@@ -71,6 +72,7 @@ impl Viewport3DState {
             interactive_camera: true,
             on_tick: None,
             on_click: None,
+            on_key: None,
             on_overlay: None,
             pending_volume: None,
             gpu_fluid_paused: false,
@@ -108,6 +110,10 @@ impl Viewport3DState {
         f: F,
     ) {
         self.on_click = Some(Box::new(f));
+    }
+
+    pub fn set_on_key<F: FnMut(Key, bool) + Send + 'static>(&mut self, f: F) {
+        self.on_key = Some(Box::new(f));
     }
 
     pub fn set_on_overlay<F: Fn(&mut DisplayList, Rect, &Camera3D) + Send + 'static>(
@@ -445,14 +451,66 @@ impl Element for Viewport3DElement {
     }
 
     fn handle_event(&mut self, event: &Event, _ctx: &mut EventContext) -> EventResult {
+        match event {
+            Event::KeyDown(key) => {
+                let mut cb = self.state.lock().ok().and_then(|mut s| s.on_key.take());
+                if let Some(ref mut f) = cb {
+                    f(*key, true);
+                }
+                if let Ok(mut s) = self.state.lock() {
+                    if s.on_key.is_none() {
+                        s.on_key = cb;
+                    }
+                }
+                if self.state.lock().map(|s| s.interactive_camera).unwrap_or(false) {
+                    let idx = match key {
+                        Key::W => Some(0),
+                        Key::S => Some(1),
+                        Key::A => Some(2),
+                        Key::D => Some(3),
+                        Key::Q => Some(4),
+                        Key::E => Some(5),
+                        Key::Shift => Some(6),
+                        _ => None,
+                    };
+                    if let Some(i) = idx {
+                        self.keys_held[i] = true;
+                    }
+                }
+                return EventResult::Ignored;
+            }
+            Event::KeyUp(key) => {
+                let mut cb = self.state.lock().ok().and_then(|mut s| s.on_key.take());
+                if let Some(ref mut f) = cb {
+                    f(*key, false);
+                }
+                if let Ok(mut s) = self.state.lock() {
+                    if s.on_key.is_none() {
+                        s.on_key = cb;
+                    }
+                }
+                let idx = match key {
+                    Key::W => Some(0),
+                    Key::S => Some(1),
+                    Key::A => Some(2),
+                    Key::D => Some(3),
+                    Key::Q => Some(4),
+                    Key::E => Some(5),
+                    Key::Shift => Some(6),
+                    _ => None,
+                };
+                if let Some(i) = idx {
+                    self.keys_held[i] = false;
+                }
+                return EventResult::Ignored;
+            }
+            _ => {}
+        }
         let interactive = self
             .state
             .lock()
             .map(|s| s.interactive_camera)
             .unwrap_or(false);
-        if !interactive {
-            return EventResult::Ignored;
-        }
         match event {
             Event::MouseDown {
                 position, button, ..
@@ -464,6 +522,9 @@ impl Element for Viewport3DElement {
                 self.press_pointer = *position;
                 self.press_button = Some(*button);
                 self.drag_distance = 0.0;
+                if !interactive {
+                    return EventResult::Handled;
+                }
                 match button {
                     MouseButton::Left => {
                         self.dragging_orbit = true;
@@ -477,7 +538,7 @@ impl Element for Viewport3DElement {
                 }
             }
             Event::MouseUp { position, button, .. } => {
-                if self.dragging_orbit || self.dragging_pan {
+                if self.dragging_orbit || self.dragging_pan || (!interactive && self.press_button == Some(*button)) {
                     self.dragging_orbit = false;
                     self.dragging_pan = false;
                     let was_click = self.drag_distance < 5.0 && self.press_button == Some(*button);
@@ -501,7 +562,7 @@ impl Element for Viewport3DElement {
                 }
             }
             Event::MouseMove(position) => {
-                if self.dragging_orbit || self.dragging_pan {
+                if interactive && (self.dragging_orbit || self.dragging_pan) {
                     let dx = (position.x - self.last_pointer.x) as f64;
                     let dy = (position.y - self.last_pointer.y) as f64;
                     self.drag_distance += ((dx * dx + dy * dy).sqrt()) as f32;
@@ -520,40 +581,10 @@ impl Element for Viewport3DElement {
                     return EventResult::Handled;
                 }
             }
-            Event::KeyDown(key) => {
-                let idx = match key {
-                    Key::W => Some(0),
-                    Key::S => Some(1),
-                    Key::A => Some(2),
-                    Key::D => Some(3),
-                    Key::Q => Some(4),
-                    Key::E => Some(5),
-                    Key::Shift => Some(6),
-                    _ => None,
-                };
-                if let Some(i) = idx {
-                    self.keys_held[i] = true;
-                }
-            }
-            Event::KeyUp(key) => {
-                let idx = match key {
-                    Key::W => Some(0),
-                    Key::S => Some(1),
-                    Key::A => Some(2),
-                    Key::D => Some(3),
-                    Key::Q => Some(4),
-                    Key::E => Some(5),
-                    Key::Shift => Some(6),
-                    _ => None,
-                };
-                if let Some(i) = idx {
-                    self.keys_held[i] = false;
-                }
-            }
             Event::MouseWheel {
                 delta, position, ..
             } => {
-                if self.bounds.contains(*position) {
+                if interactive && self.bounds.contains(*position) {
                     if let Ok(mut st) = self.state.lock() {
                         st.scene.camera.snapshot_previous();
                         st.orbit.zoom(*delta as f64 * 0.15);

@@ -105,6 +105,7 @@ pub struct Scene3D {
     pub materials: Vec<Material3D>,
     pub textures: Vec<Texture3D>,
     pub texture_revision: u64,
+    pub dirty_textures: Vec<usize>,
     pub camera: Camera3D,
     pub sky: SkyConfig,
     pub ambient_color: Vec3,
@@ -128,6 +129,7 @@ impl Scene3D {
             materials: vec![Material3D::default()],
             textures: Vec::new(),
             texture_revision: 1,
+            dirty_textures: Vec::new(),
             camera: Camera3D::default(),
             sky: SkyConfig::default(),
             ambient_color: Vec3::new(0.02, 0.025, 0.035),
@@ -161,6 +163,7 @@ impl Scene3D {
             rgba,
             repeat: false,
         });
+        self.dirty_textures.clear();
         self.texture_revision = self.texture_revision.wrapping_add(1);
         self.bump_revision();
         idx
@@ -174,6 +177,7 @@ impl Scene3D {
             rgba,
             repeat: true,
         });
+        self.dirty_textures.clear();
         self.texture_revision = self.texture_revision.wrapping_add(1);
         self.bump_revision();
         idx
@@ -181,9 +185,15 @@ impl Scene3D {
 
     pub fn update_texture(&mut self, idx: i32, width: u32, height: u32, rgba: Vec<u8>) {
         if let Some(tex) = self.textures.get_mut(idx as usize) {
+            let same_size = tex.width == width && tex.height == height;
             tex.width = width;
             tex.height = height;
             tex.rgba = rgba;
+            if same_size {
+                self.dirty_textures.push(idx as usize);
+            } else {
+                self.dirty_textures.clear();
+            }
             self.texture_revision = self.texture_revision.wrapping_add(1);
             self.bump_revision();
         }

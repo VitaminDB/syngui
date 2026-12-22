@@ -76,6 +76,7 @@ pub struct GpuSceneBuffers {
     pub volume_header: GpuVolumeHeader,
     pub blas_cache: Vec<(u64, Blas)>,
     blas_offsets: Vec<(u32, u32, Aabb)>,
+    tex_layout: Vec<(u32, u32, u32)>,
     pub uploaded_scene_rev: u64,
     pub uploaded_mesh_rev: u64,
     pub uploaded_texture_rev: u64,
@@ -141,6 +142,7 @@ impl GpuSceneBuffers {
             volume_header: GpuVolumeHeader::default(),
             blas_cache: Vec::new(),
             blas_offsets: Vec::new(),
+            tex_layout: Vec::new(),
             uploaded_scene_rev: 0,
             uploaded_mesh_rev: 0,
             uploaded_texture_rev: 0,
@@ -185,32 +187,51 @@ impl GpuSceneBuffers {
         let mut rebind = false;
 
         if textures_dirty {
-            let mut metas = Vec::with_capacity(scene.textures.len());
-            let total_px: usize = scene
-                .textures
-                .iter()
-                .map(|t| (t.width as usize) * (t.height as usize))
-                .sum();
-            let mut pixels = Vec::with_capacity(total_px.max(1));
-            for tex in &scene.textures {
-                let offset = pixels.len() as u32;
-                let expected = (tex.width as usize) * (tex.height as usize);
-                if tex.rgba.len() == expected * 4 && expected > 0 {
-                    for px in tex.rgba.chunks_exact(4) {
-                        pixels.push(u32::from_le_bytes([px[0], px[1], px[2], px[3]]));
+            let can_partial = !scene.dirty_textures.is_empty()
+                && self.tex_layout.len() == scene.textures.len()
+                && scene.dirty_textures.iter().all(|&ti| {
+                    scene.textures.get(ti).is_some_and(|t| {
+                        self.tex_layout[ti].0 == t.width && self.tex_layout[ti].1 == t.height
+                    })
+                });
+            if can_partial {
+                for &ti in &scene.dirty_textures {
+                    let tex = &scene.textures[ti];
+                    let off_bytes = (self.tex_layout[ti].2 as u64) * 4;
+                    if tex.rgba.len() == (tex.width as usize) * (tex.height as usize) * 4 {
+                        queue.write_buffer(&self.tex_data_buf, off_bytes, &tex.rgba);
                     }
-                    metas.push(GpuTextureMeta {
-                        width: tex.width,
-                        height: tex.height,
-                        offset,
-                        flags: if tex.repeat { 1 } else { 0 },
-                    });
-                } else {
-                    metas.push(GpuTextureMeta::default());
                 }
+            } else {
+                let mut metas = Vec::with_capacity(scene.textures.len());
+                self.tex_layout.clear();
+                let total_px: usize = scene
+                    .textures
+                    .iter()
+                    .map(|t| (t.width as usize) * (t.height as usize))
+                    .sum();
+                let mut pixels: Vec<u32> = Vec::with_capacity(total_px.max(1));
+                for tex in &scene.textures {
+                    let offset = pixels.len() as u32;
+                    let expected = (tex.width as usize) * (tex.height as usize);
+                    if tex.rgba.len() == expected * 4 && expected > 0 {
+                        let u32_slice: &[u32] = bytemuck::cast_slice(&tex.rgba);
+                        pixels.extend_from_slice(u32_slice);
+                        metas.push(GpuTextureMeta {
+                            width: tex.width,
+                            height: tex.height,
+                            offset,
+                            flags: if tex.repeat { 1 } else { 0 },
+                        });
+                        self.tex_layout.push((tex.width, tex.height, offset));
+                    } else {
+                        metas.push(GpuTextureMeta::default());
+                        self.tex_layout.push((0, 0, offset));
+                    }
+                }
+                rebind |= upload_slice_inplace(device, queue, &mut self.tex_meta_buf, "e3d_tex_meta", &metas);
+                rebind |= upload_slice_inplace(device, queue, &mut self.tex_data_buf, "e3d_tex_data", &pixels);
             }
-            rebind |= upload_slice_inplace(device, queue, &mut self.tex_meta_buf, "e3d_tex_meta", &metas);
-            rebind |= upload_slice_inplace(device, queue, &mut self.tex_data_buf, "e3d_tex_data", &pixels);
             self.uploaded_texture_rev = scene.texture_revision;
         }
 
