@@ -23,6 +23,34 @@ fn sample_hg(wo: vec3<f32>, g: f32, u: vec2<f32>) -> vec3<f32> {
     return normalize(onb * vec3<f32>(sin_t * cos(phi), sin_t * sin(phi), cos_t));
 }
 
+fn cloud_hash(p: vec2<f32>) -> f32 {
+    let h = dot(p, vec2<f32>(127.1, 311.7));
+    return fract(sin(h) * 43758.5453);
+}
+
+fn cloud_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = cloud_hash(i);
+    let b = cloud_hash(i + vec2<f32>(1.0, 0.0));
+    let c = cloud_hash(i + vec2<f32>(0.0, 1.0));
+    let d = cloud_hash(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn cloud_fbm(p_in: vec2<f32>) -> f32 {
+    var p = p_in;
+    var v = 0.0;
+    var a = 0.5;
+    for (var i = 0; i < 4; i += 1) {
+        v += a * cloud_noise(p);
+        p = p * 2.05 + vec2<f32>(13.7, -9.2);
+        a *= 0.5;
+    }
+    return v;
+}
+
 fn eval_physical_sky(rd: vec3<f32>, include_sun_disk: bool) -> vec3<f32> {
     if u_cam.sky_params.w < 0.5 {
         return u_cam.ambient_color.xyz;
@@ -71,6 +99,19 @@ fn eval_physical_sky(rd: vec3<f32>, include_sun_disk: bool) -> vec3<f32> {
 
     let multi_scatter = vec3<f32>(0.24, 0.36, 0.62) * (1.0 - view_trans.b * 0.65) * max(cos_s + 0.18, 0.02) * sun_intensity * 0.085;
     var sky = single_scatter + multi_scatter;
+
+    if include_sun_disk && cos_v > 0.03 && cos_s > -0.05 {
+        let wind = f32(u_cam.render_dims.z) * 0.00015;
+        let dome_uv = rd.xz / max(cos_v + 0.16, 0.18) * 1.45 + vec2<f32>(wind, wind * 0.4);
+        let n1 = cloud_fbm(dome_uv);
+        let n2 = cloud_fbm(dome_uv + sun_dir.xz * 0.12);
+        let cov = smoothstep(0.50, 0.78, n1) * smoothstep(0.03, 0.22, cos_v);
+        if cov > 0.005 {
+            let shade = clamp(0.55 + (n1 - n2) * 2.4 + max(cos_vs, 0.0) * 0.45, 0.22, 1.35);
+            let cloud_lit = (sun_trans * sun_intensity * 0.24 * shade + vec3<f32>(0.18, 0.24, 0.34) * max(cos_s, 0.05) * 0.55);
+            sky = mix(sky, cloud_lit, cov * 0.88);
+        }
+    }
 
     if include_sun_disk && cos_vs > cos(sun_ang_rad) {
         let solid_angle = max(TAU * (1.0 - cos(sun_ang_rad)), 1e-6);
@@ -194,7 +235,7 @@ fn eval_sky_irradiance(n: vec3<f32>) -> vec3<f32> {
     let ground = u_cam.sky_ground.xyz * (max(sun_dir.y, 0.05) * 0.45 + 0.12) * u_cam.sky_ground.w;
     let w_up = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
     let sky_mix = mix(horiz, up_sky, clamp(n.y, 0.0, 1.0));
-    return mix(ground, sky_mix, w_up * 0.85 + 0.15) * 0.72;
+    return mix(ground, sky_mix, w_up * 0.82 + 0.18) * 0.36;
 }
 
 fn eval_sky_prefiltered(r: vec3<f32>, roughness: f32) -> vec3<f32> {

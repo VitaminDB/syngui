@@ -104,6 +104,18 @@ fn resolve_material(mat_in: Material, uv: vec2<f32>) -> Material {
     return m;
 }
 
+fn apply_surface_normal(hit: HitInfo, mat: Material) -> vec3<f32> {
+    var n = hit.normal;
+    if mat.tex_indices.y >= 0 {
+        let nm = sample_tex_bilinear_mode(mat.tex_indices.y, hit.uv, false) * 2.0 - vec3<f32>(1.0);
+        let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.92);
+        let t = normalize(cross(up_ref, n));
+        let b = normalize(cross(n, t));
+        n = normalize(t * nm.x + b * nm.y + n * max(nm.z, 0.15));
+    }
+    return n;
+}
+
 fn sample_polygon_aperture(u: vec2<f32>, blades: u32) -> vec2<f32> {
     if blades < 3u {
         let r = sqrt(u.x);
@@ -360,7 +372,9 @@ fn trace_realtime_hybrid(
             throughput *= atten;
         }
 
+        var hit_s = hit;
         let mat = resolve_material(materials[hit.mat_id], hit.uv);
+        hit_s.normal = apply_surface_normal(hit, mat);
         let wo = -rd;
 
         if depth == 0u {
@@ -443,10 +457,10 @@ fn trace_realtime_hybrid(
             continue;
         }
 
-        let ndotv = max(dot(hit.normal, wo), 1e-4);
+        let ndotv = max(dot(hit_s.normal, wo), 1e-4);
 
-        let direct = eval_direct_deterministic(hit, mat, wo);
-        let amb = eval_ambient_ibl(hit, mat, wo);
+        let direct = eval_direct_deterministic(hit_s, mat, wo);
+        let amb = eval_ambient_ibl(hit_s, mat, wo);
 
         let is_reflective = (metallic > 0.35 && rough < 0.45) || (cc_w > 0.25);
         if is_reflective && depth + 1u < max_depth {
@@ -463,14 +477,20 @@ fn trace_realtime_hybrid(
             }
             let refl_weight = f_refl * (1.0 - rough * 0.55);
             let diffuse_part = (vec3<f32>(1.0) - refl_weight) * (1.0 - metallic);
-            radiance += throughput * (direct + diffuse_part * base_col * eval_sky_irradiance(hit.normal));
+            radiance += throughput * (direct + diffuse_part * base_col * eval_sky_irradiance(hit_s.normal));
             throughput *= refl_weight;
-            rd = normalize(reflect(-wo, hit.normal));
-            ro = hit.pos + hit.geo_normal * 1.5e-3;
+            rd = normalize(reflect(-wo, hit_s.normal));
+            ro = hit_s.pos + hit_s.geo_normal * 1.5e-3;
             continue;
         }
 
-        radiance += throughput * (direct + amb);
+        var surface_col = direct + amb;
+        if depth == 0u && hit_s.t > 450.0 && u_cam.sky_params.w > 0.5 {
+            let haze = 1.0 - exp(-max(hit_s.t - 450.0, 0.0) * 0.00014);
+            let horiz_col = eval_physical_sky(normalize(vec3<f32>(rd.x, max(rd.y, 0.04), rd.z)), false);
+            surface_col = mix(surface_col, horiz_col, clamp(haze, 0.0, 0.65));
+        }
+        radiance += throughput * surface_col;
         break;
     }
     return radiance;
@@ -738,13 +758,15 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
             }
 
+            var hit_p = hit;
             let mat = resolve_material(materials[hit.mat_id], hit.uv);
+            hit_p.normal = apply_surface_normal(hit, mat);
             let wo = -rd;
 
             if bounce == 0u && s == 0u {
                 first_albedo = mat.base_color_metallic.xyz;
-                first_normal = hit.normal;
-                first_depth = hit.t;
+                first_normal = hit_p.normal;
+                first_depth = hit_p.t;
             }
 
             if mat.emission_strength.w > 1e-4 {
@@ -752,7 +774,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             if mat.roughness_ior_trans_abbe.z < 0.9 {
-                radiance += throughput * eval_direct_lights(hit, mat, wo, shutter_t, &seed);
+                radiance += throughput * eval_direct_lights(hit_p, mat, wo, shutter_t, &seed);
             }
 
             if !dispersed && accum_count > 2u && mat.roughness_ior_trans_abbe.z > 0.05 && mat.roughness_ior_trans_abbe.w > 1.0 {
@@ -762,7 +784,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 throughput *= spectral_mask;
             }
 
-            let bs = sample_openpbr_bsdf(mat, hit.normal, wo, hit.front_face, hero_ch, &seed);
+            let bs = sample_openpbr_bsdf(mat, hit_p.normal, wo, hit_p.front_face, hero_ch, &seed);
             throughput *= bs.weight;
             prev_was_delta = bs.is_delta;
 
