@@ -173,8 +173,14 @@ impl GpuTextureProducer for ViewportProducer {
     ) -> Option<GpuProducedFrame> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (lw, lh) = st.viewport_px;
-        let pw = ((lw as f32) * scale).round().max(1.0) as u32;
-        let ph = ((lh as f32) * scale).round().max(1.0) as u32;
+        let rs = st.quality.render_scale.clamp(0.35, 2.0);
+        let eff_scale = if st.quality.mode == crate::engine3d::render::RenderMode::Realtime {
+            (scale * rs).min(1.0 * rs)
+        } else {
+            scale * rs
+        };
+        let pw = ((lw as f32) * eff_scale).round().max(1.0) as u32;
+        let ph = ((lh as f32) * eff_scale).round().max(1.0) as u32;
         let now = web_time::Instant::now();
         let dt_sec = now.duration_since(st.last_frame_instant).as_secs_f32().clamp(0.0005, 0.2);
         st.last_frame_instant = now;

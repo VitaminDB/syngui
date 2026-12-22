@@ -256,6 +256,10 @@ fn apply_decals(hit: ptr<function, HitInfo>, mat: ptr<function, Material>) {
     let limit = min(decal_count, 256u);
     for (var i = 0u; i < limit; i += 1u) {
         let d = decals[i];
+        let diff = (*hit).pos - d.pos_radius.xyz;
+        if dot(diff, diff) > d.pos_radius.w {
+            continue;
+        }
         let proj_n = d.normal_opacity.xyz;
         if dot((*hit).geo_normal, proj_n) < 0.35 {
             continue;

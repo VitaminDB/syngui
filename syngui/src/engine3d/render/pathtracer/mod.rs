@@ -24,6 +24,7 @@ pub struct RenderQuality {
     pub temporal_anti_flicker: bool,
     pub temporal_blend_alpha: f32,
     pub lock_noise_seed: bool,
+    pub render_scale: f32,
     pub denoiser: DenoiserConfig,
     pub post: PostProcessConfig,
 }
@@ -38,6 +39,7 @@ impl Default for RenderQuality {
             temporal_anti_flicker: true,
             temporal_blend_alpha: 0.14,
             lock_noise_seed: false,
+            render_scale: 1.0,
             denoiser: DenoiserConfig::default(),
             post: PostProcessConfig::default(),
         }

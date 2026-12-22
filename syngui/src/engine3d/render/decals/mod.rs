@@ -92,8 +92,11 @@ impl Decal3D {
         };
         let inv_model = model.inverse().unwrap_or(Mat4::IDENTITY);
         let _ = (DVec3::ZERO, Quat::IDENTITY);
+        let max_r = sx.max(sy).max(sz);
+        let bound_r2 = max_r * max_r * 3.05;
         GpuDecal {
             inv_model: inv_model.cols,
+            pos_radius: [self.position.x, self.position.y, self.position.z, bound_r2],
             normal_opacity: [n.x, n.y, n.z, self.opacity.clamp(0.0, 1.0)],
             color_kind: [
                 self.color.x,
@@ -115,6 +118,7 @@ impl Decal3D {
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuDecal {
     pub inv_model: [[f32; 4]; 4],
+    pub pos_radius: [f32; 4],
     pub normal_opacity: [f32; 4],
     pub color_kind: [f32; 4],
     pub pbr_params: [f32; 4],

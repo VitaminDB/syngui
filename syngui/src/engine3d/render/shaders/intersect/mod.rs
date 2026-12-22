@@ -90,6 +90,7 @@ struct TextureMeta {
 
 struct Decal {
     inv_model: mat4x4<f32>,
+    pos_radius: vec4<f32>,
     normal_opacity: vec4<f32>,
     color_kind: vec4<f32>,
     pbr_params: vec4<f32>,

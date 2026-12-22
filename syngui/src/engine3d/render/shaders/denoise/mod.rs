@@ -96,12 +96,12 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     let phi_n = max(u_dn.params.y, 1.0);
     let phi_d = max(u_dn.params.z, 0.02);
 
-    let kernel = array<f32, 3>(1.0, 2.0 / 3.0, 1.0 / 6.0);
+    let kernel = array<f32, 2>(1.0, 0.5);
     var sum = vec3<f32>(0.0);
     var w_sum = 0.0;
 
-    for (var dy = -2; dy <= 2; dy += 1) {
-        for (var dx = -2; dx <= 2; dx += 1) {
+    for (var dy = -1; dy <= 1; dy += 1) {
+        for (var dx = -1; dx <= 1; dx += 1) {
             let sx = clamp(i32(gid.x) + dx * step_size, 0, i32(w) - 1);
             let sy = clamp(i32(gid.y) + dy * step_size, 0, i32(h) - 1);
             let s_idx = u32(sy) * w + u32(sx);
