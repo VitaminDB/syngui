@@ -1,5 +1,6 @@
 use crate::engine3d::geometry::{
-    build_blas_sah, build_tlas_sah, bvh::transform_aabb, Blas, GpuInstance, MeshLibrary,
+    build_blas_sah, build_tlas_sah, bvh::transform_aabb, refit_blas, Blas, GpuBvhNode,
+    GpuInstance, GpuTriangle, MeshLibrary,
 };
 use crate::engine3d::materials::{GpuMaterial, GpuTextureMeta};
 use crate::engine3d::math::{Aabb, DVec3, Mat4};
@@ -332,35 +333,78 @@ impl GpuSceneBuffers {
         }
 
         if meshes_dirty {
-            if self.blas_cache.len() < meshes.meshes.len() {
-                self.blas_cache
-                    .resize_with(meshes.meshes.len(), || (0, Blas::default()));
-            }
-            self.blas_offsets.clear();
-            let mut all_blas_nodes = Vec::new();
-            let mut all_tris = Vec::new();
+            let can_partial_refit = self.blas_offsets.len() == meshes.meshes.len()
+                && self.blas_cache.len() == meshes.meshes.len()
+                && meshes.meshes.iter().enumerate().all(|(i, mesh)| {
+                    if self.blas_cache[i].0 == mesh.revision {
+                        true
+                    } else {
+                        let blas = &self.blas_cache[i].1;
+                        !blas.nodes.is_empty() && blas.triangles.len() == mesh.indices.len() / 3
+                    }
+                });
 
-            for (i, mesh) in meshes.meshes.iter().enumerate() {
-                if self.blas_cache[i].0 != mesh.revision {
-                    self.blas_cache[i] = (mesh.revision, build_blas_sah(mesh));
+            if can_partial_refit {
+                let node_stride = std::mem::size_of::<GpuBvhNode>() as u64;
+                let tri_stride = std::mem::size_of::<GpuTriangle>() as u64;
+                for (i, mesh) in meshes.meshes.iter().enumerate() {
+                    if self.blas_cache[i].0 != mesh.revision {
+                        refit_blas(&mut self.blas_cache[i].1, mesh);
+                        self.blas_cache[i].0 = mesh.revision;
+                        let blas = &self.blas_cache[i].1;
+                        let (node_off, tri_off, _) = self.blas_offsets[i];
+                        self.blas_offsets[i].2 = blas.bounds;
+                        queue.write_buffer(
+                            &self.blas_buf,
+                            node_off as u64 * node_stride,
+                            bytemuck::cast_slice(&blas.nodes),
+                        );
+                        queue.write_buffer(
+                            &self.tri_buf,
+                            tri_off as u64 * tri_stride,
+                            bytemuck::cast_slice(&blas.triangles),
+                        );
+                    }
                 }
-                let blas = &self.blas_cache[i].1;
-                let node_off = all_blas_nodes.len() as u32;
-                let tri_off = all_tris.len() as u32;
-                self.blas_offsets.push((node_off, tri_off, blas.bounds));
-                all_blas_nodes.extend_from_slice(&blas.nodes);
-                all_tris.extend_from_slice(&blas.triangles);
-            }
+            } else {
+                if self.blas_cache.len() < meshes.meshes.len() {
+                    self.blas_cache
+                        .resize_with(meshes.meshes.len(), || (0, Blas::default()));
+                }
+                self.blas_offsets.clear();
+                let mut all_blas_nodes = Vec::new();
+                let mut all_tris = Vec::new();
 
-            self.triangle_count = all_tris.len() as u32;
-            rebind |= upload_slice_inplace(
-                device,
-                queue,
-                &mut self.blas_buf,
-                "e3d_blas",
-                &all_blas_nodes,
-            );
-            rebind |= upload_slice_inplace(device, queue, &mut self.tri_buf, "e3d_tri", &all_tris);
+                for (i, mesh) in meshes.meshes.iter().enumerate() {
+                    if self.blas_cache[i].0 != mesh.revision {
+                        let can_refit_one = !self.blas_cache[i].1.nodes.is_empty()
+                            && self.blas_cache[i].1.triangles.len() == mesh.indices.len() / 3;
+                        if can_refit_one {
+                            refit_blas(&mut self.blas_cache[i].1, mesh);
+                            self.blas_cache[i].0 = mesh.revision;
+                        } else {
+                            self.blas_cache[i] = (mesh.revision, build_blas_sah(mesh));
+                        }
+                    }
+                    let blas = &self.blas_cache[i].1;
+                    let node_off = all_blas_nodes.len() as u32;
+                    let tri_off = all_tris.len() as u32;
+                    self.blas_offsets.push((node_off, tri_off, blas.bounds));
+                    all_blas_nodes.extend_from_slice(&blas.nodes);
+                    all_tris.extend_from_slice(&blas.triangles);
+                }
+
+                self.triangle_count = all_tris.len() as u32;
+                rebind |= upload_slice_inplace(
+                    device,
+                    queue,
+                    &mut self.blas_buf,
+                    "e3d_blas",
+                    &all_blas_nodes,
+                );
+                rebind |=
+                    upload_slice_inplace(device, queue, &mut self.tri_buf, "e3d_tri", &all_tris);
+            }
             self.uploaded_mesh_rev = meshes.revision;
         }
 
