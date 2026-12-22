@@ -78,6 +78,7 @@ pub struct MpmSim {
     pub origin: DVec3,
     pub dx: f64,
     pub particles: Vec<MpmParticle>,
+    pub sphere_obstacles: Vec<(DVec3, f64)>,
     grid_mass: Vec<f64>,
     grid_mom: Vec<DVec3>,
 }
@@ -90,6 +91,7 @@ impl MpmSim {
             origin,
             dx,
             particles: Vec::new(),
+            sphere_obstacles: Vec::new(),
             grid_mass: vec![0.0; total],
             grid_mom: vec![DVec3::ZERO; total],
         }
@@ -288,6 +290,7 @@ impl MpmSim {
             let grid_mom = &self.grid_mom;
             let dx = self.dx;
             let origin = self.origin;
+            let obstacles = &self.sphere_obstacles;
             for p in &mut self.particles {
                 let rel = (p.pos - origin) * inv_dx;
                 let base_x = (rel.x - 0.5).floor() as isize;
@@ -350,6 +353,20 @@ impl MpmSim {
                 p.vel = new_v;
                 p.c = new_c;
                 p.pos += new_v * sub_dt;
+
+                for &(sc, sr) in obstacles {
+                    let d = p.pos - sc;
+                    let dist = d.length();
+                    let min_r = sr + dx * 0.4;
+                    if dist < min_r && dist > 1e-9 {
+                        let n = d / dist;
+                        p.pos = sc + n * min_r;
+                        let vn = p.vel.dot(n);
+                        if vn < 0.0 {
+                            p.vel -= n * (vn * 1.15);
+                        }
+                    }
+                }
 
                 let lo = origin + DVec3::splat(dx * 2.0);
                 let hi = origin

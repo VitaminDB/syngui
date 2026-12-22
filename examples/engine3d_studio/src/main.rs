@@ -27,14 +27,25 @@ const MSS: &str = r#"
 "#;
 
 fn main() {
-    let initial_kind = DemoSceneKind::OpticsAndFire;
+    let args: Vec<String> = std::env::args().collect();
+    let initial_kind = args
+        .windows(2)
+        .find(|w| w[0] == "--scene")
+        .map(|w| match w[1].as_str() {
+            "water" | "2" => DemoSceneKind::MpmWaterTank,
+            "fem" | "cloth" | "3" => DemoSceneKind::FemSoftAndCloth,
+            "fracture" | "4" => DemoSceneKind::FractureAndDzhanibekov,
+            "archimedes" | "5" => DemoSceneKind::ArchimedesAndPendulum,
+            _ => DemoSceneKind::OpticsAndFire,
+        })
+        .unwrap_or(DemoSceneKind::OpticsAndFire);
     let (scene, meshes, active_sim) = build_scene(initial_kind);
     let sim = Arc::new(Mutex::new(active_sim));
 
     let quality = RenderQuality {
         mode: RenderMode::Realtime,
         spp_per_frame: 1,
-        max_bounces: 5,
+        max_bounces: 14,
         adaptive_noise_threshold: 0.0,
         temporal_anti_flicker: true,
         temporal_blend_alpha: 0.35,

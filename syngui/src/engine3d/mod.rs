@@ -20,6 +20,7 @@ pub use physics::cloth::ClothSim;
 pub use physics::fem::FemSoftBody;
 pub use physics::fluid_grid::{FluidGrid3D, GpuFluidConfig, GpuFluidSolver};
 pub use physics::mpm::{MpmMaterialKind, MpmSim};
+pub use physics::shallow_water::ShallowWaterSim;
 pub use physics::{
     AerodynamicsConfig, BodyHandle, BodyType, BuoyancyFluid, ColliderShape, ForceField,
     GravityMode, Joint3D, JointKind, PhysicsConfig, PhysicsStats, PhysicsWorld, RigidBody,

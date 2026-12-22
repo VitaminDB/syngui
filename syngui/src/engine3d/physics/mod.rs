@@ -6,6 +6,7 @@ pub mod fluid_grid;
 pub mod joints;
 pub mod mpm;
 pub mod rigid;
+pub mod shallow_water;
 pub mod solver;
 pub mod world;
 

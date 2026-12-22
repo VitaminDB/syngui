@@ -1,5 +1,6 @@
 use super::mesh::{Mesh3D, Vertex3D};
 use crate::engine3d::math::{Vec2, Vec3};
+use hashbrown::HashMap;
 
 const CUBE_CORNERS: [[usize; 3]; 8] = [
     [0, 0, 0],
@@ -29,12 +30,30 @@ pub fn marching_cubes_extract(
     iso: f32,
 ) -> Mesh3D {
     let [nx, ny, nz] = dims;
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
     if nx < 2 || ny < 2 || nz < 2 {
         return Mesh3D::default();
     }
     let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+    let inv_q = 1.0 / (voxel_size * 0.05).max(1e-5);
+
+    let mut positions: Vec<Vec3> = Vec::new();
+    let mut welded: HashMap<(i32, i32, i32), u32> = HashMap::new();
+    let mut indices: Vec<u32> = Vec::new();
+
+    let mut add_vert = |p: Vec3| -> u32 {
+        let key = (
+            (p.x * inv_q).round() as i32,
+            (p.y * inv_q).round() as i32,
+            (p.z * inv_q).round() as i32,
+        );
+        if let Some(&id) = welded.get(&key) {
+            return id;
+        }
+        let id = positions.len() as u32;
+        positions.push(p);
+        welded.insert(key, id);
+        id
+    };
 
     let sample_grad = |x: usize, y: usize, z: usize| -> Vec3 {
         let xm = x.saturating_sub(1);
@@ -70,8 +89,7 @@ pub fn marching_cubes_extract(
                     } else {
                         any_out = true;
                     }
-                    pos[c] = origin
-                        + Vec3::new(cx as f32, cy as f32, cz as f32) * voxel_size;
+                    pos[c] = origin + Vec3::new(cx as f32, cy as f32, cz as f32) * voxel_size;
                 }
                 if !any_in || !any_out {
                     continue;
@@ -104,22 +122,25 @@ pub fn marching_cubes_extract(
                         } else {
                             0.5
                         };
-                        (pos[a].lerp(pos[b], t), grad[a].lerp(grad[b], t).normalize_or(Vec3::Y))
+                        (
+                            pos[a].lerp(pos[b], t),
+                            grad[a].lerp(grad[b], t).normalize_or(Vec3::Y),
+                        )
                     };
                     let mut push_tri = |p0: (Vec3, Vec3), p1: (Vec3, Vec3), p2: (Vec3, Vec3)| {
-                        let base = vertices.len() as u32;
+                        let i0 = add_vert(p0.0);
+                        let i1 = add_vert(p1.0);
+                        let i2 = add_vert(p2.0);
+                        if i0 == i1 || i1 == i2 || i2 == i0 {
+                            return;
+                        }
                         let gn = (p1.0 - p0.0).cross(p2.0 - p0.0);
                         let avg = p0.1 + p1.1 + p2.1;
                         if gn.dot(avg) >= 0.0 {
-                            vertices.push(Vertex3D::new(p0.0, p0.1, Vec2::ZERO));
-                            vertices.push(Vertex3D::new(p1.0, p1.1, Vec2::ZERO));
-                            vertices.push(Vertex3D::new(p2.0, p2.1, Vec2::ZERO));
+                            indices.extend_from_slice(&[i0, i1, i2]);
                         } else {
-                            vertices.push(Vertex3D::new(p0.0, p0.1, Vec2::ZERO));
-                            vertices.push(Vertex3D::new(p2.0, p2.1, Vec2::ZERO));
-                            vertices.push(Vertex3D::new(p1.0, p1.1, Vec2::ZERO));
+                            indices.extend_from_slice(&[i0, i2, i1]);
                         }
-                        indices.extend_from_slice(&[base, base + 1, base + 2]);
                     };
 
                     match (ni, no) {
@@ -154,5 +175,42 @@ pub fn marching_cubes_extract(
         }
     }
 
-    Mesh3D::from_raw(vertices, indices)
+    if positions.is_empty() || indices.is_empty() {
+        return Mesh3D::default();
+    }
+
+    let vcount = positions.len();
+    let mut sum = vec![Vec3::ZERO; vcount];
+    let mut cnt = vec![0u32; vcount];
+    for &factor in &[0.45f32, -0.42, 0.40, -0.37, 0.32] {
+        sum.fill(Vec3::ZERO);
+        cnt.fill(0);
+        for tri in indices.chunks_exact(3) {
+            let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            let pa = positions[a];
+            let pb = positions[b];
+            let pc = positions[c];
+            sum[a] += pb + pc;
+            cnt[a] += 2;
+            sum[b] += pa + pc;
+            cnt[b] += 2;
+            sum[c] += pa + pb;
+            cnt[c] += 2;
+        }
+        for i in 0..vcount {
+            if cnt[i] > 0 {
+                let avg = sum[i] / cnt[i] as f32;
+                positions[i] = positions[i] + (avg - positions[i]) * factor;
+            }
+        }
+    }
+
+    let vertices = positions
+        .into_iter()
+        .map(|p| Vertex3D::new(p, Vec3::Y, Vec2::new(p.x, p.z)))
+        .collect();
+    let mut mesh = Mesh3D::from_raw(vertices, indices);
+    mesh.recompute_normals();
+    mesh.recompute_tangents();
+    mesh
 }

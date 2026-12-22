@@ -27,6 +27,74 @@ fn eval_sun_radiance() -> vec3<f32> {
     return trans * u_cam.sky_sun_dir.w * u_cam.sky_ground.w;
 }
 
+fn eval_water_caustic(p_in: vec2<f32>, wn: vec3<f32>, t_sec: f32) -> f32 {
+    let p = p_in * 7.6 + wn.xz * 0.85;
+    let a = sin(p.x * 1.7 + t_sec * 1.15 + cos(p.y * 1.4 - t_sec * 0.85));
+    let b = cos(p.y * 1.9 - t_sec * 0.95 + sin(p.x * 1.5 + t_sec * 1.05));
+    let c = sin((p.x + p.y) * 1.45 - t_sec * 1.25 + cos((p.x - p.y) * 1.6 + t_sec * 0.7));
+    let d = cos((p.x - p.y) * 2.1 + t_sec * 0.9 + sin((p.x + p.y) * 1.8 - t_sec * 1.1));
+    let ridge1 = 1.0 - abs(a + b) * 0.5;
+    let ridge2 = 1.0 - abs(c + d) * 0.5;
+    let net = pow(max(ridge1, 0.0), 5.0) * 0.55 + pow(max(ridge2, 0.0), 6.0) * 0.75;
+    let wave_focus = 1.0 + clamp((1.0 - abs(wn.y)) * 1.8, 0.0, 0.35);
+    return (0.84 + net * 1.05) * wave_focus;
+}
+
+fn perturb_water_capillary(pos: vec3<f32>, n: vec3<f32>, t_sec: f32) -> vec3<f32> {
+    let p = pos.xz;
+    let w1 = cos(dot(p, vec2<f32>(12.5, 5.2)) - t_sec * 2.2);
+    let w2 = cos(dot(p, vec2<f32>(-8.8, 11.4)) - t_sec * 1.9);
+    let w3 = cos(dot(p, vec2<f32>(17.0, -14.5)) + t_sec * 2.6);
+    let w4 = cos(dot(p, vec2<f32>(-15.2, -9.4)) - t_sec * 2.3);
+    let dx = (12.5 * w1 - 8.8 * w2 + 17.0 * w3 - 15.2 * w4) * 0.00042;
+    let dz = (5.2 * w1 + 11.4 * w2 - 14.5 * w3 - 9.4 * w4) * 0.00042;
+    return normalize(n + vec3<f32>(dx, 0.0, dz));
+}
+
+fn trace_shadow_transmittance(ro_init: vec3<f32>, rd: vec3<f32>, t_max: f32) -> vec3<f32> {
+    var ro = ro_init;
+    var rem = t_max;
+    var tr = vec3<f32>(1.0);
+    let t_sec = f32(u_cam.render_dims.z) * 0.007;
+    for (var step = 0; step < 8; step += 1) {
+        let hit = trace_scene(ro, rd, rem, 1.0, false);
+        if hit.inst_idx == 0xFFFFFFFFu {
+            return tr;
+        }
+        let mat = materials[hit.mat_id];
+        let trans = mat.roughness_ior_trans_abbe.z;
+        if trans < 0.15 {
+            return vec3<f32>(0.0);
+        }
+        let ior = mat.roughness_ior_trans_abbe.y;
+        let is_water = ior > 1.25 && ior < 1.42 && trans > 0.5;
+        let ndotl = abs(dot(hit.normal, rd));
+        let f = fresnel_dielectric(ndotl, 1.0, ior);
+        let pass_t = max(1.0 - f * 0.65, 0.65) * trans;
+        if !hit.front_face {
+            let atten = exp(-mat.absorption_phase.xyz * min(hit.t, 2.2));
+            if is_water && abs(hit.normal.y) > 0.35 {
+                let caust = eval_water_caustic(hit.pos.xz, hit.normal, t_sec);
+                let caust_tint = vec3<f32>(0.92, 1.04, 1.08);
+                tr *= atten * pass_t * caust * caust_tint;
+            } else {
+                tr *= atten * pass_t;
+            }
+        } else {
+            tr *= mix(pass_t, 0.96, select(0.7, 0.2, is_water));
+        }
+        if max(tr.x, max(tr.y, tr.z)) < 0.01 {
+            return vec3<f32>(0.0);
+        }
+        ro = hit.pos + rd * 2e-3;
+        rem -= hit.t + 2e-3;
+        if rem <= 2e-3 {
+            break;
+        }
+    }
+    return tr;
+}
+
 fn eval_direct_deterministic(hit: HitInfo, mat: Material, wo: vec3<f32>) -> vec3<f32> {
     var direct = vec3<f32>(0.0);
     let origin = hit.pos + hit.geo_normal * 1.5e-3;
@@ -35,10 +103,10 @@ fn eval_direct_deterministic(hit: HitInfo, mat: Material, wo: vec3<f32>) -> vec3
         let wi = normalize(u_cam.sky_sun_dir.xyz);
         let ndotl = dot(hit.normal, wi);
         if ndotl > 0.0 {
-            let shadow = trace_scene(origin, wi, 1e6, 1.0, true);
-            if shadow.inst_idx == 0xFFFFFFFFu {
+            let vis = trace_shadow_transmittance(origin, wi, 1e6);
+            if max(vis.x, max(vis.y, vis.z)) > 1e-4 {
                 let bsdf = eval_openpbr_bsdf(mat, hit.normal, wo, wi);
-                direct += bsdf * eval_sun_radiance() * ndotl;
+                direct += bsdf * eval_sun_radiance() * vis * ndotl;
             }
         }
     }
@@ -73,9 +141,9 @@ fn eval_direct_deterministic(hit: HitInfo, mat: Material, wo: vec3<f32>) -> vec3
         if ndotl <= 0.0 {
             continue;
         }
-        let shadow = trace_scene(origin, wi, dist - 2e-3, 1.0, true);
-        if shadow.inst_idx == 0xFFFFFFFFu {
-            direct += eval_openpbr_bsdf(mat, hit.normal, wo, wi) * rad * ndotl;
+        let vis = trace_shadow_transmittance(origin, wi, dist - 2e-3);
+        if max(vis.x, max(vis.y, vis.z)) > 1e-4 {
+            direct += eval_openpbr_bsdf(mat, hit.normal, wo, wi) * rad * vis * ndotl;
         }
     }
 
@@ -148,9 +216,12 @@ fn trace_realtime_hybrid(
     var rd = rd_init;
     var throughput = vec3<f32>(1.0);
     var radiance = vec3<f32>(0.0);
-    var in_medium_sigma = vec3<f32>(0.0);
+    var med0_sigma = vec3<f32>(0.0);
+    var med1_sigma = vec3<f32>(0.0);
+    var med_depth = 0;
+    let t_sec = f32(u_cam.render_dims.z) * 0.007;
 
-    let max_depth = min(u_cam.render_flags.x, 5u);
+    let max_depth = max(u_cam.render_flags.x, 14u);
     for (var depth = 0u; depth < max_depth; depth += 1u) {
         let hit = trace_scene(ro, rd, 1e6, 1.0, false);
 
@@ -172,8 +243,16 @@ fn trace_realtime_hybrid(
             break;
         }
 
-        if any(in_medium_sigma > vec3<f32>(1e-4)) {
-            throughput *= exp(-in_medium_sigma * hit.t);
+        let cur_sigma = select(vec3<f32>(0.0), select(med0_sigma, med1_sigma, med_depth >= 2), med_depth >= 1);
+        if any(cur_sigma > vec3<f32>(1e-4)) {
+            let seg_t = min(hit.t, 4.0);
+            let atten = exp(-cur_sigma * seg_t);
+            if cur_sigma.x > cur_sigma.z * 2.5 && seg_t > 0.04 {
+                let scatter_amt = (1.0 - exp(-seg_t * 0.14)) * 0.22;
+                let water_glow = vec3<f32>(0.05, 0.26, 0.34) * eval_sky_irradiance(vec3<f32>(0.0, 1.0, 0.0));
+                radiance += throughput * water_glow * scatter_amt;
+            }
+            throughput *= atten;
         }
 
         let mat = materials[hit.mat_id];
@@ -200,35 +279,66 @@ fn trace_realtime_hybrid(
 
         let base_col = mat.base_color_metallic.xyz;
         let metallic = mat.base_color_metallic.w;
-        let rough = max(mat.roughness_ior_trans_abbe.x, 0.006);
+        let rough = max(mat.roughness_ior_trans_abbe.x, 0.005);
         let ior = mat.roughness_ior_trans_abbe.y;
         let trans = mat.roughness_ior_trans_abbe.z;
         let cc_w = mat.clearcoat_params.x;
-        let ndotv = max(dot(hit.normal, wo), 1e-4);
 
         if trans > 0.15 && metallic < 0.5 {
+            let is_water = ior > 1.25 && ior < 1.42 && trans > 0.5;
+            var n_use = hit.normal;
+            if is_water && abs(hit.normal.y) > 0.55 {
+                n_use = perturb_water_capillary(hit.pos, hit.normal, t_sec);
+                if dot(n_use, wo) < 0.02 {
+                    n_use = hit.normal;
+                }
+            }
+            let ndotv_d = max(dot(n_use, wo), 1e-4);
             let eta_i = select(ior, 1.0, hit.front_face);
             let eta_t = select(1.0, ior, hit.front_face);
-            let f_diel = fresnel_dielectric(ndotv, eta_i, eta_t);
-            let r_dir = normalize(reflect(-wo, hit.normal));
-            radiance += throughput * f_diel * eval_sky_prefiltered(r_dir, rough);
+            let f_diel = fresnel_dielectric(ndotv_d, eta_i, eta_t);
+            let r_dir = normalize(reflect(-wo, n_use));
+            let refr = refract(-wo, n_use, eta_i / eta_t);
+            let env_r = eval_sky_prefiltered(r_dir, rough);
 
-            let refr = refract(-wo, hit.normal, eta_i / eta_t);
             if length(refr) < 1e-4 {
-                rd = r_dir;
-                ro = hit.pos + hit.geo_normal * 1.5e-3;
-            } else {
-                throughput *= (1.0 - f_diel) * mix(vec3<f32>(1.0), base_col, 0.12);
-                rd = normalize(refr);
-                ro = hit.pos - hit.geo_normal * 1.5e-3;
-                if hit.front_face {
-                    in_medium_sigma = mat.absorption_phase.xyz;
-                } else {
-                    in_medium_sigma = vec3<f32>(0.0);
+                if depth + 2u >= max_depth {
+                    radiance += throughput * env_r;
+                    break;
                 }
+                rd = r_dir;
+                ro = hit.pos + hit.geo_normal * 1.8e-3;
+                continue;
+            }
+
+            if hit.front_face {
+                let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
+                let h_sun = normalize(wo + sun_dir);
+                let spec_a = max(rough * rough, select(0.0016, 0.0009, is_water));
+                let sun_spec = ggx_d(max(dot(n_use, h_sun), 0.0), spec_a) * f_diel * select(0.16, 0.28, is_water);
+                let sun_vis = trace_shadow_transmittance(hit.pos + hit.geo_normal * 2e-3, sun_dir, 1e6);
+                radiance += throughput * eval_sun_radiance() * sun_vis * min(sun_spec, 16.0);
+                radiance += throughput * f_diel * env_r;
+            }
+
+            let t_keep = select(1.0 - f_diel * 0.45, 1.0 - f_diel, hit.front_face);
+            throughput *= t_keep * mix(vec3<f32>(1.0), base_col, 0.04);
+            rd = normalize(refr);
+            ro = hit.pos - hit.geo_normal * 1.8e-3;
+            if hit.front_face {
+                if med_depth == 0 {
+                    med0_sigma = mat.absorption_phase.xyz;
+                } else {
+                    med1_sigma = mat.absorption_phase.xyz;
+                }
+                med_depth = min(med_depth + 1, 2);
+            } else {
+                med_depth = max(med_depth - 1, 0);
             }
             continue;
         }
+
+        let ndotv = max(dot(hit.normal, wo), 1e-4);
 
         let direct = eval_direct_deterministic(hit, mat, wo);
         let amb = eval_ambient_ibl(hit, mat, wo);
