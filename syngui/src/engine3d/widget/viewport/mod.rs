@@ -51,6 +51,7 @@ pub struct Viewport3DState {
     pub on_tick: Option<Box<dyn FnMut(&mut Scene3D, &mut MeshLibrary, f64) + Send>>,
     pub on_click: Option<Box<dyn FnMut(f32, f32, u32, u32, MouseButton) + Send>>,
     pub on_mouse_button: Option<Box<dyn FnMut(MouseButton, bool) + Send>>,
+    pub on_mouse_move: Option<Box<dyn FnMut(f32, f32) + Send>>,
     pub on_key: Option<Box<dyn FnMut(Key, bool) + Send>>,
     pub on_overlay: Option<Box<dyn Fn(&mut DisplayList, Rect, &Camera3D) + Send>>,
     pub pending_volume: Option<(GpuVolumeHeader, Vec<[f32; 2]>)>,
@@ -74,6 +75,7 @@ impl Viewport3DState {
             on_tick: None,
             on_click: None,
             on_mouse_button: None,
+            on_mouse_move: None,
             on_key: None,
             on_overlay: None,
             pending_volume: None,
@@ -116,6 +118,10 @@ impl Viewport3DState {
 
     pub fn set_on_mouse_button<F: FnMut(MouseButton, bool) + Send + 'static>(&mut self, f: F) {
         self.on_mouse_button = Some(Box::new(f));
+    }
+
+    pub fn set_on_mouse_move<F: FnMut(f32, f32) + Send + 'static>(&mut self, f: F) {
+        self.on_mouse_move = Some(Box::new(f));
     }
 
     pub fn set_on_key<F: FnMut(Key, bool) + Send + 'static>(&mut self, f: F) {
@@ -314,6 +320,7 @@ impl Widget for Viewport3D {
             image_store: None,
             dragging_orbit: false,
             dragging_pan: false,
+            has_last_pointer: false,
             last_pointer: Point::zero(),
             press_pointer: Point::zero(),
             press_button: None,
@@ -358,6 +365,7 @@ pub struct Viewport3DElement {
     image_store: Option<Arc<crate::core::sync::Mutex<ImageStore>>>,
     dragging_orbit: bool,
     dragging_pan: bool,
+    has_last_pointer: bool,
     last_pointer: Point,
     press_pointer: Point,
     press_button: Option<MouseButton>,
@@ -535,6 +543,7 @@ impl Element for Viewport3DElement {
                 if !self.bounds.contains(*position) {
                     return EventResult::Ignored;
                 }
+                self.has_last_pointer = true;
                 self.last_pointer = *position;
                 self.press_pointer = *position;
                 self.press_button = Some(*button);
@@ -599,6 +608,28 @@ impl Element for Viewport3DElement {
                 }
             }
             Event::MouseMove(position) => {
+                if !interactive {
+                    if self.has_last_pointer {
+                        let dx = position.x - self.last_pointer.x;
+                        let dy = position.y - self.last_pointer.y;
+                        self.last_pointer = *position;
+                        if dx.abs() < 400.0 && dy.abs() < 400.0 && (dx != 0.0 || dy != 0.0) {
+                            let mut cb = self.state.lock().ok().and_then(|mut s| s.on_mouse_move.take());
+                            if let Some(ref mut f) = cb {
+                                f(dx, dy);
+                            }
+                            if let Ok(mut s) = self.state.lock() {
+                                if s.on_mouse_move.is_none() {
+                                    s.on_mouse_move = cb;
+                                }
+                            }
+                        }
+                    } else {
+                        self.has_last_pointer = true;
+                        self.last_pointer = *position;
+                    }
+                    return EventResult::Ignored;
+                }
                 if interactive && (self.dragging_orbit || self.dragging_pan) {
                     let dx = (position.x - self.last_pointer.x) as f64;
                     let dy = (position.y - self.last_pointer.y) as f64;

@@ -671,7 +671,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var s = 0u; s < spp_per_dispatch; s += 1u) {
             var jx = 0.5;
             var jy = 0.5;
-            if temporal_alpha > 0.001 || spp_per_dispatch > 1u {
+            if spp_per_dispatch > 1u {
                 let halton_x = array<f32, 8>(0.5, 0.25, 0.75, 0.125, 0.625, 0.375, 0.875, 0.0625);
                 let halton_y = array<f32, 8>(0.333, 0.667, 0.111, 0.444, 0.778, 0.222, 0.556, 0.889);
                 let hi = (frame_idx + s) & 7u;
