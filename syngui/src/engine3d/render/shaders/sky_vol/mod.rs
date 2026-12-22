@@ -23,20 +23,24 @@ fn sample_hg(wo: vec3<f32>, g: f32, u: vec2<f32>) -> vec3<f32> {
     return normalize(onb * vec3<f32>(sin_t * cos(phi), sin_t * sin(phi), cos_t));
 }
 
-fn cloud_hash(p: vec2<f32>) -> f32 {
-    let h = dot(p, vec2<f32>(127.1, 311.7));
-    return fract(sin(h) * 43758.5453);
+fn cloud_grad(ix: i32, iy: i32) -> vec2<f32> {
+    let h = pcg_hash(bitcast<u32>(ix * 374761393 + iy * 668265263));
+    let a = f32(h & 1023u) * (TAU / 1024.0);
+    return vec2<f32>(cos(a), sin(a));
 }
 
 fn cloud_noise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = cloud_hash(i);
-    let b = cloud_hash(i + vec2<f32>(1.0, 0.0));
-    let c = cloud_hash(i + vec2<f32>(0.0, 1.0));
-    let d = cloud_hash(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    let fi = floor(p);
+    let ix = i32(fi.x);
+    let iy = i32(fi.y);
+    let f = p - fi;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let n00 = dot(cloud_grad(ix, iy), f);
+    let n10 = dot(cloud_grad(ix + 1, iy), f - vec2<f32>(1.0, 0.0));
+    let n01 = dot(cloud_grad(ix, iy + 1), f - vec2<f32>(0.0, 1.0));
+    let n11 = dot(cloud_grad(ix + 1, iy + 1), f - vec2<f32>(1.0, 1.0));
+    let v = mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y);
+    return v * 0.5 + 0.5;
 }
 
 fn cloud_fbm(p_in: vec2<f32>) -> f32 {
@@ -46,7 +50,7 @@ fn cloud_fbm(p_in: vec2<f32>) -> f32 {
     let rot = mat2x2<f32>(0.80, 0.60, -0.60, 0.80);
     for (var i = 0; i < 5; i += 1) {
         v += a * cloud_noise(p);
-        p = rot * p * 2.12 + vec2<f32>(17.3, -11.7);
+        p = rot * p * 2.08 + vec2<f32>(17.3, -11.7);
         a *= 0.48;
     }
     return v;
