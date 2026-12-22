@@ -168,21 +168,30 @@ fn resolve_material(
     hit: HitInfo,
     rd: vec3<f32>,
     cone_rad: f32,
+    is_primary: bool,
     out_uv: ptr<function, vec2<f32>>,
     out_ao: ptr<function, f32>,
 ) -> Material {
     var m = mat_in;
     let base_lod = compute_ray_lod(hit, rd, m.tex_indices.x, cone_rad);
-    let uv = parallax_uv(hit, m, -rd, base_lod);
+    let uv = select(hit.uv, parallax_uv(hit, m, -rd, base_lod), is_primary);
     *out_uv = uv;
     *out_ao = 1.0;
 
     if m.tex_indices.x >= 0 {
-        let c = sample_tex_aniso(m.tex_indices.x, uv, hit, rd, cone_rad, true);
+        let c = select(
+            sample_tex_trilinear(m.tex_indices.x, uv, base_lod + 1.0, true),
+            sample_tex_aniso(m.tex_indices.x, uv, hit, rd, cone_rad, true),
+            is_primary,
+        );
         m.base_color_metallic = vec4<f32>(m.base_color_metallic.xyz * c, m.base_color_metallic.w);
     }
     if m.tex_indices.z >= 0 {
-        let rm = sample_tex_aniso(m.tex_indices.z, uv, hit, rd, cone_rad, false);
+        let rm = select(
+            sample_tex_trilinear(m.tex_indices.z, uv, base_lod + 1.0, false),
+            sample_tex_aniso(m.tex_indices.z, uv, hit, rd, cone_rad, false),
+            is_primary,
+        );
         m.roughness_ior_trans_abbe = vec4<f32>(
             max(rm.x, 0.02),
             m.roughness_ior_trans_abbe.y,
@@ -199,11 +208,15 @@ fn resolve_material(
             );
         }
     }
-    if m.tex_indices2.x >= 0 {
+    if is_primary && m.tex_indices2.x >= 0 {
         *out_ao = clamp(sample_tex_trilinear(m.tex_indices2.x, uv, base_lod, false).x, 0.08, 1.0);
     }
     if m.tex_indices.w >= 0 && m.emission_strength.w > 1e-4 {
-        let e = sample_tex_aniso(m.tex_indices.w, uv, hit, rd, cone_rad, true);
+        let e = select(
+            sample_tex_trilinear(m.tex_indices.w, uv, base_lod + 1.0, true),
+            sample_tex_aniso(m.tex_indices.w, uv, hit, rd, cone_rad, true),
+            is_primary,
+        );
         m.emission_strength = vec4<f32>(m.emission_strength.xyz * e, m.emission_strength.w);
     }
     return m;
@@ -536,9 +549,12 @@ fn trace_realtime_pathtrace(
         var hit_s = hit;
         var resolved_uv = hit.uv;
         var ao = 1.0;
-        var mat = resolve_material(materials[hit.mat_id], hit, rd, cur_cone, &resolved_uv, &ao);
-        hit_s.normal = apply_surface_normal(hit, mat, resolved_uv, rd, cur_cone);
-        apply_decals(&hit_s, &mat);
+        let is_primary = bounce == 0u;
+        var mat = resolve_material(materials[hit.mat_id], hit, rd, cur_cone, is_primary, &resolved_uv, &ao);
+        if is_primary {
+            hit_s.normal = apply_surface_normal(hit, mat, resolved_uv, rd, cur_cone);
+            apply_decals(&hit_s, &mat);
+        }
         let wo = -rd;
 
         let base_col = mat.base_color_metallic.xyz;
