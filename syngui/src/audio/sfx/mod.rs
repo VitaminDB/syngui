@@ -1,14 +1,3 @@
-//! Короткие звуки интерфейса (щелчки, переходы, уведомления) с малой
-//! задержкой: файлы (WAV, OGG Vorbis, FLAC) декодируются один раз в память,
-//! воспроизведение — микшером в общем потоке вывода. Поток открывается при
-//! первом звуке и закрывается через несколько секунд тишины, чтобы не
-//! держать звуковое устройство (и телефон) включённым.
-//!
-//! ```ignore
-//! let s = syngui::audio::sfx::load("/usr/share/sounds/freedesktop/stereo/bell.oga")?;
-//! syngui::audio::sfx::play(&s, 0.6);
-//! ```
-
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -17,7 +6,6 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 
 use super::recorder::AudioError;
 
-/// Звук в памяти: стерео, f32, чередующиеся каналы.
 #[derive(Clone, Debug)]
 pub struct Sound {
     pcm: Arc<[f32]>,
@@ -25,7 +13,6 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// Из готовых сэмплов (`channels` — 1 или 2, чередующиеся).
     pub fn from_pcm(samples: &[f32], sample_rate: u32, channels: u16) -> Sound {
         let pcm: Vec<f32> = match channels {
             1 => samples.iter().flat_map(|s| [*s, *s]).collect(),
@@ -45,8 +32,6 @@ impl Sound {
         Duration::from_secs_f64(self.pcm.len() as f64 / 2.0 / self.sample_rate as f64)
     }
 
-    /// Переложить на частоту вывода (линейная интерполяция — для коротких
-    /// звуков интерфейса её достаточно).
     fn resampled(&self, rate: u32) -> Arc<[f32]> {
         if rate == self.sample_rate {
             return self.pcm.clone();
@@ -69,7 +54,6 @@ impl Sound {
     }
 }
 
-/// Декодировать файл (WAV, OGG/OGA Vorbis, FLAC, MP3).
 pub fn load(path: impl AsRef<Path>) -> Result<Sound, AudioError> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::DecoderOptions;
@@ -97,7 +81,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Sound, AudioError> {
     let mut format = probed.format;
     let track = format
         .default_track()
-        .ok_or_else(|| err(&"нет звуковой дорожки"))?;
+        .ok_or_else(|| err(&"no audio track"))?;
     let track_id = track.id;
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
@@ -131,7 +115,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Sound, AudioError> {
         }
     }
     if samples.is_empty() {
-        return Err(err(&"пустой звук"));
+        return Err(err(&"empty audio"));
     }
     Ok(Sound::from_pcm(&samples, rate, channels.max(1)))
 }
@@ -139,18 +123,17 @@ pub fn load(path: impl AsRef<Path>) -> Result<Sound, AudioError> {
 struct Voice {
     pcm: Arc<[f32]>,
     pos: usize,
-    volume: f32,
+    gain_l: f32,
+    gain_r: f32,
 }
 
 struct Mixer {
     voices: Vec<Voice>,
-    /// Частота открытого потока; 0 — поток закрыт.
     rate: u32,
     last_active: Instant,
 }
 
-const MAX_VOICES: usize = 8;
-/// Тишина, после которой поток вывода закрывается.
+const MAX_VOICES: usize = 32;
 const IDLE_CLOSE: Duration = Duration::from_secs(4);
 
 fn mixer() -> &'static Arc<Mutex<Mixer>> {
@@ -164,9 +147,12 @@ fn mixer() -> &'static Arc<Mutex<Mixer>> {
     })
 }
 
-/// Сыграть звук; `volume` — 0..1 (больше 1 — усиление).
 pub fn play(sound: &Sound, volume: f32) {
-    if volume <= 0.0 {
+    play_panned(sound, volume, volume);
+}
+
+pub fn play_panned(sound: &Sound, gain_l: f32, gain_r: f32) {
+    if gain_l <= 0.0 && gain_r <= 0.0 {
         return;
     }
     let m = mixer();
@@ -179,7 +165,6 @@ pub fn play(sound: &Sound, volume: f32) {
         g.rate
     };
     let rate = if rate == 0 {
-        // Два звука разом не должны открыть два потока.
         static OPENING: Mutex<()> = Mutex::new(());
         let _g = OPENING.lock();
         match m.lock().map(|g| g.rate).unwrap_or(0) {
@@ -200,14 +185,13 @@ pub fn play(sound: &Sound, volume: f32) {
         g.voices.push(Voice {
             pcm,
             pos: 0,
-            volume,
+            gain_l: gain_l.max(0.0),
+            gain_r: gain_r.max(0.0),
         });
         g.last_active = Instant::now();
     }
 }
 
-/// Открыть поток вывода в своём потоке (cpal-поток не `Send`); вернуть его
-/// частоту, когда он готов.
 fn open_stream() -> Option<u32> {
     let (tx, rx) = std::sync::mpsc::channel::<Option<u32>>();
     let spawned = std::thread::Builder::new()
@@ -233,7 +217,7 @@ fn open_stream() -> Option<u32> {
                         if i + 1 >= v.pcm.len() {
                             break;
                         }
-                        let (l, r) = (v.pcm[i] * v.volume, v.pcm[i + 1] * v.volume);
+                        let (l, r) = (v.pcm[i] * v.gain_l, v.pcm[i + 1] * v.gain_r);
                         match out_ch {
                             1 => out[f] += (l + r) * 0.5,
                             _ => {
@@ -250,7 +234,7 @@ fn open_stream() -> Option<u32> {
                 }
                 out.iter_mut().for_each(|s| *s = s.clamp(-1.0, 1.0));
             };
-            let errf = |e| log::warn!("звуки интерфейса: {e}");
+            let errf = |e| log::warn!("sfx error: {e}");
             let stream = match format {
                 cpal::SampleFormat::F32 => {
                     device.build_output_stream(&config, move |d: &mut [f32], _| fill(d), errf, None)
@@ -271,7 +255,7 @@ fn open_stream() -> Option<u32> {
                     )
                 }
                 other => {
-                    log::warn!("звуки интерфейса: формат {other:?} не поддержан");
+                    log::warn!("sfx unsupported format: {other:?}");
                     let _ = tx.send(None);
                     return;
                 }
@@ -289,7 +273,6 @@ fn open_stream() -> Option<u32> {
                 g.last_active = Instant::now();
             }
             let _ = tx.send(Some(rate));
-            // Держать поток, пока звучит или недавно звучало.
             loop {
                 std::thread::sleep(Duration::from_millis(250));
                 let idle = mixer()

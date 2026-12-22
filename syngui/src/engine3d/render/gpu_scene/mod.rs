@@ -3,6 +3,7 @@ use crate::engine3d::geometry::{
 };
 use crate::engine3d::materials::{GpuMaterial, GpuTextureMeta};
 use crate::engine3d::math::{Aabb, DVec3, Mat4};
+use crate::engine3d::render::decals::GpuDecal;
 use crate::engine3d::scene::{LightKind, Scene3D};
 
 #[repr(C)]
@@ -27,6 +28,7 @@ pub struct GpuCameraUniform {
     pub vol_min: [f32; 4],
     pub vol_max: [f32; 4],
     pub vol_dims: [u32; 4],
+    pub scene_extra: [u32; 4],
 }
 
 #[repr(C)]
@@ -69,17 +71,20 @@ pub struct GpuSceneBuffers {
     pub vol_buf: wgpu::Buffer,
     pub tex_meta_buf: wgpu::Buffer,
     pub tex_data_buf: wgpu::Buffer,
+    pub decal_buf: wgpu::Buffer,
     pub tlas_node_count: u32,
     pub instance_count: u32,
     pub triangle_count: u32,
     pub light_count: u32,
+    pub decal_count: u32,
     pub volume_header: GpuVolumeHeader,
     pub blas_cache: Vec<(u64, Blas)>,
     blas_offsets: Vec<(u32, u32, Aabb)>,
-    tex_layout: Vec<(u32, u32, u32)>,
+    tex_layout: Vec<(u32, u32, u32, u32)>,
     pub uploaded_scene_rev: u64,
     pub uploaded_mesh_rev: u64,
     pub uploaded_texture_rev: u64,
+    pub uploaded_decal_rev: u64,
 }
 
 fn create_growable_buf(device: &wgpu::Device, label: &str, min_bytes: u64) -> wgpu::Buffer {
@@ -123,6 +128,66 @@ fn upload_slice_inplace<T: bytemuck::Pod>(
     }
 }
 
+fn build_mip_pyramid_u32(width: u32, height: u32, rgba: &[u8]) -> (Vec<u32>, u32) {
+    let base_px = (width as usize) * (height as usize);
+    if base_px == 0 || rgba.len() != base_px * 4 {
+        return (Vec::new(), 0);
+    }
+    let mut out: Vec<u32> = Vec::with_capacity((base_px * 4) / 3 + 16);
+    let base_u32: &[u32] = bytemuck::cast_slice(rgba);
+    out.extend_from_slice(base_u32);
+
+    let mut cur_w = width as usize;
+    let mut cur_h = height as usize;
+    let mut prev_start = 0usize;
+    let mut mip_count = 1u32;
+
+    while (cur_w > 1 || cur_h > 1) && mip_count < 14 {
+        let next_w = (cur_w / 2).max(1);
+        let next_h = (cur_h / 2).max(1);
+        let next_start = out.len();
+        out.resize(next_start + next_w * next_h, 0);
+        for y in 0..next_h {
+            let sy0 = (y * 2).min(cur_h - 1);
+            let sy1 = (sy0 + 1).min(cur_h - 1);
+            for x in 0..next_w {
+                let sx0 = (x * 2).min(cur_w - 1);
+                let sx1 = (sx0 + 1).min(cur_w - 1);
+                let p00 = out[prev_start + sy0 * cur_w + sx0];
+                let p10 = out[prev_start + sy0 * cur_w + sx1];
+                let p01 = out[prev_start + sy1 * cur_w + sx0];
+                let p11 = out[prev_start + sy1 * cur_w + sx1];
+                let r = ((p00 & 0xFF) + (p10 & 0xFF) + (p01 & 0xFF) + (p11 & 0xFF) + 2) >> 2;
+                let g = (((p00 >> 8) & 0xFF)
+                    + ((p10 >> 8) & 0xFF)
+                    + ((p01 >> 8) & 0xFF)
+                    + ((p11 >> 8) & 0xFF)
+                    + 2)
+                    >> 2;
+                let b = (((p00 >> 16) & 0xFF)
+                    + ((p10 >> 16) & 0xFF)
+                    + ((p01 >> 16) & 0xFF)
+                    + ((p11 >> 16) & 0xFF)
+                    + 2)
+                    >> 2;
+                let a = (((p00 >> 24) & 0xFF)
+                    + ((p10 >> 24) & 0xFF)
+                    + ((p01 >> 24) & 0xFF)
+                    + ((p11 >> 24) & 0xFF)
+                    + 2)
+                    >> 2;
+                out[next_start + y * next_w + x] = r | (g << 8) | (b << 16) | (a << 24);
+            }
+        }
+        prev_start = next_start;
+        cur_w = next_w;
+        cur_h = next_h;
+        mip_count += 1;
+    }
+
+    (out, mip_count)
+}
+
 impl GpuSceneBuffers {
     pub fn empty(device: &wgpu::Device) -> Self {
         Self {
@@ -135,10 +200,12 @@ impl GpuSceneBuffers {
             vol_buf: create_growable_buf(device, "e3d_vol", 65536),
             tex_meta_buf: create_growable_buf(device, "e3d_tex_meta", 1024),
             tex_data_buf: create_growable_buf(device, "e3d_tex_data", 4096),
+            decal_buf: create_growable_buf(device, "e3d_decals", 4096),
             tlas_node_count: 0,
             instance_count: 0,
             triangle_count: 0,
             light_count: 0,
+            decal_count: 0,
             volume_header: GpuVolumeHeader::default(),
             blas_cache: Vec::new(),
             blas_offsets: Vec::new(),
@@ -146,6 +213,7 @@ impl GpuSceneBuffers {
             uploaded_scene_rev: 0,
             uploaded_mesh_rev: 0,
             uploaded_texture_rev: 0,
+            uploaded_decal_rev: 0,
         }
     }
 
@@ -180,11 +248,25 @@ impl GpuSceneBuffers {
         let meshes_dirty = self.uploaded_mesh_rev != meshes.revision;
         let scene_dirty = self.uploaded_scene_rev != scene.revision;
         let textures_dirty = self.uploaded_texture_rev != scene.texture_revision;
-        if !meshes_dirty && !scene_dirty && !textures_dirty {
+        let decals_dirty = self.uploaded_decal_rev != scene.decal_revision;
+        if !meshes_dirty && !scene_dirty && !textures_dirty && !decals_dirty {
             return (false, false);
         }
 
         let mut rebind = false;
+
+        if decals_dirty {
+            let gpu_decals: Vec<GpuDecal> = scene.decals.iter().map(|d| d.to_gpu()).collect();
+            self.decal_count = gpu_decals.len() as u32;
+            rebind |= upload_slice_inplace(
+                device,
+                queue,
+                &mut self.decal_buf,
+                "e3d_decals",
+                &gpu_decals,
+            );
+            self.uploaded_decal_rev = scene.decal_revision;
+        }
 
         if textures_dirty {
             let can_partial = !scene.dirty_textures.is_empty()
@@ -198,39 +280,53 @@ impl GpuSceneBuffers {
                 for &ti in &scene.dirty_textures {
                     let tex = &scene.textures[ti];
                     let off_bytes = (self.tex_layout[ti].2 as u64) * 4;
-                    if tex.rgba.len() == (tex.width as usize) * (tex.height as usize) * 4 {
-                        queue.write_buffer(&self.tex_data_buf, off_bytes, &tex.rgba);
+                    let (pyr, _) = build_mip_pyramid_u32(tex.width, tex.height, &tex.rgba);
+                    if pyr.len() == self.tex_layout[ti].3 as usize {
+                        queue.write_buffer(&self.tex_data_buf, off_bytes, bytemuck::cast_slice(&pyr));
                     }
                 }
             } else {
                 let mut metas = Vec::with_capacity(scene.textures.len());
                 self.tex_layout.clear();
-                let total_px: usize = scene
+                let est_px: usize = scene
                     .textures
                     .iter()
-                    .map(|t| (t.width as usize) * (t.height as usize))
+                    .map(|t| ((t.width as usize) * (t.height as usize) * 4) / 3 + 16)
                     .sum();
-                let mut pixels: Vec<u32> = Vec::with_capacity(total_px.max(1));
+                let mut pixels: Vec<u32> = Vec::with_capacity(est_px.max(1));
                 for tex in &scene.textures {
                     let offset = pixels.len() as u32;
-                    let expected = (tex.width as usize) * (tex.height as usize);
-                    if tex.rgba.len() == expected * 4 && expected > 0 {
-                        let u32_slice: &[u32] = bytemuck::cast_slice(&tex.rgba);
-                        pixels.extend_from_slice(u32_slice);
+                    let (pyr, mip_count) = build_mip_pyramid_u32(tex.width, tex.height, &tex.rgba);
+                    if !pyr.is_empty() {
+                        let pyr_len = pyr.len() as u32;
+                        pixels.extend_from_slice(&pyr);
+                        let flags = (if tex.repeat { 1u32 } else { 0u32 }) | ((mip_count & 0xFF) << 8);
                         metas.push(GpuTextureMeta {
                             width: tex.width,
                             height: tex.height,
                             offset,
-                            flags: if tex.repeat { 1 } else { 0 },
+                            flags,
                         });
-                        self.tex_layout.push((tex.width, tex.height, offset));
+                        self.tex_layout.push((tex.width, tex.height, offset, pyr_len));
                     } else {
                         metas.push(GpuTextureMeta::default());
-                        self.tex_layout.push((0, 0, offset));
+                        self.tex_layout.push((0, 0, offset, 0));
                     }
                 }
-                rebind |= upload_slice_inplace(device, queue, &mut self.tex_meta_buf, "e3d_tex_meta", &metas);
-                rebind |= upload_slice_inplace(device, queue, &mut self.tex_data_buf, "e3d_tex_data", &pixels);
+                rebind |= upload_slice_inplace(
+                    device,
+                    queue,
+                    &mut self.tex_meta_buf,
+                    "e3d_tex_meta",
+                    &metas,
+                );
+                rebind |= upload_slice_inplace(
+                    device,
+                    queue,
+                    &mut self.tex_data_buf,
+                    "e3d_tex_data",
+                    &pixels,
+                );
             }
             self.uploaded_texture_rev = scene.texture_revision;
         }
@@ -257,9 +353,19 @@ impl GpuSceneBuffers {
             }
 
             self.triangle_count = all_tris.len() as u32;
-            rebind |= upload_slice_inplace(device, queue, &mut self.blas_buf, "e3d_blas", &all_blas_nodes);
+            rebind |= upload_slice_inplace(
+                device,
+                queue,
+                &mut self.blas_buf,
+                "e3d_blas",
+                &all_blas_nodes,
+            );
             rebind |= upload_slice_inplace(device, queue, &mut self.tri_buf, "e3d_tri", &all_tris);
             self.uploaded_mesh_rev = meshes.revision;
+        }
+
+        if !scene_dirty && !meshes_dirty {
+            return (true, rebind);
         }
 
         let mut instances = Vec::new();
@@ -359,7 +465,8 @@ impl GpuSceneBuffers {
         self.light_count = gpu_lights.len() as u32;
 
         rebind |= upload_slice_inplace(device, queue, &mut self.tlas_buf, "e3d_tlas", &tlas.nodes);
-        rebind |= upload_slice_inplace(device, queue, &mut self.inst_buf, "e3d_inst", &tlas.instances);
+        rebind |=
+            upload_slice_inplace(device, queue, &mut self.inst_buf, "e3d_inst", &tlas.instances);
         rebind |= upload_slice_inplace(device, queue, &mut self.mat_buf, "e3d_mat", &gpu_mats);
         rebind |= upload_slice_inplace(device, queue, &mut self.light_buf, "e3d_light", &gpu_lights);
 

@@ -1,41 +1,13 @@
+pub mod clip;
+pub mod gpu_skin;
+
+pub use clip::{AnimationClip, AnimationPlayer, BoneChannel, QuatKeyframe, VecKeyframe};
+pub use gpu_skin::{GpuSkinVertexIn, GpuSkinnedMesh, GpuSkinningPipeline, GPU_SKINNING_WGSL};
+
 use crate::engine3d::geometry::Mesh3D;
 use crate::engine3d::math::{DQuat, DVec3, Mat4, Vec3};
 use crate::engine3d::physics::{BodyHandle, PhysicsWorld};
 use crate::engine3d::scene::Transform3D;
-
-pub const GPU_SKINNING_WGSL: &str = r#"
-struct SkinVertexIn {
-    pos: vec4<f32>,
-    norm: vec4<f32>,
-    joints: vec4<u32>,
-    weights: vec4<f32>,
-};
-
-struct SkinVertexOut {
-    pos: vec4<f32>,
-    norm: vec4<f32>,
-};
-
-@group(0) @binding(0) var<storage, read> joints_mat: array<mat4x4<f32>>;
-@group(0) @binding(1) var<storage, read> verts_in: array<SkinVertexIn>;
-@group(0) @binding(2) var<storage, read_write> verts_out: array<SkinVertexOut>;
-
-@compute @workgroup_size(64, 1, 1)
-fn cs_skin_mesh(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if i >= arrayLength(&verts_in) {
-        return;
-    }
-    let v = verts_in[i];
-    let m = joints_mat[v.joints.x] * v.weights.x
-        + joints_mat[v.joints.y] * v.weights.y
-        + joints_mat[v.joints.z] * v.weights.z
-        + joints_mat[v.joints.w] * v.weights.w;
-    let p = (m * vec4<f32>(v.pos.xyz, 1.0)).xyz;
-    let n = normalize((m * vec4<f32>(v.norm.xyz, 0.0)).xyz);
-    verts_out[i] = SkinVertexOut(vec4<f32>(p, 1.0), vec4<f32>(n, 0.0));
-}
-"#;
 
 #[derive(Clone, Debug)]
 pub struct Bone {
@@ -79,14 +51,20 @@ pub fn apply_skinning_to_mesh(
     skin_matrices: &[Mat4],
     out_mesh: &mut Mesh3D,
 ) {
-    let n = bind_mesh.vertices.len().min(weights.len()).min(out_mesh.vertices.len());
+    let n = bind_mesh
+        .vertices
+        .len()
+        .min(weights.len())
+        .min(out_mesh.vertices.len());
     for i in 0..n {
         let v = bind_mesh.vertices[i];
         let w = weights[i];
         let p0 = v.pos();
         let n0 = v.norm();
+        let t0 = Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2]);
         let mut p_acc = Vec3::ZERO;
         let mut n_acc = Vec3::ZERO;
+        let mut t_acc = Vec3::ZERO;
         for k in 0..4 {
             let wt = w.weights[k];
             if wt <= 1e-6 {
@@ -97,9 +75,13 @@ pub fn apply_skinning_to_mesh(
             };
             p_acc += m.transform_point3(p0) * wt;
             n_acc += m.transform_vector3(n0) * wt;
+            t_acc += m.transform_vector3(t0) * wt;
         }
+        let nf = n_acc.normalize_or(Vec3::Y);
+        let tf = (t_acc - nf * nf.dot(t_acc)).normalize_or(nf.any_orthogonal());
         out_mesh.vertices[i].position = p_acc.to_array();
-        out_mesh.vertices[i].normal = n_acc.normalize_or(Vec3::Y).to_array();
+        out_mesh.vertices[i].normal = nf.to_array();
+        out_mesh.vertices[i].tangent = [tf.x, tf.y, tf.z, v.tangent[3]];
     }
     out_mesh.recompute_bounds();
     out_mesh.revision = out_mesh.revision.wrapping_add(1);

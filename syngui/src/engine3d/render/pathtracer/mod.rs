@@ -3,6 +3,7 @@ use crate::engine3d::physics::fluid_grid::{GpuFluidConfig, GpuFluidSolver};
 use crate::engine3d::post::{GpuPostUniform, PostProcessConfig, ToneMapMode};
 use crate::engine3d::render::denoiser::{DenoiserConfig, GpuDenoiseUniform};
 use crate::engine3d::render::gpu_scene::{GpuCameraUniform, GpuSceneBuffers, GpuVolumeHeader};
+use crate::engine3d::render::particles::{GpuParticleSystem, ParticleSpawn};
 use crate::engine3d::render::shaders;
 use crate::engine3d::scene::Scene3D;
 use crate::gpu::GpuShared;
@@ -35,7 +36,7 @@ impl Default for RenderQuality {
             max_bounces: 8,
             adaptive_noise_threshold: 0.008,
             temporal_anti_flicker: true,
-            temporal_blend_alpha: 0.16,
+            temporal_blend_alpha: 0.14,
             lock_noise_seed: false,
             denoiser: DenoiserConfig::default(),
             post: PostProcessConfig::default(),
@@ -54,13 +55,15 @@ struct FrameTargets {
     _aov_albedo: wgpu::Buffer,
     aov_normal_depth: wgpu::Buffer,
     prev_aov_normal_depth: wgpu::Buffer,
-    _aov_motion_var: wgpu::Buffer,
+    aov_motion_var: wgpu::Buffer,
+    prev_aov_motion_var: wgpu::Buffer,
     output_tex: wgpu::Texture,
     output_view: wgpu::TextureView,
     pt_target_bg: wgpu::BindGroup,
-    dn_bg_accum_to_a: wgpu::BindGroup,
-    dn_bg_a_to_b: wgpu::BindGroup,
-    dn_bg_b_to_a: wgpu::BindGroup,
+    dn_bgs: Vec<wgpu::BindGroup>,
+    particle_bg_accum: wgpu::BindGroup,
+    particle_bg_a: wgpu::BindGroup,
+    particle_bg_b: wgpu::BindGroup,
     post_bg_accum: wgpu::BindGroup,
     post_bg_a: wgpu::BindGroup,
     post_bg_b: wgpu::BindGroup,
@@ -80,6 +83,7 @@ pub struct Engine3dRenderer {
     pt_pipeline: wgpu::ComputePipeline,
     dn_pipeline: wgpu::ComputePipeline,
     post_pipeline: wgpu::ComputePipeline,
+    particles: GpuParticleSystem,
     gpu_fluid: Option<GpuFluidSolver>,
     targets: Option<FrameTargets>,
     next_generation: u64,
@@ -91,6 +95,7 @@ pub struct Engine3dRenderer {
 impl Engine3dRenderer {
     pub fn new(device: &wgpu::Device, quality: RenderQuality) -> Self {
         let scene_buffers = GpuSceneBuffers::empty(device);
+        let particles = GpuParticleSystem::new(device);
 
         let cam_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("e3d_cam"),
@@ -158,6 +163,7 @@ impl Engine3dRenderer {
                 ro_storage(7),
                 ro_storage(8),
                 ro_storage(9),
+                ro_storage(10),
             ],
         });
 
@@ -170,6 +176,7 @@ impl Engine3dRenderer {
                 rw_storage(3),
                 ro_storage(4),
                 ro_storage(5),
+                ro_storage(6),
             ],
         });
 
@@ -181,6 +188,7 @@ impl Engine3dRenderer {
                 ro_storage(2),
                 ro_storage(3),
                 rw_storage(4),
+                ro_storage(5),
             ],
         });
 
@@ -273,6 +281,7 @@ impl Engine3dRenderer {
             pt_pipeline,
             dn_pipeline,
             post_pipeline,
+            particles,
             gpu_fluid: None,
             targets: None,
             next_generation: 1,
@@ -280,6 +289,19 @@ impl Engine3dRenderer {
             accumulated_samples: 0,
             last_cam_hash: 0,
         }
+    }
+
+    pub fn spawn_particles(&mut self, queue: &wgpu::Queue, spawns: &[ParticleSpawn]) {
+        self.particles.upload_spawns(queue, spawns);
+    }
+
+    pub fn step_particles(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        dt: f32,
+    ) {
+        self.particles.step(queue, encoder, dt);
     }
 
     pub fn step_gpu_fluid(
@@ -320,6 +342,7 @@ impl Engine3dRenderer {
         self.scene_buffers.uploaded_mesh_rev = 0;
         self.scene_buffers.uploaded_scene_rev = 0;
         self.scene_buffers.uploaded_texture_rev = 0;
+        self.scene_buffers.uploaded_decal_rev = 0;
         self.scene_buffers.blas_cache.clear();
         self.gpu_fluid = None;
         self.accumulated_samples = 0;
@@ -368,6 +391,7 @@ impl Engine3dRenderer {
         let aov_normal_depth = mk_buf("e3d_aov_nd");
         let prev_aov_normal_depth = mk_buf("e3d_prev_aov_nd");
         let aov_motion_var = mk_buf("e3d_aov_mv");
+        let prev_aov_motion_var = mk_buf("e3d_prev_aov_mv");
 
         let output_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("e3d_output"),
@@ -400,6 +424,10 @@ impl Engine3dRenderer {
                     binding: 5,
                     resource: prev_aov_normal_depth.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: prev_aov_motion_var.as_entire_binding(),
+                },
             ],
         });
 
@@ -416,12 +444,39 @@ impl Engine3dRenderer {
                         resource: aov_normal_depth.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry { binding: 4, resource: dst.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: aov_motion_var.as_entire_binding(),
+                    },
                 ],
             })
         };
-        let dn_bg_accum_to_a = mk_dn_bg(&self.dn_bufs[0], &accum_buf, &denoise_a);
-        let dn_bg_a_to_b = mk_dn_bg(&self.dn_bufs[1], &denoise_a, &denoise_b);
-        let dn_bg_b_to_a = mk_dn_bg(&self.dn_bufs[2], &denoise_b, &denoise_a);
+        let dn_bgs = vec![
+            mk_dn_bg(&self.dn_bufs[0], &accum_buf, &denoise_a),
+            mk_dn_bg(&self.dn_bufs[1], &denoise_a, &denoise_b),
+            mk_dn_bg(&self.dn_bufs[2], &denoise_b, &denoise_a),
+            mk_dn_bg(&self.dn_bufs[3], &denoise_a, &denoise_b),
+            mk_dn_bg(&self.dn_bufs[4], &denoise_b, &denoise_a),
+        ];
+
+        let particle_bg_accum = self.particles.create_composite_bg(
+            device,
+            &self.cam_buf,
+            &aov_normal_depth,
+            &accum_buf,
+        );
+        let particle_bg_a = self.particles.create_composite_bg(
+            device,
+            &self.cam_buf,
+            &aov_normal_depth,
+            &denoise_a,
+        );
+        let particle_bg_b = self.particles.create_composite_bg(
+            device,
+            &self.cam_buf,
+            &aov_normal_depth,
+            &denoise_b,
+        );
 
         let mk_post_bg = |src: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -459,13 +514,15 @@ impl Engine3dRenderer {
             _aov_albedo: aov_albedo,
             aov_normal_depth,
             prev_aov_normal_depth,
-            _aov_motion_var: aov_motion_var,
+            aov_motion_var,
+            prev_aov_motion_var,
             output_tex,
             output_view,
             pt_target_bg,
-            dn_bg_accum_to_a,
-            dn_bg_a_to_b,
-            dn_bg_b_to_a,
+            dn_bgs,
+            particle_bg_accum,
+            particle_bg_a,
+            particle_bg_b,
             post_bg_accum,
             post_bg_a,
             post_bg_b,
@@ -493,15 +550,15 @@ impl Engine3dRenderer {
             self.accumulated_samples = 0;
         }
 
-        let is_realtime_hybrid = self.quality.mode == RenderMode::Realtime;
+        let is_realtime = self.quality.mode == RenderMode::Realtime;
         let cam_hash = hash_camera(&scene.camera, &scene.sky);
-        if cam_hash != self.last_cam_hash || is_realtime_hybrid {
+        if cam_hash != self.last_cam_hash || is_realtime {
             self.last_cam_hash = cam_hash;
             self.accumulated_samples = 0;
         }
 
         self.frame_index = self.frame_index.wrapping_add(1);
-        let accum_uniform = if is_realtime_hybrid {
+        let accum_uniform = if is_realtime {
             0u32
         } else {
             self.accumulated_samples = self.accumulated_samples.saturating_add(1);
@@ -518,7 +575,7 @@ impl Engine3dRenderer {
         let half_h = (0.5 * scene.camera.fov_y_rad()).tan();
         let vol = self.scene_buffers.volume_header;
 
-        let temporal_alpha = if self.quality.mode == RenderMode::Realtime
+        let temporal_alpha = if is_realtime
             && self.quality.temporal_anti_flicker
             && !self.quality.lock_noise_seed
         {
@@ -597,6 +654,12 @@ impl Engine3dRenderer {
                 vol.dims[2],
                 if vol.enabled { 1 } else { 0 },
             ],
+            scene_extra: [
+                self.scene_buffers.decal_count,
+                self.particles.active_high_water,
+                0,
+                0,
+            ],
         };
         gpu.queue
             .write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_uniform));
@@ -605,6 +668,7 @@ impl Engine3dRenderer {
             let sz = (t.width as u64) * (t.height as u64) * 16;
             encoder.copy_buffer_to_buffer(&t.accum_buf, 0, &t.prev_accum_buf, 0, sz);
             encoder.copy_buffer_to_buffer(&t.aov_normal_depth, 0, &t.prev_aov_normal_depth, 0, sz);
+            encoder.copy_buffer_to_buffer(&t.aov_motion_var, 0, &t.prev_aov_motion_var, 0, sz);
         }
 
         let wg_x = t.width.div_ceil(8);
@@ -622,30 +686,46 @@ impl Engine3dRenderer {
         }
 
         let dn = self.quality.denoiser;
-        let iters = if dn.enabled && !is_realtime_hybrid {
+        let iters = if is_realtime {
+            if dn.enabled {
+                dn.iterations.clamp(1, 5)
+            } else {
+                1
+            }
+        } else if dn.enabled {
             dn.iterations.clamp(1, 3)
         } else {
             0
         };
+
         for i in 0..iters {
             let step = 1u32 << i;
+            let is_last = i + 1 == iters;
+            let mode = if is_realtime {
+                if !dn.enabled {
+                    2u32
+                } else if is_last {
+                    2u32
+                } else {
+                    1u32
+                }
+            } else {
+                1u32
+            };
+            let svgf_flag = if is_realtime && dn.enabled { 1.0 } else { 0.0 };
             let u = GpuDenoiseUniform {
-                dims: [t.width, t.height, step, 1],
-                params: [dn.phi_color, dn.phi_normal, dn.phi_depth, 0.0],
+                dims: [t.width, t.height, if !dn.enabled && is_realtime { 0 } else { step }, mode],
+                params: [dn.phi_color, dn.phi_normal, dn.phi_depth, svgf_flag],
             };
             gpu.queue
                 .write_buffer(&self.dn_bufs[i as usize], 0, bytemuck::bytes_of(&u));
         }
 
-        let final_post_bg = if iters == 0 {
-            &t.post_bg_accum
+        let (final_particle_bg, final_post_bg) = if iters == 0 {
+            (&t.particle_bg_accum, &t.post_bg_accum)
         } else {
             for i in 0..iters {
-                let bg = match i {
-                    0 => &t.dn_bg_accum_to_a,
-                    1 => &t.dn_bg_a_to_b,
-                    _ => &t.dn_bg_b_to_a,
-                };
+                let bg = &t.dn_bgs[i as usize];
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("e3d_denoise_pass"),
                     timestamp_writes: None,
@@ -655,11 +735,14 @@ impl Engine3dRenderer {
                 pass.dispatch_workgroups(wg_x, wg_y, 1);
             }
             if iters % 2 == 1 {
-                &t.post_bg_a
+                (&t.particle_bg_a, &t.post_bg_a)
             } else {
-                &t.post_bg_b
+                (&t.particle_bg_b, &t.post_bg_b)
             }
         };
+
+        self.particles
+            .composite(encoder, final_particle_bg, t.width, t.height);
 
         let exposure = self
             .quality
@@ -756,7 +839,8 @@ impl Engine3dRenderer {
         let mapped = slice.get_mapped_range();
         let mut rgba = vec![0u8; (w * h * 4) as usize];
         for y in 0..h as usize {
-            let src_row = &mapped[y * padded_row as usize..y * padded_row as usize + unpadded_row as usize];
+            let src_row =
+                &mapped[y * padded_row as usize..y * padded_row as usize + unpadded_row as usize];
             for x in 0..w as usize {
                 let off = x * 8;
                 let r = f16_bits_to_f32(u16::from_le_bytes([src_row[off], src_row[off + 1]]));
@@ -795,64 +879,70 @@ fn create_scene_bg(
             wgpu::BindGroupEntry { binding: 7, resource: s.vol_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 8, resource: s.tex_meta_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 9, resource: s.tex_data_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 10, resource: s.decal_buf.as_entire_binding() },
         ],
     })
 }
 
-fn hash_camera(c: &crate::engine3d::camera::Camera3D, sky: &crate::engine3d::scene::SkyConfig) -> u64 {
-    let mut h = 14695981039346656037u64;
-    let mut mix = |v: u64| {
-        h ^= v;
-        h = h.wrapping_mul(1099511628211);
-    };
+fn hash_camera(cam: &crate::engine3d::camera::Camera3D, sky: &crate::engine3d::scene::SkyConfig) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
     for v in [
-        c.position.x.to_bits(),
-        c.position.y.to_bits(),
-        c.position.z.to_bits(),
-        c.target.x.to_bits(),
-        c.target.y.to_bits(),
-        c.target.z.to_bits(),
+        cam.position.x,
+        cam.position.y,
+        cam.position.z,
+        cam.target.x,
+        cam.target.y,
+        cam.target.z,
+        cam.up.x,
+        cam.up.y,
+        cam.up.z,
     ] {
-        mix(v);
+        v.to_bits().hash(&mut h);
     }
     for v in [
-        c.focal_length_mm.to_bits(),
-        c.f_stop.to_bits(),
-        c.focus_distance_m.to_bits(),
-        sky.sun_direction.x.to_bits(),
-        sky.sun_direction.y.to_bits(),
-        sky.sun_direction.z.to_bits(),
-        sky.sun_intensity.to_bits(),
+        cam.focal_length_mm,
+        cam.f_stop,
+        cam.focus_distance_m,
+        sky.sun_direction.x,
+        sky.sun_direction.y,
+        sky.sun_direction.z,
+        sky.sun_intensity,
     ] {
-        mix(v as u64);
+        v.to_bits().hash(&mut h);
     }
-    h
+    h.finish()
 }
 
-fn f16_bits_to_f32(h: u16) -> f32 {
-    let sign = ((h >> 15) as u32) << 31;
-    let exp = ((h >> 10) & 0x1F) as u32;
-    let frac = (h & 0x03FF) as u32;
+fn f16_bits_to_f32(bits: u16) -> f32 {
+    let sign = ((bits >> 15) as u32) << 31;
+    let exp = ((bits >> 10) & 0x1F) as u32;
+    let mant = (bits & 0x3FF) as u32;
     if exp == 0 {
-        if frac == 0 {
-            f32::from_bits(sign)
-        } else {
-            let v = (frac as f32) * 2.0f32.powi(-24);
-            if sign != 0 { -v } else { v }
+        if mant == 0 {
+            return f32::from_bits(sign);
         }
-    } else if exp == 31 {
-        f32::from_bits(sign | 0x7F80_0000 | (frac << 13))
-    } else {
-        f32::from_bits(sign | ((exp + 112) << 23) | (frac << 13))
+        let mut m = mant;
+        let mut e = 127 - 14;
+        while (m & 0x400) == 0 {
+            m <<= 1;
+            e -= 1;
+        }
+        m &= 0x3FF;
+        return f32::from_bits(sign | (e << 23) | (m << 13));
     }
+    if exp == 31 {
+        return f32::from_bits(sign | (0xFF << 23) | (mant << 13));
+    }
+    f32::from_bits(sign | ((exp + (127 - 15)) << 23) | (mant << 13))
 }
 
-fn lin_to_srgb_u8(x: f32) -> u8 {
-    let c = x.clamp(0.0, 1.0);
-    let s = if c <= 0.0031308 {
-        c * 12.92
+fn lin_to_srgb_u8(c: f32) -> u8 {
+    let v = c.clamp(0.0, 1.0);
+    let s = if v <= 0.0031308 {
+        v * 12.92
     } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
+        1.055 * v.powf(1.0 / 2.4) - 0.055
     };
-    (s.clamp(0.0, 1.0) * 255.0).round() as u8
+    (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }

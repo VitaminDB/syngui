@@ -11,7 +11,11 @@ pub mod scene;
 pub mod video_export;
 pub mod widget;
 
-pub use animation::{apply_skinning_to_mesh, solve_fabrik_ik, ActiveRagdollDrive, Bone, Skeleton, SkinWeight};
+pub use animation::{
+    apply_skinning_to_mesh, solve_fabrik_ik, ActiveRagdollDrive, AnimationClip, AnimationPlayer,
+    Bone, BoneChannel, GpuSkinVertexIn, GpuSkinnedMesh, GpuSkinningPipeline, QuatKeyframe,
+    Skeleton, SkinWeight, VecKeyframe,
+};
 pub use camera::{Camera3D, FlyController, OrbitController, SplineTrack};
 pub use geometry::{Mesh3D, MeshLibrary, TetMesh, Vertex3D};
 pub use materials::{Material3D, OpticalMaterial, PhysicalMaterial, Texture3D};
@@ -22,11 +26,17 @@ pub use physics::fluid_grid::{FluidGrid3D, GpuFluidConfig, GpuFluidSolver};
 pub use physics::mpm::{MpmMaterialKind, MpmSim};
 pub use physics::shallow_water::ShallowWaterSim;
 pub use physics::{
-    AerodynamicsConfig, BodyHandle, BodyType, BuoyancyFluid, ColliderShape, ForceField,
-    GravityMode, Joint3D, JointKind, PhysicsConfig, PhysicsStats, PhysicsWorld, RigidBody,
+    ray_intersect_aabb_slab, ray_intersect_capsule, raycast_penetrating, ActorHit,
+    AerodynamicsConfig, BodyHandle, BodyType, BuoyancyFluid, CharacterCapsule, CharacterConfig,
+    ColliderShape, ForceField, GravityMode, HitZone, HitboxCapsule, Joint3D, JointKind,
+    PenetratingRayResult, PhysicsConfig, PhysicsStats, PhysicsWorld, RigidBody, StaticColliderBox,
+    WorldHit,
 };
 pub use post::{PostProcessConfig, ToneMapMode};
-pub use render::{DenoiserConfig, Engine3dRenderer, GpuVolumeHeader, RenderMode, RenderQuality};
+pub use render::{
+    Decal3D, DecalKind, DenoiserConfig, Engine3dRenderer, GpuDecal, GpuParticle,
+    GpuParticleSystem, GpuVolumeHeader, ParticleSpawn, RenderMode, RenderQuality,
+};
 pub use scene::{EntityId, Light3D, LightKind, Scene3D, SkyConfig, Transform3D};
 pub use video_export::{CinemaExporter, VideoExportConfig};
 pub use widget::{pick_entity, pick_entity_cached, PickHit, Viewport3D, Viewport3DState, ViewportTelemetry};

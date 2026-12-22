@@ -9,9 +9,48 @@ struct DenoiseUniform {
 @group(0) @binding(2) var<storage, read> aov_albedo: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> aov_normal_depth: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> dst_rad: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> aov_motion_var: array<vec4<f32>>;
 
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+fn estimate_filtered_variance(gid: vec2<u32>, w: u32, h: u32, hist_len: f32) -> f32 {
+    let idx = gid.y * w + gid.x;
+    let mv = aov_motion_var[idx];
+    let temp_var = max(mv.w - mv.z * mv.z, 0.0);
+    if hist_len >= 4.0 {
+        var v_sum = 0.0;
+        var w_sum = 0.0;
+        for (var dy = -1; dy <= 1; dy += 1) {
+            for (var dx = -1; dx <= 1; dx += 1) {
+                let sx = u32(clamp(i32(gid.x) + dx, 0, i32(w) - 1));
+                let sy = u32(clamp(i32(gid.y) + dy, 0, i32(h) - 1));
+                let k = select(0.5, 1.0, dx == 0 && dy == 0);
+                let smv = aov_motion_var[sy * w + sx];
+                let sv = max(smv.w - smv.z * smv.z, 0.0);
+                v_sum += sv * k;
+                w_sum += k;
+            }
+        }
+        return v_sum / max(w_sum, 1e-4);
+    }
+    var m1 = 0.0;
+    var m2 = 0.0;
+    var cnt = 0.0;
+    for (var dy = -1; dy <= 1; dy += 1) {
+        for (var dx = -1; dx <= 1; dx += 1) {
+            let sx = u32(clamp(i32(gid.x) + dx, 0, i32(w) - 1));
+            let sy = u32(clamp(i32(gid.y) + dy, 0, i32(h) - 1));
+            let l = luma(src_rad[sy * w + sx].xyz);
+            m1 += l;
+            m2 += l * l;
+            cnt += 1.0;
+        }
+    }
+    let sp_mean = m1 / max(cnt, 1.0);
+    let sp_var = max(m2 / max(cnt, 1.0) - sp_mean * sp_mean, 0.0);
+    return max(sp_var, temp_var);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -22,20 +61,38 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let step_size = i32(u_dn.dims.z);
+    let mode = u_dn.dims.w;
     let idx = gid.y * w + gid.x;
     let center_c = src_rad[idx];
+    let center_a = aov_albedo[idx];
 
-    if u_dn.dims.w == 0u {
+    if mode == 0u {
         dst_rad[idx] = center_c;
         return;
     }
 
-    let center_n = aov_normal_depth[idx].xyz;
-    let center_d = aov_normal_depth[idx].w;
-    let center_a = aov_albedo[idx].xyz;
-    let center_l = luma(center_c.xyz);
+    let center_nd = aov_normal_depth[idx];
+    let center_n = center_nd.xyz;
+    let center_d = center_nd.w;
 
-    let phi_c = max(u_dn.params.x / sqrt(max(center_c.w, 1.0)), 0.05);
+    if center_d > 5e4 {
+        let sky_rgb = select(center_c.xyz, center_c.xyz * center_a.xyz, mode == 2u);
+        dst_rad[idx] = vec4<f32>(sky_rgb, center_c.w);
+        return;
+    }
+
+    let center_l = luma(center_c.xyz);
+    let is_svgf = u_dn.params.w > 0.5;
+    let var_est = select(
+        0.0,
+        estimate_filtered_variance(gid.xy, w, h, center_c.w),
+        is_svgf,
+    );
+    let phi_c = select(
+        max(u_dn.params.x / sqrt(max(center_c.w, 1.0)), 0.05),
+        max(u_dn.params.x * sqrt(var_est + 1e-3), 0.12),
+        is_svgf,
+    );
     let phi_n = max(u_dn.params.y, 1.0);
     let phi_d = max(u_dn.params.z, 0.02);
 
@@ -55,12 +112,12 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             let kw = kernel[abs(dx)] * kernel[abs(dy)];
             let wn = pow(max(dot(center_n, snd.xyz), 0.0), phi_n);
-            let dz = abs(center_d - snd.w) / max(center_d * phi_d, 1e-3);
+            let dz = abs(center_d - snd.w) / max(center_d * phi_d * f32(step_size), 1e-3);
             let wd = exp(-dz * dz);
-            let da = length(center_a - sa);
-            let wa = exp(-da * da * 18.0);
-            let dl = abs(center_l - luma(sc)) / max(phi_c * (center_l + 0.15), 1e-4);
-            let wc = exp(-dl * dl);
+            let da = length(center_a.xyz - sa);
+            let wa = select(exp(-da * da * 18.0), exp(-da * da * 4.0), is_svgf);
+            let dl = abs(center_l - luma(sc)) / max(phi_c * (center_l + 0.12), 1e-4);
+            let wc = exp(-min(dl * dl, 30.0));
 
             let wt = kw * wn * wd * wa * wc;
             sum += sc * wt;
@@ -68,7 +125,10 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    let out_rgb = select(center_c.xyz, sum / w_sum, w_sum > 1e-5);
+    var out_rgb = select(center_c.xyz, sum / w_sum, w_sum > 1e-5);
+    if mode == 2u {
+        out_rgb *= center_a.xyz;
+    }
     dst_rad[idx] = vec4<f32>(out_rgb, center_c.w);
 }
 "#;

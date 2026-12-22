@@ -3,6 +3,7 @@ use super::transform::Transform3D;
 use crate::engine3d::camera::Camera3D;
 use crate::engine3d::materials::{Material3D, Texture3D};
 use crate::engine3d::math::{DVec3, Vec3};
+use crate::engine3d::render::{Decal3D, ParticleSpawn};
 use compact_str::CompactString;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,6 +107,9 @@ pub struct Scene3D {
     pub textures: Vec<Texture3D>,
     pub texture_revision: u64,
     pub dirty_textures: Vec<usize>,
+    pub decals: Vec<Decal3D>,
+    pub decal_revision: u64,
+    pub pending_particles: Vec<ParticleSpawn>,
     pub camera: Camera3D,
     pub sky: SkyConfig,
     pub ambient_color: Vec3,
@@ -130,6 +134,9 @@ impl Scene3D {
             textures: Vec::new(),
             texture_revision: 1,
             dirty_textures: Vec::new(),
+            decals: Vec::new(),
+            decal_revision: 1,
+            pending_particles: Vec::new(),
             camera: Camera3D::default(),
             sky: SkyConfig::default(),
             ambient_color: Vec3::new(0.02, 0.025, 0.035),
@@ -138,6 +145,28 @@ impl Scene3D {
             revision: 1,
             time_sec: 0.0,
         }
+    }
+
+    pub fn add_decal(&mut self, decal: Decal3D) {
+        const MAX_DECALS: usize = 256;
+        if self.decals.len() >= MAX_DECALS {
+            self.decals.remove(0);
+        }
+        self.decals.push(decal);
+        self.decal_revision = self.decal_revision.wrapping_add(1);
+    }
+
+    pub fn clear_decals(&mut self) {
+        self.decals.clear();
+        self.decal_revision = self.decal_revision.wrapping_add(1);
+    }
+
+    pub fn spawn_particle(&mut self, p: ParticleSpawn) {
+        self.pending_particles.push(p);
+    }
+
+    pub fn spawn_particles(&mut self, ps: impl IntoIterator<Item = ParticleSpawn>) {
+        self.pending_particles.extend(ps);
     }
 
     pub fn set_volume(

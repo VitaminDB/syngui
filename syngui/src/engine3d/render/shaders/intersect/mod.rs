@@ -24,6 +24,7 @@ struct CameraUniform {
     vol_min: vec4<f32>,
     vol_max: vec4<f32>,
     vol_dims: vec4<u32>,
+    scene_extra: vec4<u32>,
 };
 
 struct BvhNode {
@@ -40,6 +41,9 @@ struct Triangle {
     n0: vec4<f32>,
     n1: vec4<f32>,
     n2: vec4<f32>,
+    t0: vec4<f32>,
+    t1: vec4<f32>,
+    t2: vec4<f32>,
     uv0_uv1: vec4<f32>,
     uv2_mat: vec4<f32>,
 };
@@ -66,6 +70,8 @@ struct Material {
     thin_film_params: vec4<f32>,
     emission_strength: vec4<f32>,
     tex_indices: vec4<i32>,
+    tex_indices2: vec4<i32>,
+    extra_params: vec4<f32>,
 };
 
 struct Light {
@@ -82,6 +88,13 @@ struct TextureMeta {
     flags: u32,
 };
 
+struct Decal {
+    inv_model: mat4x4<f32>,
+    normal_opacity: vec4<f32>,
+    color_kind: vec4<f32>,
+    pbr_params: vec4<f32>,
+};
+
 struct HitInfo {
     t: f32,
     u: f32,
@@ -94,7 +107,9 @@ struct HitInfo {
     pos: vec3<f32>,
     normal: vec3<f32>,
     geo_normal: vec3<f32>,
+    tangent: vec4<f32>,
     uv: vec2<f32>,
+    uv_scale: f32,
     prev_pos: vec3<f32>,
 };
 
@@ -108,6 +123,7 @@ struct HitInfo {
 @group(0) @binding(7) var<storage, read> vol_grid: array<vec2<f32>>;
 @group(0) @binding(8) var<storage, read> tex_meta: array<TextureMeta>;
 @group(0) @binding(9) var<storage, read> tex_data: array<u32>;
+@group(0) @binding(10) var<storage, read> decals: array<Decal>;
 
 @group(1) @binding(0) var<storage, read_write> accum_radiance: array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read_write> aov_albedo: array<vec4<f32>>;
@@ -115,6 +131,7 @@ struct HitInfo {
 @group(1) @binding(3) var<storage, read_write> aov_motion_var: array<vec4<f32>>;
 @group(1) @binding(4) var<storage, read> prev_accum_radiance: array<vec4<f32>>;
 @group(1) @binding(5) var<storage, read> prev_aov_normal_depth: array<vec4<f32>>;
+@group(1) @binding(6) var<storage, read> prev_aov_motion_var: array<vec4<f32>>;
 
 fn pcg_hash(input: u32) -> u32 {
     let state = input * 747796405u + 2891336453u;
@@ -246,6 +263,8 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
     hit.mat_id = 0u;
     hit.entity_id = 0u;
     hit.front_face = true;
+    hit.tangent = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    hit.uv_scale = 1.0;
 
     let tlas_count = u_cam.render_flags.z;
     if tlas_count == 0u {
@@ -332,6 +351,8 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
         let local_p = tri.v0.xyz * w + tri.v1.xyz * hit.u + tri.v2.xyz * hit.v;
         let local_n = normalize(tri.n0.xyz * w + tri.n1.xyz * hit.u + tri.n2.xyz * hit.v);
         let local_gn = normalize(cross(tri.v1.xyz - tri.v0.xyz, tri.v2.xyz - tri.v0.xyz));
+        let local_t = tri.t0.xyz * w + tri.t1.xyz * hit.u + tri.t2.xyz * hit.v;
+        let handedness = select(1.0, -1.0, (tri.t0.w * w + tri.t1.w * hit.u + tri.t2.w * hit.v) < 0.0);
         let n_mat = transpose(mat3x3<f32>(
             inst.inv_model[0].xyz,
             inst.inv_model[1].xyz,
@@ -339,16 +360,34 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
         ));
         var wn = normalize(n_mat * local_n);
         var wgn = normalize(n_mat * local_gn);
+        let m3 = mat3x3<f32>(inst.model[0].xyz, inst.model[1].xyz, inst.model[2].xyz);
+        var wt = m3 * local_t;
         hit.front_face = dot(rd, wgn) < 0.0;
+        var sign_w = handedness;
         if !hit.front_face {
             wn = -wn;
             wgn = -wgn;
+            sign_w = -sign_w;
         }
+        let ortho_t = wt - wn * dot(wn, wt);
+        let t_len = length(ortho_t);
+        if t_len > 1e-5 {
+            wt = ortho_t / t_len;
+        } else {
+            let onb = make_onb(wn);
+            wt = onb[0];
+        }
+        let sx = length(inst.model[0].xyz);
+        let sy = length(inst.model[1].xyz);
+        let sz = length(inst.model[2].xyz);
+        let avg_scale = max((sx + sy + sz) * 0.333333, 1e-4);
         hit.pos = ro + rd * hit.t;
         hit.prev_pos = (inst.prev_model * vec4<f32>(local_p, 1.0)).xyz;
         hit.normal = wn;
         hit.geo_normal = wgn;
+        hit.tangent = vec4<f32>(wt, sign_w);
         hit.uv = tri.uv0_uv1.xy * w + tri.uv0_uv1.zw * hit.u + tri.uv2_mat.xy * hit.v;
+        hit.uv_scale = tri.uv2_mat.z / avg_scale;
     }
     return hit;
 }

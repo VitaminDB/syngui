@@ -20,18 +20,16 @@ fn unpack_linear_rgb(p: u32) -> vec3<f32> {
     return vec3<f32>(r, g, b);
 }
 
-fn sample_tex_bilinear_mode(tex_idx: i32, uv: vec2<f32>, is_srgb: bool) -> vec3<f32> {
-    if tex_idx < 0 {
-        return vec3<f32>(1.0);
-    }
-    let tinfo = tex_meta[u32(tex_idx)];
-    if tinfo.width == 0u || tinfo.height == 0u {
-        return vec3<f32>(1.0);
-    }
+fn sample_tex_level(tinfo: TextureMeta, uv: vec2<f32>, level: u32, is_srgb: bool) -> vec3<f32> {
     let repeat = (tinfo.flags & 1u) != 0u;
-    let w = tinfo.width;
-    let h = tinfo.height;
-    let off = tinfo.offset;
+    var w = tinfo.width;
+    var h = tinfo.height;
+    var off = tinfo.offset;
+    for (var l = 0u; l < level; l += 1u) {
+        off += w * h;
+        w = max(w >> 1u, 1u);
+        h = max(h >> 1u, 1u);
+    }
     var x0: u32;
     var y0: u32;
     var x1: u32;
@@ -48,10 +46,10 @@ fn sample_tex_bilinear_mode(tex_idx: i32, uv: vec2<f32>, is_srgb: bool) -> vec3<
         fx = u - floor(u);
         fy = v - floor(v);
     } else {
-        let u = clamp(uv.x, 0.0, 1.0) * f32(w - 1u);
-        let v = clamp(uv.y, 0.0, 1.0) * f32(h - 1u);
-        x0 = u32(floor(u));
-        y0 = u32(floor(v));
+        let u = clamp(uv.x, 0.0, 1.0) * f32(max(w, 1u) - 1u);
+        let v = clamp(uv.y, 0.0, 1.0) * f32(max(h, 1u) - 1u);
+        x0 = min(u32(floor(u)), w - 1u);
+        y0 = min(u32(floor(v)), h - 1u);
         x1 = min(x0 + 1u, w - 1u);
         y1 = min(y0 + 1u, h - 1u);
         fx = u - f32(x0);
@@ -75,14 +73,116 @@ fn sample_tex_bilinear_mode(tex_idx: i32, uv: vec2<f32>, is_srgb: bool) -> vec3<
     return mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
 }
 
-fn resolve_material(mat_in: Material, uv: vec2<f32>) -> Material {
+fn sample_tex_trilinear(tex_idx: i32, uv: vec2<f32>, lod_in: f32, is_srgb: bool) -> vec3<f32> {
+    if tex_idx < 0 {
+        return vec3<f32>(1.0);
+    }
+    let tinfo = tex_meta[u32(tex_idx)];
+    if tinfo.width == 0u || tinfo.height == 0u {
+        return vec3<f32>(1.0);
+    }
+    let mip_count = max((tinfo.flags >> 8u) & 0xFFu, 1u);
+    let max_mip = f32(mip_count - 1u);
+    let lod = clamp(lod_in, 0.0, max_mip);
+    let l0 = u32(floor(lod));
+    let l1 = min(l0 + 1u, mip_count - 1u);
+    let frac = lod - f32(l0);
+    let c0 = sample_tex_level(tinfo, uv, l0, is_srgb);
+    if l0 == l1 || frac < 0.01 {
+        return c0;
+    }
+    let c1 = sample_tex_level(tinfo, uv, l1, is_srgb);
+    return mix(c0, c1, frac);
+}
+
+fn compute_ray_lod(hit: HitInfo, rd: vec3<f32>, tex_idx: i32, cone_rad: f32) -> f32 {
+    if tex_idx < 0 {
+        return 0.0;
+    }
+    let tinfo = tex_meta[u32(tex_idx)];
+    let dim = f32(max(tinfo.width, tinfo.height));
+    let ndotv = max(abs(dot(hit.geo_normal, -rd)), 0.12);
+    let footprint_world = hit.t * cone_rad / sqrt(ndotv);
+    let texel_footprint = footprint_world * max(hit.uv_scale, 1e-4) * dim;
+    return max(log2(max(texel_footprint, 1.0)), 0.0);
+}
+
+fn sample_tex_aniso(
+    tex_idx: i32,
+    uv: vec2<f32>,
+    hit: HitInfo,
+    rd: vec3<f32>,
+    cone_rad: f32,
+    is_srgb: bool,
+) -> vec3<f32> {
+    if tex_idx < 0 {
+        return vec3<f32>(1.0);
+    }
+    let tinfo = tex_meta[u32(tex_idx)];
+    if tinfo.width == 0u || tinfo.height == 0u {
+        return vec3<f32>(1.0);
+    }
+    let dim = f32(max(tinfo.width, tinfo.height));
+    let ndotv = max(abs(dot(hit.geo_normal, -rd)), 0.10);
+    let minor_w = hit.t * cone_rad * max(hit.uv_scale, 1e-4);
+    let major_w = minor_w / ndotv;
+    let aniso_ratio = clamp(major_w / max(minor_w, 1e-6), 1.0, 4.0);
+    let base_lod = max(log2(max(minor_w * dim, 1.0)), 0.0);
+    if aniso_ratio < 1.35 {
+        return sample_tex_trilinear(tex_idx, uv, base_lod, is_srgb);
+    }
+    let t = hit.tangent.xyz;
+    let b = cross(hit.normal, t) * hit.tangent.w;
+    let view_proj = rd - hit.geo_normal * dot(rd, hit.geo_normal);
+    let vp_len = length(view_proj);
+    let aniso_uv = select(
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(dot(view_proj, t), dot(view_proj, b)) / max(vp_len, 1e-5),
+        vp_len > 1e-5,
+    );
+    let step_uv = aniso_uv * (major_w * 0.25);
+    let c0 = sample_tex_trilinear(tex_idx, uv - step_uv * 1.5, base_lod, is_srgb);
+    let c1 = sample_tex_trilinear(tex_idx, uv - step_uv * 0.5, base_lod, is_srgb);
+    let c2 = sample_tex_trilinear(tex_idx, uv + step_uv * 0.5, base_lod, is_srgb);
+    let c3 = sample_tex_trilinear(tex_idx, uv + step_uv * 1.5, base_lod, is_srgb);
+    return (c0 + c1 + c2 + c3) * 0.25;
+}
+
+fn parallax_uv(hit: HitInfo, mat: Material, wo: vec3<f32>, lod: f32) -> vec2<f32> {
+    let h_tex = mat.tex_indices2.y;
+    let h_scale = mat.extra_params.x;
+    if h_tex < 0 || h_scale <= 1e-5 || hit.t > 35.0 {
+        return hit.uv;
+    }
+    let t = hit.tangent.xyz;
+    let b = cross(hit.normal, t) * hit.tangent.w;
+    let v_ts = vec3<f32>(dot(wo, t), dot(wo, b), max(dot(wo, hit.normal), 0.2));
+    let h_val = sample_tex_trilinear(h_tex, hit.uv, lod, false).x - 0.5;
+    let fade = clamp(1.0 - hit.t / 35.0, 0.0, 1.0);
+    let delta = (v_ts.xy / v_ts.z) * (h_val * h_scale * fade);
+    return hit.uv - delta;
+}
+
+fn resolve_material(
+    mat_in: Material,
+    hit: HitInfo,
+    rd: vec3<f32>,
+    cone_rad: f32,
+    out_uv: ptr<function, vec2<f32>>,
+    out_ao: ptr<function, f32>,
+) -> Material {
     var m = mat_in;
+    let base_lod = compute_ray_lod(hit, rd, m.tex_indices.x, cone_rad);
+    let uv = parallax_uv(hit, m, -rd, base_lod);
+    *out_uv = uv;
+    *out_ao = 1.0;
+
     if m.tex_indices.x >= 0 {
-        let c = sample_tex_bilinear_mode(m.tex_indices.x, uv, true);
+        let c = sample_tex_aniso(m.tex_indices.x, uv, hit, rd, cone_rad, true);
         m.base_color_metallic = vec4<f32>(m.base_color_metallic.xyz * c, m.base_color_metallic.w);
     }
     if m.tex_indices.z >= 0 {
-        let rm = sample_tex_bilinear_mode(m.tex_indices.z, uv, false);
+        let rm = sample_tex_aniso(m.tex_indices.z, uv, hit, rd, cone_rad, false);
         m.roughness_ior_trans_abbe = vec4<f32>(
             max(rm.x, 0.02),
             m.roughness_ior_trans_abbe.y,
@@ -90,36 +190,113 @@ fn resolve_material(mat_in: Material, uv: vec2<f32>) -> Material {
             m.roughness_ior_trans_abbe.w,
         );
         m.base_color_metallic = vec4<f32>(m.base_color_metallic.xyz, rm.y);
-        m.clearcoat_params = vec4<f32>(
-            rm.z,
-            m.clearcoat_params.y,
-            m.clearcoat_params.z,
-            m.clearcoat_params.w,
-        );
+        if m.clearcoat_params.x > 0.001 {
+            m.clearcoat_params = vec4<f32>(
+                rm.z,
+                m.clearcoat_params.y,
+                m.clearcoat_params.z,
+                m.clearcoat_params.w,
+            );
+        }
+    }
+    if m.tex_indices2.x >= 0 {
+        *out_ao = clamp(sample_tex_trilinear(m.tex_indices2.x, uv, base_lod, false).x, 0.08, 1.0);
     }
     if m.tex_indices.w >= 0 && m.emission_strength.w > 1e-4 {
-        let e = sample_tex_bilinear_mode(m.tex_indices.w, uv, true);
+        let e = sample_tex_aniso(m.tex_indices.w, uv, hit, rd, cone_rad, true);
         m.emission_strength = vec4<f32>(m.emission_strength.xyz * e, m.emission_strength.w);
     }
     return m;
 }
 
-fn apply_surface_normal(hit: HitInfo, mat: Material) -> vec3<f32> {
+fn apply_surface_normal(hit: HitInfo, mat: Material, uv: vec2<f32>, rd: vec3<f32>, cone_rad: f32) -> vec3<f32> {
     var n = hit.normal;
+    let t = hit.tangent.xyz;
+    let b = normalize(cross(n, t)) * hit.tangent.w;
     if mat.tex_indices.y >= 0 {
-        let nm = sample_tex_bilinear_mode(mat.tex_indices.y, hit.uv, false) * 2.0 - vec3<f32>(1.0);
-        let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.92);
-        let t = normalize(cross(up_ref, n));
-        let b = normalize(cross(n, t));
-        n = normalize(t * nm.x + b * nm.y + n * max(nm.z, 0.15));
-    } else if hit.t < 90.0 && abs(n.y) > 0.75 && mat.roughness_ior_trans_abbe.z < 0.1 {
-        let fade = clamp(1.0 - hit.t / 90.0, 0.0, 1.0);
-        let p = hit.pos.xz * 3.5;
-        let gx = sin(p.x * 1.7 + cos(p.y * 2.3)) * cos(p.y * 1.9);
-        let gz = cos(p.y * 1.8 + sin(p.x * 2.1)) * sin(p.x * 1.6);
-        n = normalize(n + vec3<f32>(gx, 0.0, gz) * (0.09 * fade));
+        let nm_raw = sample_tex_aniso(mat.tex_indices.y, uv, hit, rd, cone_rad, false) * 2.0 - vec3<f32>(1.0);
+        let nm = vec3<f32>(nm_raw.x, nm_raw.y, max(nm_raw.z, 0.15));
+        n = normalize(t * nm.x + b * nm.y + n * nm.z);
+    } else if mat.tex_indices2.y >= 0 && mat.extra_params.x > 1e-5 && hit.t < 45.0 {
+        let h_tex = mat.tex_indices2.y;
+        let lod = compute_ray_lod(hit, rd, h_tex, cone_rad);
+        let tinfo = tex_meta[u32(h_tex)];
+        let eps = 1.0 / max(f32(max(tinfo.width, tinfo.height)), 64.0);
+        let h_l = sample_tex_trilinear(h_tex, uv - vec2<f32>(eps, 0.0), lod, false).x;
+        let h_r = sample_tex_trilinear(h_tex, uv + vec2<f32>(eps, 0.0), lod, false).x;
+        let h_d = sample_tex_trilinear(h_tex, uv - vec2<f32>(0.0, eps), lod, false).x;
+        let h_u = sample_tex_trilinear(h_tex, uv + vec2<f32>(0.0, eps), lod, false).x;
+        let bump = mat.extra_params.x * 16.0;
+        n = normalize(n + t * ((h_l - h_r) * bump) + b * ((h_d - h_u) * bump));
+    }
+    if dot(n, hit.geo_normal) < 0.05 {
+        n = normalize(mix(hit.geo_normal, n, 0.35));
     }
     return n;
+}
+
+fn apply_decals(hit: ptr<function, HitInfo>, mat: ptr<function, Material>) {
+    let decal_count = u_cam.scene_extra.x;
+    if decal_count == 0u || (*hit).t > 80.0 {
+        return;
+    }
+    let limit = min(decal_count, 256u);
+    for (var i = 0u; i < limit; i += 1u) {
+        let d = decals[i];
+        let proj_n = d.normal_opacity.xyz;
+        if dot((*hit).geo_normal, proj_n) < 0.35 {
+            continue;
+        }
+        let lp = (d.inv_model * vec4<f32>((*hit).pos, 1.0)).xyz;
+        if abs(lp.x) > 1.0 || abs(lp.y) > 1.0 || abs(lp.z) > 1.0 {
+            continue;
+        }
+        let r = length(lp.xy);
+        if r >= 1.0 {
+            continue;
+        }
+        let kind = u32(d.color_kind.w + 0.5);
+        let angle = atan2(lp.y, lp.x);
+        let jag = 0.08 * sin(angle * 7.0 + f32(i) * 1.7) + 0.05 * cos(angle * 13.0 - f32(i) * 2.3);
+        let rj = r + jag * smoothstep(0.15, 0.8, r);
+        var alpha = 0.0;
+        var col = d.color_kind.xyz;
+        var n_push = 0.0;
+        if kind == 0u {
+            let core = 1.0 - smoothstep(0.28, 0.42, rj);
+            let rim = (1.0 - smoothstep(0.42, 0.92, rj)) * 0.55;
+            alpha = clamp((core + rim) * d.normal_opacity.w, 0.0, 1.0);
+            col = mix(d.color_kind.xyz * 2.2, vec3<f32>(0.015, 0.014, 0.013), core);
+            n_push = (smoothstep(0.22, 0.45, rj) - smoothstep(0.45, 0.72, rj)) * d.pbr_params.z;
+        } else if kind == 1u {
+            alpha = (1.0 - smoothstep(0.55, 0.96, rj)) * d.normal_opacity.w;
+            n_push = (1.0 - smoothstep(0.2, 0.85, rj)) * d.pbr_params.z;
+        } else if kind == 2u {
+            alpha = pow(max(1.0 - rj, 0.0), 1.6) * d.normal_opacity.w;
+            n_push = 0.0;
+        } else {
+            alpha = (1.0 - smoothstep(0.45, 0.95, rj)) * d.normal_opacity.w;
+            n_push = 0.1 * d.pbr_params.z;
+        }
+        if alpha > 0.01 {
+            (*mat).base_color_metallic = vec4<f32>(
+                mix((*mat).base_color_metallic.xyz, col, alpha),
+                mix((*mat).base_color_metallic.w, d.pbr_params.y, alpha),
+            );
+            (*mat).roughness_ior_trans_abbe = vec4<f32>(
+                mix((*mat).roughness_ior_trans_abbe.x, d.pbr_params.x, alpha),
+                (*mat).roughness_ior_trans_abbe.y,
+                (*mat).roughness_ior_trans_abbe.z,
+                (*mat).roughness_ior_trans_abbe.w,
+            );
+            if n_push > 0.01 && r > 0.02 {
+                let rad_dir = normalize(vec3<f32>(lp.x, lp.y, 0.0));
+                let onb = make_onb((*hit).normal);
+                let world_rad = normalize(onb[0] * rad_dir.x + onb[1] * rad_dir.y);
+                (*hit).normal = normalize((*hit).normal - world_rad * (n_push * 0.65));
+            }
+        }
+    }
 }
 
 fn sample_polygon_aperture(u: vec2<f32>, blades: u32) -> vec2<f32> {
@@ -150,36 +327,11 @@ fn eval_sun_radiance() -> vec3<f32> {
     return trans * u_cam.sky_sun_dir.w * u_cam.sky_ground.w;
 }
 
-fn eval_water_caustic(p_in: vec2<f32>, wn: vec3<f32>, t_sec: f32) -> f32 {
-    let p = p_in * 7.6 + wn.xz * 0.85;
-    let a = sin(p.x * 1.7 + t_sec * 1.15 + cos(p.y * 1.4 - t_sec * 0.85));
-    let b = cos(p.y * 1.9 - t_sec * 0.95 + sin(p.x * 1.5 + t_sec * 1.05));
-    let c = sin((p.x + p.y) * 1.45 - t_sec * 1.25 + cos((p.x - p.y) * 1.6 + t_sec * 0.7));
-    let d = cos((p.x - p.y) * 2.1 + t_sec * 0.9 + sin((p.x + p.y) * 1.8 - t_sec * 1.1));
-    let ridge1 = 1.0 - abs(a + b) * 0.5;
-    let ridge2 = 1.0 - abs(c + d) * 0.5;
-    let net = pow(max(ridge1, 0.0), 5.0) * 0.55 + pow(max(ridge2, 0.0), 6.0) * 0.75;
-    let wave_focus = 1.0 + clamp((1.0 - abs(wn.y)) * 1.8, 0.0, 0.35);
-    return (0.84 + net * 1.05) * wave_focus;
-}
-
-fn perturb_water_capillary(pos: vec3<f32>, n: vec3<f32>, t_sec: f32) -> vec3<f32> {
-    let p = pos.xz;
-    let w1 = cos(dot(p, vec2<f32>(12.5, 5.2)) - t_sec * 2.2);
-    let w2 = cos(dot(p, vec2<f32>(-8.8, 11.4)) - t_sec * 1.9);
-    let w3 = cos(dot(p, vec2<f32>(17.0, -14.5)) + t_sec * 2.6);
-    let w4 = cos(dot(p, vec2<f32>(-15.2, -9.4)) - t_sec * 2.3);
-    let dx = (12.5 * w1 - 8.8 * w2 + 17.0 * w3 - 15.2 * w4) * 0.00042;
-    let dz = (5.2 * w1 + 11.4 * w2 - 14.5 * w3 - 9.4 * w4) * 0.00042;
-    return normalize(n + vec3<f32>(dx, 0.0, dz));
-}
-
 fn trace_shadow_transmittance(ro_init: vec3<f32>, rd: vec3<f32>, t_max: f32) -> vec3<f32> {
     var ro = ro_init;
     var rem = t_max;
     var tr = vec3<f32>(1.0);
-    let t_sec = f32(u_cam.render_dims.z) * 0.007;
-    for (var step = 0; step < 8; step += 1) {
+    for (var step = 0; step < 6; step += 1) {
         let hit = trace_scene(ro, rd, rem, 1.0, false);
         if hit.inst_idx == 0xFFFFFFFFu {
             return tr;
@@ -190,21 +342,14 @@ fn trace_shadow_transmittance(ro_init: vec3<f32>, rd: vec3<f32>, t_max: f32) -> 
             return vec3<f32>(0.0);
         }
         let ior = mat.roughness_ior_trans_abbe.y;
-        let is_water = ior > 1.25 && ior < 1.42 && trans > 0.5;
         let ndotl = abs(dot(hit.normal, rd));
         let f = fresnel_dielectric(ndotl, 1.0, ior);
         let pass_t = max(1.0 - f * 0.65, 0.65) * trans;
         if !hit.front_face {
             let atten = exp(-mat.absorption_phase.xyz * min(hit.t, 2.2));
-            if is_water && abs(hit.normal.y) > 0.35 {
-                let caust = eval_water_caustic(hit.pos.xz, hit.normal, t_sec);
-                let caust_tint = vec3<f32>(0.92, 1.04, 1.08);
-                tr *= atten * pass_t * caust * caust_tint;
-            } else {
-                tr *= atten * pass_t;
-            }
+            tr *= atten * pass_t;
         } else {
-            tr *= mix(pass_t, 0.96, select(0.7, 0.2, is_water));
+            tr *= mix(pass_t, 0.96, 0.5);
         }
         if max(tr.x, max(tr.y, tr.z)) < 0.01 {
             return vec3<f32>(0.0);
@@ -218,12 +363,23 @@ fn trace_shadow_transmittance(ro_init: vec3<f32>, rd: vec3<f32>, t_max: f32) -> 
     return tr;
 }
 
-fn eval_direct_deterministic(hit: HitInfo, mat: Material, wo: vec3<f32>) -> vec3<f32> {
+fn eval_direct_lights(
+    hit: HitInfo,
+    mat: Material,
+    wo: vec3<f32>,
+    shutter_t: f32,
+    seed: ptr<function, u32>,
+) -> vec3<f32> {
     var direct = vec3<f32>(0.0);
     let origin = hit.pos + hit.geo_normal * 1.5e-3;
 
     if u_cam.sky_params.w > 0.5 && u_cam.sky_sun_dir.y > -0.05 {
-        let wi = normalize(u_cam.sky_sun_dir.xyz);
+        let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
+        let ang_r = max(u_cam.sky_params.x, 0.00465);
+        let onb = make_onb(sun_dir);
+        let r = sqrt(rand_f32(seed)) * tan(ang_r);
+        let a = TAU * rand_f32(seed);
+        let wi = normalize(onb * vec3<f32>(r * cos(a), r * sin(a), 1.0));
         let ndotl = dot(hit.normal, wi);
         if ndotl > 0.0 {
             let vis = trace_shadow_transmittance(origin, wi, 1e6);
@@ -234,307 +390,12 @@ fn eval_direct_deterministic(hit: HitInfo, mat: Material, wo: vec3<f32>) -> vec3
         }
     }
 
-    let light_count = min(u_cam.render_flags.w, 8u);
-    for (var li = 0u; li < light_count; li += 1u) {
-        let l = lights[li];
-        let ltype = u32(l.pos_type.w + 0.5);
-        var wi: vec3<f32>;
-        var dist: f32;
-        var rad: vec3<f32>;
-
-        if ltype == 0u {
-            wi = normalize(-l.dir_radius.xyz);
-            dist = 1e6;
-            rad = l.color_intensity.xyz * l.color_intensity.w;
-        } else if ltype == 2u {
-            let to_l = l.pos_type.xyz - hit.pos;
-            dist = length(to_l);
-            wi = to_l / max(dist, 1e-5);
-            let l_cos = max(dot(normalize(l.dir_radius.xyz), -wi), 0.0);
-            let area = max(l.area_params.x * l.area_params.y, 1e-4);
-            rad = l.color_intensity.xyz * l.color_intensity.w * area * l_cos / max(dist * dist, 0.05);
-        } else {
-            let to_l = l.pos_type.xyz - hit.pos;
-            dist = length(to_l);
-            wi = to_l / max(dist, 1e-5);
-            rad = l.color_intensity.xyz * l.color_intensity.w / max(dist * dist, 0.05);
-        }
-
-        let ndotl = max(dot(hit.normal, wi), 0.0);
-        if ndotl <= 0.0 {
-            continue;
-        }
-        let vis = trace_shadow_transmittance(origin, wi, dist - 2e-3);
-        if max(vis.x, max(vis.y, vis.z)) > 1e-4 {
-            direct += eval_openpbr_bsdf(mat, hit.normal, wo, wi) * rad * vis * ndotl;
-        }
-    }
-
-    if u_cam.vol_dims.w != 0u {
-        let fire_pos = vec3<f32>(
-            0.5 * (u_cam.vol_min.x + u_cam.vol_max.x),
-            u_cam.vol_min.y + 0.45,
-            0.5 * (u_cam.vol_min.z + u_cam.vol_max.z),
-        );
-        let to_f = fire_pos - hit.pos;
-        let d2 = max(dot(to_f, to_f), 0.25);
-        let wi = normalize(to_f);
-        let ndotl = max(dot(hit.normal, wi), 0.0);
-        if ndotl > 0.0 {
-            let fire_rad = vec3<f32>(1.0, 0.42, 0.10) * (14.0 / d2);
-            direct += eval_openpbr_bsdf(mat, hit.normal, wo, wi) * fire_rad * ndotl;
-        }
-    }
-
-    return direct;
-}
-
-fn eval_ambient_ibl(hit: HitInfo, mat: Material, wo: vec3<f32>) -> vec3<f32> {
-    let base_col = mat.base_color_metallic.xyz;
-    let metallic = mat.base_color_metallic.w;
-    let rough = max(mat.roughness_ior_trans_abbe.x, 0.02);
-    let ior = mat.roughness_ior_trans_abbe.y;
-    let trans = mat.roughness_ior_trans_abbe.z;
-    let ndotv = max(dot(hit.normal, wo), 1e-4);
-
-    let f0_diel = pow((ior - 1.0) / (ior + 1.0), 2.0);
-    var f_val: vec3<f32>;
-    if metallic > 0.5 && mat.conductor_eta_flag.w > 0.5 {
-        f_val = fresnel_conductor(ndotv, mat.conductor_eta_flag.xyz, mat.conductor_k_aniso.xyz);
-    } else {
-        let f0 = mix(vec3<f32>(f0_diel), base_col, metallic);
-        f_val = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - ndotv, 5.0);
-    }
-
-    let irr = eval_sky_irradiance(hit.normal);
-    let kd = (vec3<f32>(1.0) - f_val) * (1.0 - metallic) * (1.0 - trans);
-    var col = kd * base_col * irr;
-
-    let sss_w = mat.subsurface_radius_weight.w;
-    if sss_w > 0.01 {
-        let wrap_sun = max((dot(hit.normal, normalize(u_cam.sky_sun_dir.xyz)) + 0.5) / 1.5, 0.0);
-        col += base_col * mat.subsurface_radius_weight.xyz * 8.0 * sss_w * wrap_sun * eval_sun_radiance() * 0.08;
-    }
-
-    let r_dir = reflect(-wo, hit.normal);
-    let env_spec = eval_sky_prefiltered(r_dir, rough);
-    col += f_val * env_spec * (1.0 - rough * 0.45);
-    return col;
-}
-
-fn trace_realtime_hybrid(
-    ro_init: vec3<f32>,
-    rd_init: vec3<f32>,
-    first_albedo: ptr<function, vec3<f32>>,
-    first_normal: ptr<function, vec3<f32>>,
-    first_depth: ptr<function, f32>,
-    first_motion: ptr<function, vec2<f32>>,
-    gid: vec2<u32>,
-    width: u32,
-    height: u32,
-    half_w: f32,
-    half_h: f32,
-) -> vec3<f32> {
-    var ro = ro_init;
-    var rd = rd_init;
-    var throughput = vec3<f32>(1.0);
-    var radiance = vec3<f32>(0.0);
-    var med0_sigma = vec3<f32>(0.0);
-    var med1_sigma = vec3<f32>(0.0);
-    var med_depth = 0;
-    let t_sec = f32(u_cam.render_dims.z) * 0.007;
-
-    let max_depth = max(u_cam.render_flags.x, 14u);
-    for (var depth = 0u; depth < max_depth; depth += 1u) {
-        let hit = trace_scene(ro, rd, 1e6, 1.0, false);
-
-        if depth < 2u && u_cam.vol_dims.w != 0u {
-            var vol_tr = 1.0;
-            let vol_rad = raymarch_volume_smooth(ro, rd, hit.t, &vol_tr);
-            radiance += throughput * vol_rad;
-            throughput *= vol_tr;
-        }
-
-        if hit.inst_idx == 0xFFFFFFFFu {
-            let sky = eval_physical_sky(rd, depth == 0u);
-            radiance += throughput * sky;
-            if depth == 0u {
-                *first_albedo = sky;
-                *first_normal = -rd;
-                *first_depth = 1e5;
-            }
-            break;
-        }
-
-        let cur_sigma = select(vec3<f32>(0.0), select(med0_sigma, med1_sigma, med_depth >= 2), med_depth >= 1);
-        if any(cur_sigma > vec3<f32>(1e-4)) {
-            let seg_t = min(hit.t, 4.0);
-            let atten = exp(-cur_sigma * seg_t);
-            if cur_sigma.x > cur_sigma.z * 2.5 && seg_t > 0.04 {
-                let scatter_amt = (1.0 - exp(-seg_t * 0.14)) * 0.22;
-                let water_glow = vec3<f32>(0.05, 0.26, 0.34) * eval_sky_irradiance(vec3<f32>(0.0, 1.0, 0.0));
-                radiance += throughput * water_glow * scatter_amt;
-            }
-            throughput *= atten;
-        }
-
-        var hit_s = hit;
-        let mat = resolve_material(materials[hit.mat_id], hit.uv);
-        hit_s.normal = apply_surface_normal(hit, mat);
-        let wo = -rd;
-
-        if depth == 0u {
-            *first_albedo = mat.base_color_metallic.xyz;
-            *first_normal = hit.normal;
-            *first_depth = hit.t;
-            let prev_rel = hit.prev_pos - u_cam.prev_cam_pos.xyz;
-            let pz = dot(prev_rel, u_cam.prev_cam_forward.xyz);
-            if pz > 0.05 {
-                let px_ndc = dot(prev_rel, u_cam.prev_cam_right.xyz) / (pz * half_w);
-                let py_ndc = dot(prev_rel, u_cam.prev_cam_up.xyz) / (pz * half_h);
-                let prev_uv = vec2<f32>(px_ndc * 0.5 + 0.5, 0.5 - py_ndc * 0.5);
-                let cur_uv = (vec2<f32>(f32(gid.x) + 0.5, f32(gid.y) + 0.5)) / vec2<f32>(f32(width), f32(height));
-                *first_motion = cur_uv - prev_uv;
-            }
-        }
-
-        if mat.emission_strength.w > 1e-4 {
-            radiance += throughput * mat.emission_strength.xyz * mat.emission_strength.w;
-        }
-
-        let base_col = mat.base_color_metallic.xyz;
-        let metallic = mat.base_color_metallic.w;
-        let rough = max(mat.roughness_ior_trans_abbe.x, 0.005);
-        let ior = mat.roughness_ior_trans_abbe.y;
-        let trans = mat.roughness_ior_trans_abbe.z;
-        let cc_w = mat.clearcoat_params.x;
-
-        if trans > 0.15 && metallic < 0.5 {
-            let is_water = ior > 1.25 && ior < 1.42 && trans > 0.5;
-            var n_use = hit.normal;
-            if is_water && abs(hit.normal.y) > 0.55 {
-                n_use = perturb_water_capillary(hit.pos, hit.normal, t_sec);
-                if dot(n_use, wo) < 0.02 {
-                    n_use = hit.normal;
-                }
-            }
-            let ndotv_d = max(dot(n_use, wo), 1e-4);
-            let eta_i = select(ior, 1.0, hit.front_face);
-            let eta_t = select(1.0, ior, hit.front_face);
-            let f_diel = fresnel_dielectric(ndotv_d, eta_i, eta_t);
-            let r_dir = normalize(reflect(-wo, n_use));
-            let refr = refract(-wo, n_use, eta_i / eta_t);
-            let env_r = eval_sky_prefiltered(r_dir, rough);
-
-            if length(refr) < 1e-4 {
-                if depth + 2u >= max_depth {
-                    radiance += throughput * env_r;
-                    break;
-                }
-                rd = r_dir;
-                ro = hit.pos + hit.geo_normal * 1.8e-3;
-                continue;
-            }
-
-            if hit.front_face {
-                let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
-                let h_sun = normalize(wo + sun_dir);
-                let spec_a = max(rough * rough, select(0.0016, 0.0009, is_water));
-                let sun_spec = ggx_d(max(dot(n_use, h_sun), 0.0), spec_a) * f_diel * select(0.16, 0.28, is_water);
-                let sun_vis = trace_shadow_transmittance(hit.pos + hit.geo_normal * 2e-3, sun_dir, 1e6);
-                radiance += throughput * eval_sun_radiance() * sun_vis * min(sun_spec, 16.0);
-                radiance += throughput * f_diel * env_r;
-            }
-
-            let t_keep = select(1.0 - f_diel * 0.45, 1.0 - f_diel, hit.front_face);
-            throughput *= t_keep * mix(vec3<f32>(1.0), base_col, 0.04);
-            rd = normalize(refr);
-            ro = hit.pos - hit.geo_normal * 1.8e-3;
-            if hit.front_face {
-                if med_depth == 0 {
-                    med0_sigma = mat.absorption_phase.xyz;
-                } else {
-                    med1_sigma = mat.absorption_phase.xyz;
-                }
-                med_depth = min(med_depth + 1, 2);
-            } else {
-                med_depth = max(med_depth - 1, 0);
-            }
-            continue;
-        }
-
-        let ndotv = max(dot(hit_s.normal, wo), 1e-4);
-
-        let direct = eval_direct_deterministic(hit_s, mat, wo);
-        let amb = eval_ambient_ibl(hit_s, mat, wo);
-
-        let is_reflective = (metallic > 0.35 && rough < 0.45) || (cc_w > 0.25);
-        if is_reflective && depth + 1u < max_depth {
-            let f0_diel = pow((ior - 1.0) / (ior + 1.0), 2.0);
-            var f_refl: vec3<f32>;
-            if metallic > 0.5 && mat.conductor_eta_flag.w > 0.5 {
-                f_refl = fresnel_conductor(ndotv, mat.conductor_eta_flag.xyz, mat.conductor_k_aniso.xyz);
-            } else if cc_w > 0.25 && metallic < 0.5 {
-                let cc_f = fresnel_dielectric(ndotv, 1.0, mat.clearcoat_params.z) * cc_w;
-                f_refl = vec3<f32>(cc_f);
-            } else {
-                let f0 = mix(vec3<f32>(f0_diel), base_col, metallic);
-                f_refl = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - ndotv, 5.0);
-            }
-            let refl_weight = f_refl * (1.0 - rough * 0.55);
-            let diffuse_part = (vec3<f32>(1.0) - refl_weight) * (1.0 - metallic);
-            radiance += throughput * (direct + diffuse_part * base_col * eval_sky_irradiance(hit_s.normal));
-            throughput *= refl_weight;
-            rd = normalize(reflect(-wo, hit_s.normal));
-            ro = hit_s.pos + hit_s.geo_normal * 1.5e-3;
-            continue;
-        }
-
-        var surface_col = direct + amb;
-        if depth == 0u && hit_s.t > 450.0 && u_cam.sky_params.w > 0.5 {
-            let haze = 1.0 - exp(-max(hit_s.t - 450.0, 0.0) * 0.00014);
-            let horiz_col = eval_physical_sky(normalize(vec3<f32>(rd.x, max(rd.y, 0.04), rd.z)), false);
-            surface_col = mix(surface_col, horiz_col, clamp(haze, 0.0, 0.65));
-        }
-        radiance += throughput * surface_col;
-        break;
-    }
-    return radiance;
-}
-
-fn eval_direct_lights(
-    hit: HitInfo,
-    mat: Material,
-    wo: vec3<f32>,
-    shutter_t: f32,
-    seed: ptr<function, u32>,
-) -> vec3<f32> {
-    var direct = vec3<f32>(0.0);
-    let origin = hit.pos + hit.geo_normal * 1e-3;
-
-    if u_cam.sky_params.w > 0.5 && u_cam.sky_sun_dir.y > -0.05 {
-        let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
-        let ang_r = u_cam.sky_params.x;
-        let onb = make_onb(sun_dir);
-        let r = sqrt(rand_f32(seed)) * tan(ang_r);
-        let a = TAU * rand_f32(seed);
-        let wi = normalize(onb * vec3<f32>(r * cos(a), r * sin(a), 1.0));
-        let ndotl = dot(hit.normal, wi);
-        if ndotl > 0.0 {
-            let shadow = trace_scene(origin, wi, 1e6, shutter_t, true);
-            if shadow.inst_idx == 0xFFFFFFFFu {
-                let bsdf = eval_openpbr_bsdf(mat, hit.normal, wo, wi);
-                direct += bsdf * eval_sun_radiance() * ndotl;
-            }
-        }
-    }
-
     let light_count = u_cam.render_flags.w;
     if light_count == 0u {
         return direct;
     }
 
-    let candidates = min(light_count, 4u);
+    let candidates = min(light_count, 6u);
     var chosen_wi = vec3<f32>(0.0, 1.0, 0.0);
     var chosen_dist = 1e6;
     var chosen_contrib = vec3<f32>(0.0);
@@ -594,12 +455,159 @@ fn eval_direct_lights(
     }
 
     if w_sum > 0.0 {
-        let shadow = trace_scene(origin, chosen_wi, chosen_dist - 2e-3, shutter_t, true);
-        if shadow.inst_idx == 0xFFFFFFFFu {
-            direct += chosen_contrib * (w_sum / chosen_p);
+        let vis = trace_shadow_transmittance(origin, chosen_wi, chosen_dist - 2e-3);
+        if max(vis.x, max(vis.y, vis.z)) > 1e-4 {
+            direct += chosen_contrib * vis * (w_sum / chosen_p);
         }
     }
     return direct;
+}
+
+fn eval_ambient_ibl(hit: HitInfo, mat: Material, wo: vec3<f32>, ao: f32) -> vec3<f32> {
+    let base_col = mat.base_color_metallic.xyz;
+    let metallic = mat.base_color_metallic.w;
+    let rough = max(mat.roughness_ior_trans_abbe.x, 0.02);
+    let ior = mat.roughness_ior_trans_abbe.y;
+    let trans = mat.roughness_ior_trans_abbe.z;
+    let ndotv = max(dot(hit.normal, wo), 1e-4);
+
+    let f0_diel = pow((ior - 1.0) / (ior + 1.0), 2.0);
+    var f_val: vec3<f32>;
+    if metallic > 0.5 && mat.conductor_eta_flag.w > 0.5 {
+        f_val = fresnel_conductor(ndotv, mat.conductor_eta_flag.xyz, mat.conductor_k_aniso.xyz);
+    } else {
+        let f0 = mix(vec3<f32>(f0_diel), base_col, metallic);
+        f_val = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - ndotv, 5.0);
+    }
+
+    let irr = eval_sky_irradiance(hit.normal);
+    let kd = (vec3<f32>(1.0) - f_val) * (1.0 - metallic) * (1.0 - trans);
+    var col = kd * base_col * irr * ao;
+    let r_dir = reflect(-wo, hit.normal);
+    let env_spec = eval_sky_prefiltered(r_dir, rough);
+    col += f_val * env_spec * (1.0 - rough * 0.45) * mix(0.45, 1.0, ao);
+    return col;
+}
+
+fn trace_realtime_pathtrace(
+    ro_init: vec3<f32>,
+    rd_init: vec3<f32>,
+    cone_rad: f32,
+    seed: ptr<function, u32>,
+    first_albedo: ptr<function, vec3<f32>>,
+    first_normal: ptr<function, vec3<f32>>,
+    first_depth: ptr<function, f32>,
+    first_motion: ptr<function, vec2<f32>>,
+    gid: vec2<u32>,
+    width: u32,
+    height: u32,
+    half_w: f32,
+    half_h: f32,
+) -> vec3<f32> {
+    var ro = ro_init;
+    var rd = rd_init;
+    var throughput = vec3<f32>(1.0);
+    var radiance = vec3<f32>(0.0);
+    var cur_cone = cone_rad;
+    let max_bounces = clamp(u_cam.render_flags.x, 2u, 6u);
+    var prev_was_delta = true;
+
+    for (var bounce = 0u; bounce < max_bounces; bounce += 1u) {
+        let hit = trace_scene(ro, rd, 1e6, 1.0, false);
+
+        if bounce < 2u && u_cam.vol_dims.w != 0u {
+            var vol_tr = 1.0;
+            let vol_rad = raymarch_volume_smooth(ro, rd, hit.t, &vol_tr);
+            radiance += throughput * vol_rad;
+            throughput *= vol_tr;
+        }
+
+        if hit.inst_idx == 0xFFFFFFFFu {
+            let sky = eval_physical_sky(rd, bounce == 0u || prev_was_delta);
+            radiance += throughput * sky;
+            if bounce == 0u {
+                *first_albedo = vec3<f32>(1.0);
+                *first_normal = -rd;
+                *first_depth = 1e5;
+            }
+            break;
+        }
+
+        var hit_s = hit;
+        var resolved_uv = hit.uv;
+        var ao = 1.0;
+        var mat = resolve_material(materials[hit.mat_id], hit, rd, cur_cone, &resolved_uv, &ao);
+        hit_s.normal = apply_surface_normal(hit, mat, resolved_uv, rd, cur_cone);
+        apply_decals(&hit_s, &mat);
+        let wo = -rd;
+
+        let base_col = mat.base_color_metallic.xyz;
+        let metallic = mat.base_color_metallic.w;
+        let rough = max(mat.roughness_ior_trans_abbe.x, 0.008);
+        let trans = mat.roughness_ior_trans_abbe.z;
+
+        if bounce == 0u {
+            let is_demod_surface = trans < 0.2 && (metallic < 0.7 || rough > 0.25);
+            *first_albedo = select(
+                vec3<f32>(1.0),
+                max(base_col, vec3<f32>(0.05)),
+                is_demod_surface,
+            );
+            *first_normal = hit_s.normal;
+            *first_depth = hit_s.t;
+            let prev_rel = hit.prev_pos - u_cam.prev_cam_pos.xyz;
+            let pz = dot(prev_rel, u_cam.prev_cam_forward.xyz);
+            if pz > 0.05 {
+                let px_ndc = dot(prev_rel, u_cam.prev_cam_right.xyz) / (pz * half_w);
+                let py_ndc = dot(prev_rel, u_cam.prev_cam_up.xyz) / (pz * half_h);
+                let prev_uv = vec2<f32>(px_ndc * 0.5 + 0.5, 0.5 - py_ndc * 0.5);
+                let cur_uv = (vec2<f32>(f32(gid.x) + 0.5, f32(gid.y) + 0.5)) / vec2<f32>(f32(width), f32(height));
+                *first_motion = cur_uv - prev_uv;
+            }
+        }
+
+        if mat.emission_strength.w > 1e-4 {
+            radiance += throughput * mat.emission_strength.xyz * mat.emission_strength.w;
+        }
+
+        if trans < 0.9 {
+            let direct = eval_direct_lights(hit_s, mat, wo, 1.0, seed);
+            radiance += throughput * direct * mix(0.65, 1.0, ao);
+        }
+
+        if bounce + 1u >= max_bounces {
+            if trans < 0.5 {
+                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * 0.65;
+            }
+            break;
+        }
+
+        let hero_ch = min(u32(rand_f32(seed) * 3.0), 2u);
+        let bs = sample_openpbr_bsdf(mat, hit_s.normal, wo, hit_s.front_face, hero_ch, seed);
+        if max(bs.weight.x, max(bs.weight.y, bs.weight.z)) < 1e-4 {
+            break;
+        }
+        let clamped_w = min(bs.weight, vec3<f32>(6.0));
+        throughput *= clamped_w * mix(0.55, 1.0, ao);
+        prev_was_delta = bs.is_delta;
+        cur_cone = max(cur_cone * 2.0, rough * 0.25);
+
+        if bs.entered_medium {
+            ro = hit_s.pos - hit_s.geo_normal * 1.5e-3;
+        } else {
+            ro = hit_s.pos + hit_s.geo_normal * 1.5e-3;
+        }
+        rd = bs.wi;
+
+        if bounce >= 1u {
+            let p_survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.1, 0.95);
+            if rand_f32(seed) > p_survive {
+                break;
+            }
+            throughput /= p_survive;
+        }
+    }
+    return radiance;
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -630,62 +638,135 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let aperture_r = u_cam.lens_params.y;
     let focus_dist = u_cam.lens_params.z;
     let blades = u32(u_cam.shutter_params.y + 0.5);
+    let pixel_cone = (2.0 * half_h) / max(f32(height), 1.0);
 
-    var first_albedo = vec3<f32>(0.0);
+    var first_albedo = vec3<f32>(1.0);
     var first_normal = vec3<f32>(0.0, 1.0, 0.0);
     var first_depth = 1e6;
     var first_motion = vec2<f32>(0.0);
 
     if accum_count == 0u {
         let temporal_alpha = u_cam.vol_max.w;
-        var jx = 0.5;
-        var jy = 0.5;
-        if temporal_alpha > 0.001 {
-            let halton_x = array<f32, 4>(0.25, 0.75, 0.375, 0.875);
-            let halton_y = array<f32, 4>(0.333, 0.667, 0.167, 0.833);
-            let hi = frame_idx & 3u;
-            jx = halton_x[hi];
-            jy = halton_y[hi];
+        var sum_rad = vec3<f32>(0.0);
+        for (var s = 0u; s < spp_per_dispatch; s += 1u) {
+            var jx = 0.5;
+            var jy = 0.5;
+            if temporal_alpha > 0.001 || spp_per_dispatch > 1u {
+                let halton_x = array<f32, 8>(0.5, 0.25, 0.75, 0.125, 0.625, 0.375, 0.875, 0.0625);
+                let halton_y = array<f32, 8>(0.333, 0.667, 0.111, 0.444, 0.778, 0.222, 0.556, 0.889);
+                let hi = (frame_idx + s) & 7u;
+                jx = halton_x[hi];
+                jy = halton_y[hi];
+            }
+            let ndc_x = ((f32(gid.x) + jx) / f32(width)) * 2.0 - 1.0;
+            let ndc_y = 1.0 - ((f32(gid.y) + jy) / f32(height)) * 2.0;
+            let rd = normalize(
+                u_cam.cam_forward.xyz
+                    + u_cam.cam_right.xyz * (ndc_x * half_w)
+                    + u_cam.cam_up.xyz * (ndc_y * half_h)
+            );
+            var sa = vec3<f32>(1.0);
+            var sn = vec3<f32>(0.0, 1.0, 0.0);
+            var sd = 1e6;
+            var sm = vec2<f32>(0.0);
+            let rad = trace_realtime_pathtrace(
+                u_cam.cam_pos.xyz,
+                rd,
+                pixel_cone,
+                &seed,
+                &sa,
+                &sn,
+                &sd,
+                &sm,
+                gid.xy,
+                width,
+                height,
+                half_w,
+                half_h,
+            );
+            if s == 0u {
+                first_albedo = sa;
+                first_normal = sn;
+                first_depth = sd;
+                first_motion = sm;
+            }
+            sum_rad += min(max(rad, vec3<f32>(0.0)), vec3<f32>(32.0));
         }
-        let ndc_x = ((f32(gid.x) + jx) / f32(width)) * 2.0 - 1.0;
-        let ndc_y = 1.0 - ((f32(gid.y) + jy) / f32(height)) * 2.0;
-        let rd = normalize(u_cam.cam_forward.xyz + u_cam.cam_right.xyz * (ndc_x * half_w) + u_cam.cam_up.xyz * (ndc_y * half_h));
-        let rad = trace_realtime_hybrid(
-            u_cam.cam_pos.xyz,
-            rd,
-            &first_albedo,
-            &first_normal,
-            &first_depth,
-            &first_motion,
-            gid.xy,
-            width,
-            height,
-            half_w,
-            half_h,
-        );
-        let safe_rad = min(max(rad, vec3<f32>(0.0)), vec3<f32>(40.0));
-        var out_rad = vec4<f32>(safe_rad, 1.0);
-        if temporal_alpha > 0.001 && frame_idx > 1u {
+        let raw_rad = sum_rad / f32(spp_per_dispatch);
+        let demod_rad = raw_rad / max(first_albedo, vec3<f32>(0.05));
+        let cur_luma = dot(demod_rad, vec3<f32>(0.2126, 0.7152, 0.0722));
+
+        var out_rad = demod_rad;
+        var hist_len = 1.0;
+        var out_m1 = cur_luma;
+        var out_m2 = cur_luma * cur_luma;
+
+        if temporal_alpha > 0.001 && frame_idx > 1u && first_depth < 5e4 {
             let cur_uv = (vec2<f32>(f32(gid.x) + 0.5, f32(gid.y) + 0.5)) / vec2<f32>(f32(width), f32(height));
             let prev_uv = cur_uv - first_motion;
             if prev_uv.x >= 0.0 && prev_uv.x < 1.0 && prev_uv.y >= 0.0 && prev_uv.y < 1.0 {
-                let p_x = min(u32(prev_uv.x * f32(width)), width - 1u);
-                let p_y = min(u32(prev_uv.y * f32(height)), height - 1u);
-                let p_idx = p_y * width + p_x;
-                let prev_c = prev_accum_radiance[p_idx];
-                let prev_nd = prev_aov_normal_depth[p_idx];
-                let norm_ok = dot(prev_nd.xyz, first_normal) > 0.9;
-                let depth_diff = abs(prev_nd.w - first_depth) / max(first_depth, 0.25);
-                let depth_ok = (first_depth > 5e4 && prev_nd.w > 5e4) || depth_diff < 0.08;
-                if norm_ok && depth_ok && prev_c.w > 0.5 {
-                    out_rad = vec4<f32>(mix(prev_c.xyz, safe_rad, 0.35), 4.0);
+                let pf = prev_uv * vec2<f32>(f32(width), f32(height)) - vec2<f32>(0.5);
+                let x0 = i32(floor(pf.x));
+                let y0 = i32(floor(pf.y));
+                let fx = fract(pf.x);
+                let fy = fract(pf.y);
+                let bws = array<f32, 4>(
+                    (1.0 - fx) * (1.0 - fy),
+                    fx * (1.0 - fy),
+                    (1.0 - fx) * fy,
+                    fx * fy,
+                );
+                let offs = array<vec2<i32>, 4>(
+                    vec2<i32>(0, 0),
+                    vec2<i32>(1, 0),
+                    vec2<i32>(0, 1),
+                    vec2<i32>(1, 1),
+                );
+                var prev_sum = vec3<f32>(0.0);
+                var prev_h = 0.0;
+                var prev_m1 = 0.0;
+                var prev_m2 = 0.0;
+                var w_acc = 0.0;
+
+                for (var ti = 0; ti < 4; ti += 1) {
+                    let tx = clamp(x0 + offs[ti].x, 0, i32(width) - 1);
+                    let ty = clamp(y0 + offs[ti].y, 0, i32(height) - 1);
+                    let pidx = u32(ty) * width + u32(tx);
+                    let pnd = prev_aov_normal_depth[pidx];
+                    let norm_ok = dot(pnd.xyz, first_normal) > 0.88;
+                    let depth_diff = abs(pnd.w - first_depth) / max(first_depth, 0.25);
+                    let depth_ok = depth_diff < 0.07;
+                    let pc = prev_accum_radiance[pidx];
+                    if norm_ok && depth_ok && pc.w > 0.5 {
+                        let w = bws[ti];
+                        let pmv = prev_aov_motion_var[pidx];
+                        prev_sum += pc.xyz * w;
+                        prev_h += pc.w * w;
+                        prev_m1 += pmv.z * w;
+                        prev_m2 += pmv.w * w;
+                        w_acc += w;
+                    }
+                }
+
+                if w_acc > 0.05 {
+                    let p_rad = prev_sum / w_acc;
+                    let p_len = min(prev_h / w_acc, 16.0);
+                    let p_m1 = prev_m1 / w_acc;
+                    let p_m2 = prev_m2 / w_acc;
+                    hist_len = min(p_len + 1.0, 16.0);
+                    let alpha = max(1.0 / hist_len, temporal_alpha);
+                    out_rad = mix(p_rad, demod_rad, alpha);
+                    let alpha_m = max(1.0 / hist_len, 0.18);
+                    out_m1 = mix(p_m1, cur_luma, alpha_m);
+                    out_m2 = mix(p_m2, cur_luma * cur_luma, alpha_m);
                 }
             }
         }
-        accum_radiance[px] = out_rad;
+
+        accum_radiance[px] = vec4<f32>(out_rad, hist_len);
         aov_albedo[px] = vec4<f32>(first_albedo, 1.0);
         aov_normal_depth[px] = vec4<f32>(first_normal, first_depth);
-        aov_motion_var[px] = vec4<f32>(first_motion.x, first_motion.y, 0.0, 0.0);
+        aov_motion_var[px] = vec4<f32>(first_motion.x, first_motion.y, out_m1, out_m2);
         return;
     }
 
@@ -722,6 +803,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         var in_sss = false;
         var sss_radius = vec3<f32>(0.01);
         var prev_was_delta = true;
+        var cur_cone = pixel_cone;
 
         for (var bounce = 0u; bounce < max_bounces; bounce += 1u) {
             let hit = trace_scene(ro, rd, 1e6, shutter_t, false);
@@ -765,8 +847,11 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             var hit_p = hit;
-            let mat = resolve_material(materials[hit.mat_id], hit.uv);
-            hit_p.normal = apply_surface_normal(hit, mat);
+            var resolved_uv = hit.uv;
+            var ao = 1.0;
+            var mat = resolve_material(materials[hit.mat_id], hit, rd, cur_cone, &resolved_uv, &ao);
+            hit_p.normal = apply_surface_normal(hit, mat, resolved_uv, rd, cur_cone);
+            apply_decals(&hit_p, &mat);
             let wo = -rd;
 
             if bounce == 0u && s == 0u {
@@ -780,7 +865,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             if mat.roughness_ior_trans_abbe.z < 0.9 {
-                radiance += throughput * eval_direct_lights(hit_p, mat, wo, shutter_t, &seed);
+                radiance += throughput * eval_direct_lights(hit_p, mat, wo, shutter_t, &seed) * mix(0.65, 1.0, ao);
             }
 
             if !dispersed && accum_count > 2u && mat.roughness_ior_trans_abbe.z > 0.05 && mat.roughness_ior_trans_abbe.w > 1.0 {
@@ -791,11 +876,12 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             let bs = sample_openpbr_bsdf(mat, hit_p.normal, wo, hit_p.front_face, hero_ch, &seed);
-            throughput *= bs.weight;
+            throughput *= bs.weight * mix(0.55, 1.0, ao);
             prev_was_delta = bs.is_delta;
+            cur_cone = max(cur_cone * 2.0, mat.roughness_ior_trans_abbe.x * 0.25);
 
             if bs.entered_medium {
-                ro = hit.pos - hit.geo_normal * 1e-3;
+                ro = hit_p.pos - hit_p.geo_normal * 1e-3;
                 if mat.subsurface_radius_weight.w > 0.01 && mat.roughness_ior_trans_abbe.z < 0.1 {
                     in_sss = true;
                     sss_radius = mat.subsurface_radius_weight.xyz;
@@ -803,49 +889,47 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     in_medium_sigma = mat.absorption_phase.xyz;
                 }
             } else {
-                let side = select(-1.0, 1.0, dot(bs.wi, hit.geo_normal) > 0.0);
-                ro = hit.pos + hit.geo_normal * (1e-3 * side);
-                if !hit.front_face && dot(bs.wi, hit.geo_normal) > 0.0 {
+                ro = hit_p.pos + hit_p.geo_normal * 1e-3;
+                if !hit_p.front_face {
                     in_medium_sigma = vec3<f32>(0.0);
+                    in_sss = false;
                 }
             }
             rd = bs.wi;
 
+            let max_c = max(throughput.x, max(throughput.y, throughput.z));
+            if max_c < 1e-4 {
+                break;
+            }
             if bounce >= 2u {
-                let p_survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05, 0.95);
-                if rand_f32(&seed) > p_survive {
+                let p_rr = clamp(max_c, 0.08, 0.95);
+                if rand_f32(&seed) > p_rr {
                     break;
                 }
-                throughput /= p_survive;
+                throughput /= p_rr;
             }
         }
 
-        let clamped = min(radiance, vec3<f32>(40.0));
-        if all(clamped == clamped) {
-            sum_rad += clamped;
-        }
+        let clamped = min(max(radiance, vec3<f32>(0.0)), vec3<f32>(32.0));
+        sum_rad += clamped;
     }
 
-    let sample_rad = sum_rad / f32(spp_per_dispatch);
-    let lum = dot(sample_rad, vec3<f32>(0.2126, 0.7152, 0.0722));
-    var out_rad: vec4<f32>;
-    var out_var = 1.0;
-
+    let sample_avg = sum_rad / f32(spp_per_dispatch);
     if accum_count <= 1u {
-        out_rad = vec4<f32>(sample_rad, 1.0);
+        accum_radiance[px] = vec4<f32>(sample_avg, f32(spp_per_dispatch));
+        aov_albedo[px] = vec4<f32>(first_albedo, 1.0);
+        aov_normal_depth[px] = vec4<f32>(first_normal, first_depth);
+        let l = dot(sample_avg, vec3<f32>(0.2126, 0.7152, 0.0722));
+        aov_motion_var[px] = vec4<f32>(0.0, 0.0, l, 1.0);
     } else {
         let prev = accum_radiance[px];
-        let n = prev.w + 1.0;
-        let mean_rgb = prev.xyz + (sample_rad - prev.xyz) / n;
-        let prev_lum = dot(prev.xyz, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let delta = abs(lum - prev_lum);
-        out_var = mix(prev_mv.w, delta / max(prev_lum + 0.1, 0.1), 0.15);
-        out_rad = vec4<f32>(mean_rgb, n);
+        let new_n = prev.w + f32(spp_per_dispatch);
+        let blended = (prev.xyz * prev.w + sum_rad) / max(new_n, 1.0);
+        accum_radiance[px] = vec4<f32>(blended, new_n);
+        let l = dot(sample_avg, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let mean_l = prev_mv.z + (l - prev_mv.z) / max(new_n, 1.0);
+        let var_l = mix(prev_mv.w, abs(l - mean_l) / max(mean_l + 0.05, 0.05), 0.15);
+        aov_motion_var[px] = vec4<f32>(0.0, 0.0, mean_l, var_l);
     }
-
-    accum_radiance[px] = out_rad;
-    aov_albedo[px] = vec4<f32>(first_albedo, 1.0);
-    aov_normal_depth[px] = vec4<f32>(first_normal, first_depth);
-    aov_motion_var[px] = vec4<f32>(first_motion.x, first_motion.y, lum, out_var);
 }
 "#;

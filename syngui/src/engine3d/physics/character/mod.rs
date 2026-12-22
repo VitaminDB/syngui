@@ -1,0 +1,291 @@
+use crate::engine3d::math::{Aabb, Vec3};
+
+#[derive(Clone, Copy, Debug)]
+pub struct CharacterConfig {
+    pub radius: f32,
+    pub stand_height: f32,
+    pub crouch_height: f32,
+    pub stand_eye_height: f32,
+    pub crouch_eye_height: f32,
+    pub step_height: f32,
+    pub max_slope_cos: f32,
+}
+
+impl Default for CharacterConfig {
+    fn default() -> Self {
+        Self {
+            radius: 0.40,
+            stand_height: 1.82,
+            crouch_height: 1.18,
+            stand_eye_height: 1.62,
+            crouch_eye_height: 1.02,
+            step_height: 0.46,
+            max_slope_cos: 0.70,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CharacterCapsule {
+    pub feet_pos: Vec3,
+    pub velocity: Vec3,
+    pub height: f32,
+    pub grounded: bool,
+    pub crouching: bool,
+    pub config: CharacterConfig,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct StaticColliderBox {
+    pub aabb: Aabb,
+    pub penetration_resistance: f32,
+    pub surface_kind: u8,
+}
+
+impl CharacterCapsule {
+    pub fn new(feet_pos: Vec3, config: CharacterConfig) -> Self {
+        Self {
+            feet_pos,
+            velocity: Vec3::ZERO,
+            height: config.stand_height,
+            grounded: false,
+            crouching: false,
+            config,
+        }
+    }
+
+    pub fn eye_position(&self) -> Vec3 {
+        let t = ((self.height - self.config.crouch_height)
+            / (self.config.stand_height - self.config.crouch_height).max(1e-4))
+        .clamp(0.0, 1.0);
+        let eye_h = self.config.crouch_eye_height
+            + (self.config.stand_eye_height - self.config.crouch_eye_height) * t;
+        Vec3::new(self.feet_pos.x, self.feet_pos.y + eye_h, self.feet_pos.z)
+    }
+
+    pub fn bounds(&self) -> Aabb {
+        let r = self.config.radius;
+        Aabb::new(
+            Vec3::new(self.feet_pos.x - r, self.feet_pos.y, self.feet_pos.z - r),
+            Vec3::new(
+                self.feet_pos.x + r,
+                self.feet_pos.y + self.height,
+                self.feet_pos.z + r,
+            ),
+        )
+    }
+
+    pub fn can_stand(&self, world_boxes: &[StaticColliderBox]) -> bool {
+        let r = self.config.radius * 0.96;
+        let test = Aabb::new(
+            Vec3::new(self.feet_pos.x - r, self.feet_pos.y + 0.05, self.feet_pos.z - r),
+            Vec3::new(
+                self.feet_pos.x + r,
+                self.feet_pos.y + self.config.stand_height,
+                self.feet_pos.z + r,
+            ),
+        );
+        !world_boxes.iter().any(|b| aabb_overlaps(test, b.aabb))
+    }
+
+    pub fn set_crouch(&mut self, want_crouch: bool, dt: f32, world_boxes: &[StaticColliderBox]) {
+        let target_crouch = if want_crouch {
+            true
+        } else {
+            !self.can_stand(world_boxes)
+        };
+        self.crouching = target_crouch;
+        let target_h = if target_crouch {
+            self.config.crouch_height
+        } else {
+            self.config.stand_height
+        };
+        let blend = (dt * 12.0).clamp(0.0, 1.0);
+        self.height += (target_h - self.height) * blend;
+    }
+
+    pub fn move_and_slide(&mut self, dt: f32, world_boxes: &[StaticColliderBox]) {
+        let prev_grounded = self.grounded;
+        let mut pos = self.feet_pos;
+        let mut vel = self.velocity;
+
+        let disp_xz = Vec3::new(vel.x * dt, 0.0, vel.z * dt);
+        let mut horiz_pos = Vec3::new(pos.x + disp_xz.x, pos.y, pos.z + disp_xz.z);
+        let mut hit_wall = false;
+        resolve_horizontal(&mut horiz_pos, &mut vel, self.config.radius, self.height, world_boxes, &mut hit_wall);
+
+        if hit_wall && prev_grounded && self.config.step_height > 0.01 {
+            let mut stepped = Vec3::new(
+                pos.x + disp_xz.x,
+                pos.y + self.config.step_height,
+                pos.z + disp_xz.z,
+            );
+            let mut step_vel = vel;
+            let mut step_hit = false;
+            resolve_horizontal(
+                &mut stepped,
+                &mut step_vel,
+                self.config.radius,
+                self.height,
+                world_boxes,
+                &mut step_hit,
+            );
+            let step_dist2 = (stepped.x - pos.x).powi(2) + (stepped.z - pos.z).powi(2);
+            let base_dist2 = (horiz_pos.x - pos.x).powi(2) + (horiz_pos.z - pos.z).powi(2);
+            let headroom_ok = !world_boxes.iter().any(|b| {
+                aabb_overlaps(
+                    capsule_aabb(stepped, self.config.radius * 0.98, self.height),
+                    b.aabb,
+                )
+            });
+            if step_dist2 > base_dist2 + 1e-5 && headroom_ok {
+                let floor_y = find_floor_below(stepped, self.config.radius, self.config.step_height + 0.05, world_boxes);
+                if let Some(fy) = floor_y {
+                    if fy <= pos.y + self.config.step_height + 0.01 && fy >= pos.y - 0.05 {
+                        horiz_pos = Vec3::new(stepped.x, fy, stepped.z);
+                        vel = step_vel;
+                    }
+                }
+            }
+        }
+
+        pos = horiz_pos;
+        pos.y += vel.y * dt;
+        let mut grounded = false;
+
+        let cap = capsule_aabb(pos, self.config.radius, self.height);
+        for b in world_boxes {
+            if !aabb_overlaps(cap, b.aabb) {
+                continue;
+            }
+            if vel.y <= 0.0 && self.feet_pos.y >= b.aabb.max.y - 0.25 {
+                pos.y = b.aabb.max.y;
+                vel.y = 0.0;
+                grounded = true;
+            } else if vel.y > 0.0 && self.feet_pos.y + self.height <= b.aabb.min.y + 0.25 {
+                pos.y = b.aabb.min.y - self.height;
+                vel.y = 0.0;
+            }
+        }
+
+        if !grounded && vel.y <= 0.0 {
+            if let Some(fy) = find_floor_below(pos, self.config.radius, 0.04, world_boxes) {
+                if (pos.y - fy).abs() <= 0.04 {
+                    pos.y = fy;
+                    vel.y = 0.0;
+                    grounded = true;
+                }
+            }
+        }
+
+        self.feet_pos = pos;
+        self.velocity = vel;
+        self.grounded = grounded;
+    }
+}
+
+fn capsule_aabb(feet: Vec3, radius: f32, height: f32) -> Aabb {
+    Aabb::new(
+        Vec3::new(feet.x - radius, feet.y, feet.z - radius),
+        Vec3::new(feet.x + radius, feet.y + height, feet.z + radius),
+    )
+}
+
+fn aabb_overlaps(a: Aabb, b: Aabb) -> bool {
+    a.min.x < b.max.x
+        && a.max.x > b.min.x
+        && a.min.y < b.max.y
+        && a.max.y > b.min.y
+        && a.min.z < b.max.z
+        && a.max.z > b.min.z
+}
+
+fn resolve_horizontal(
+    pos: &mut Vec3,
+    vel: &mut Vec3,
+    radius: f32,
+    height: f32,
+    boxes: &[StaticColliderBox],
+    hit_wall: &mut bool,
+) {
+    for _ in 0..4 {
+        let mut moved = false;
+        let cap = Aabb::new(
+            Vec3::new(pos.x - radius, pos.y + 0.04, pos.z - radius),
+            Vec3::new(pos.x + radius, pos.y + height - 0.02, pos.z + radius),
+        );
+        for b in boxes {
+            if !aabb_overlaps(cap, b.aabb) {
+                continue;
+            }
+            let cx = pos.x.clamp(b.aabb.min.x, b.aabb.max.x);
+            let cz = pos.z.clamp(b.aabb.min.z, b.aabb.max.z);
+            let dx = pos.x - cx;
+            let dz = pos.z - cz;
+            let dist2 = dx * dx + dz * dz;
+            if dist2 >= radius * radius {
+                continue;
+            }
+            *hit_wall = true;
+            if dist2 > 1e-8 {
+                let d = dist2.sqrt();
+                let nx = dx / d;
+                let nz = dz / d;
+                let push = radius - d + 1e-4;
+                pos.x += nx * push;
+                pos.z += nz * push;
+                let vn = vel.x * nx + vel.z * nz;
+                if vn < 0.0 {
+                    vel.x -= nx * vn;
+                    vel.z -= nz * vn;
+                }
+            } else {
+                let ox_l = (pos.x + radius) - b.aabb.min.x;
+                let ox_r = b.aabb.max.x - (pos.x - radius);
+                let oz_l = (pos.z + radius) - b.aabb.min.z;
+                let oz_r = b.aabb.max.z - (pos.z - radius);
+                let min_o = ox_l.min(ox_r).min(oz_l).min(oz_r);
+                if (min_o - ox_l).abs() < 1e-5 {
+                    pos.x -= ox_l + 1e-4;
+                    vel.x = vel.x.min(0.0);
+                } else if (min_o - ox_r).abs() < 1e-5 {
+                    pos.x += ox_r + 1e-4;
+                    vel.x = vel.x.max(0.0);
+                } else if (min_o - oz_l).abs() < 1e-5 {
+                    pos.z -= oz_l + 1e-4;
+                    vel.z = vel.z.min(0.0);
+                } else {
+                    pos.z += oz_r + 1e-4;
+                    vel.z = vel.z.max(0.0);
+                }
+            }
+            moved = true;
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
+fn find_floor_below(
+    pos: Vec3,
+    radius: f32,
+    max_drop: f32,
+    boxes: &[StaticColliderBox],
+) -> Option<f32> {
+    let r = radius * 0.92;
+    let probe = Aabb::new(
+        Vec3::new(pos.x - r, pos.y - max_drop, pos.z - r),
+        Vec3::new(pos.x + r, pos.y + 0.05, pos.z + r),
+    );
+    let mut best: Option<f32> = None;
+    for b in boxes {
+        if aabb_overlaps(probe, b.aabb) && b.aabb.max.y <= pos.y + 0.06 {
+            best = Some(match best {
+                Some(cur) => cur.max(b.aabb.max.y),
+                None => b.aabb.max.y,
+            });
+        }
+    }
+    best
+}

@@ -32,6 +32,9 @@ pub struct OpticalMaterial {
     pub normal_tex: i32,
     pub roughness_metallic_tex: i32,
     pub emission_tex: i32,
+    pub ao_tex: i32,
+    pub height_tex: i32,
+    pub height_scale: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -84,6 +87,9 @@ impl Default for OpticalMaterial {
             normal_tex: -1,
             roughness_metallic_tex: -1,
             emission_tex: -1,
+            ao_tex: -1,
+            height_tex: -1,
+            height_scale: 0.025,
         }
     }
 }
@@ -102,6 +108,8 @@ pub struct GpuMaterial {
     pub thin_film_params: [f32; 4],
     pub emission_strength: [f32; 4],
     pub tex_indices: [i32; 4],
+    pub tex_indices2: [i32; 4],
+    pub extra_params: [f32; 4],
 }
 
 impl From<&OpticalMaterial> for GpuMaterial {
@@ -163,6 +171,8 @@ impl From<&OpticalMaterial> for GpuMaterial {
                 m.emission_strength.max(0.0),
             ],
             tex_indices: [m.albedo_tex, m.normal_tex, m.roughness_metallic_tex, m.emission_tex],
+            tex_indices2: [m.ao_tex, m.height_tex, -1, -1],
+            extra_params: [m.height_scale.clamp(0.0, 0.25), 0.0, 0.0, 0.0],
         }
     }
 }

@@ -210,6 +210,11 @@ impl GpuTextureProducer for ViewportProducer {
         } = &mut *st;
         let r = renderer.as_mut()?.as_mut();
         r.quality = *quality;
+        if !scene.pending_particles.is_empty() {
+            let spawns = std::mem::take(&mut scene.pending_particles);
+            r.spawn_particles(&gpu.queue, &spawns);
+        }
+        r.step_particles(&gpu.queue, encoder, dt_sec.min(0.033));
         if let Some((header, voxels)) = pending_vol {
             r.update_volume(&gpu.device, &gpu.queue, header, &voxels);
         } else if fluid_cfg.enabled {

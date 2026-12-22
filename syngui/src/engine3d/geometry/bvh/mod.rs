@@ -36,6 +36,9 @@ pub struct GpuTriangle {
     pub n0: [f32; 4],
     pub n1: [f32; 4],
     pub n2: [f32; 4],
+    pub t0: [f32; 4],
+    pub t1: [f32; 4],
+    pub t2: [f32; 4],
     pub uv0_uv1: [f32; 4],
     pub uv2_mat: [f32; 4],
 }
@@ -95,15 +98,25 @@ pub fn build_blas_sah(mesh: &Mesh3D) -> Blas {
         b.grow_point(p2);
         tri_aabbs.push(b);
         centroids.push((p0 + p1 + p2) * (1.0 / 3.0));
+        let world_area = (p1 - p0).cross(p2 - p0).length().max(1e-10);
+        let du1 = v1.uv[0] - v0.uv[0];
+        let dv1 = v1.uv[1] - v0.uv[1];
+        let du2 = v2.uv[0] - v0.uv[0];
+        let dv2 = v2.uv[1] - v0.uv[1];
+        let uv_area = (du1 * dv2 - du2 * dv1).abs();
+        let uv_world_scale = (uv_area / world_area).sqrt();
         triangles.push(GpuTriangle {
             v0: [p0.x, p0.y, p0.z, 0.0],
             v1: [p1.x, p1.y, p1.z, 0.0],
             v2: [p2.x, p2.y, p2.z, 0.0],
-            n0: [v0.normal[0], v0.normal[1], v0.normal[2], v0.tangent[3]],
+            n0: [v0.normal[0], v0.normal[1], v0.normal[2], 0.0],
             n1: [v1.normal[0], v1.normal[1], v1.normal[2], 0.0],
             n2: [v2.normal[0], v2.normal[1], v2.normal[2], 0.0],
+            t0: v0.tangent,
+            t1: v1.tangent,
+            t2: v2.tangent,
             uv0_uv1: [v0.uv[0], v0.uv[1], v1.uv[0], v1.uv[1]],
-            uv2_mat: [v2.uv[0], v2.uv[1], 0.0, 0.0],
+            uv2_mat: [v2.uv[0], v2.uv[1], uv_world_scale, 0.0],
         });
     }
 
@@ -151,9 +164,12 @@ pub fn refit_blas(blas: &mut Blas, mesh: &Mesh3D) {
         t.v0 = [v0.position[0], v0.position[1], v0.position[2], 0.0];
         t.v1 = [v1.position[0], v1.position[1], v1.position[2], 0.0];
         t.v2 = [v2.position[0], v2.position[1], v2.position[2], 0.0];
-        t.n0 = [v0.normal[0], v0.normal[1], v0.normal[2], v0.tangent[3]];
+        t.n0 = [v0.normal[0], v0.normal[1], v0.normal[2], 0.0];
         t.n1 = [v1.normal[0], v1.normal[1], v1.normal[2], 0.0];
         t.n2 = [v2.normal[0], v2.normal[1], v2.normal[2], 0.0];
+        t.t0 = v0.tangent;
+        t.t1 = v1.tangent;
+        t.t2 = v2.tangent;
     }
 
     for i in (0..blas.nodes.len()).rev() {

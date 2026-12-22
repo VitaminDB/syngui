@@ -113,29 +113,39 @@ impl Mesh3D {
             let uv2 = self.vertices[i2].uv;
             let e1 = p1 - p0;
             let e2 = p2 - p0;
+            let area = e1.cross(e2).length();
+            if area < 1e-10 {
+                continue;
+            }
             let du1 = uv1[0] - uv0[0];
             let dv1 = uv1[1] - uv0[1];
             let du2 = uv2[0] - uv0[0];
             let dv2 = uv2[1] - uv0[1];
             let denom = du1 * dv2 - du2 * dv1;
-            if denom.abs() < 1e-8 {
+            if denom.abs() < 1e-9 {
                 continue;
             }
             let r = 1.0 / denom;
             let sdir = (e1 * dv2 - e2 * dv1) * r;
             let tdir = (e2 * du1 - e1 * du2) * r;
-            for idx in [i0, i1, i2] {
-                tan1[idx] += sdir;
-                tan2[idx] += tdir;
+            let s_norm = sdir.normalize_or(Vec3::X);
+            let t_norm = tdir.normalize_or(Vec3::Z);
+            let a0 = (p1 - p0).normalize_or(Vec3::X).dot((p2 - p0).normalize_or(Vec3::Z)).clamp(-1.0, 1.0).acos();
+            let a1 = (p2 - p1).normalize_or(Vec3::X).dot((p0 - p1).normalize_or(Vec3::Z)).clamp(-1.0, 1.0).acos();
+            let a2 = (p0 - p2).normalize_or(Vec3::X).dot((p1 - p2).normalize_or(Vec3::Z)).clamp(-1.0, 1.0).acos();
+            let weights = [(i0, a0 * area), (i1, a1 * area), (i2, a2 * area)];
+            for (idx, wt) in weights {
+                tan1[idx] += s_norm * wt;
+                tan2[idx] += t_norm * wt;
             }
         }
 
         for i in 0..n {
             let norm = self.vertices[i].norm().normalize_or(Vec3::Y);
             let t = tan1[i];
-            if t.length_sq() > 1e-10 {
+            if t.length_sq() > 1e-12 {
                 let ortho = (t - norm * norm.dot(t)).normalize_or(norm.any_orthogonal());
-                let w = if norm.cross(t).dot(tan2[i]) < 0.0 {
+                let w = if norm.cross(ortho).dot(tan2[i]) < 0.0 {
                     -1.0
                 } else {
                     1.0
