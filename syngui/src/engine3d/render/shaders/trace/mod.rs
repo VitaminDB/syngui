@@ -865,9 +865,12 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             var hit_p = hit;
             var resolved_uv = hit.uv;
             var ao = 1.0;
-            var mat = resolve_material(materials[hit.mat_id], hit, rd, cur_cone, &resolved_uv, &ao);
-            hit_p.normal = apply_surface_normal(hit, mat, resolved_uv, rd, cur_cone);
-            apply_decals(&hit_p, &mat);
+            let is_primary = bounce == 0u;
+            var mat = resolve_material(materials[hit.mat_id], hit, rd, cur_cone, is_primary, &resolved_uv, &ao);
+            if is_primary {
+                hit_p.normal = apply_surface_normal(hit, mat, resolved_uv, rd, cur_cone);
+                apply_decals(&hit_p, &mat);
+            }
             let wo = -rd;
 
             if bounce == 0u && s == 0u {
