@@ -42,11 +42,12 @@ fn cloud_noise(p: vec2<f32>) -> f32 {
 fn cloud_fbm(p_in: vec2<f32>) -> f32 {
     var p = p_in;
     var v = 0.0;
-    var a = 0.5;
-    for (var i = 0; i < 4; i += 1) {
+    var a = 0.52;
+    let rot = mat2x2<f32>(0.80, 0.60, -0.60, 0.80);
+    for (var i = 0; i < 5; i += 1) {
         v += a * cloud_noise(p);
-        p = p * 2.05 + vec2<f32>(13.7, -9.2);
-        a *= 0.5;
+        p = rot * p * 2.12 + vec2<f32>(17.3, -11.7);
+        a *= 0.48;
     }
     return v;
 }
