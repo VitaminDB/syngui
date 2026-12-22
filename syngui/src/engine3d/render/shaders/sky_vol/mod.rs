@@ -102,15 +102,16 @@ fn eval_physical_sky(rd: vec3<f32>, include_sun_disk: bool) -> vec3<f32> {
     var sky = single_scatter + multi_scatter;
 
     if include_sun_disk && cos_v > 0.03 && cos_s > -0.05 {
-        let wind = f32(u_cam.render_dims.z) * 0.00015;
-        let dome_uv = rd.xz / max(cos_v + 0.16, 0.18) * 1.45 + vec2<f32>(wind, wind * 0.4);
-        let n1 = cloud_fbm(dome_uv);
-        let n2 = cloud_fbm(dome_uv + sun_dir.xz * 0.12);
-        let cov = smoothstep(0.50, 0.78, n1) * smoothstep(0.03, 0.22, cos_v);
+        let wind = f32(u_cam.render_dims.z) * 0.00012;
+        let dome_uv = rd.xz / max(cos_v + 0.22, 0.22) * 1.15 + vec2<f32>(wind, wind * 0.35);
+        let warp = vec2<f32>(cloud_fbm(dome_uv * 0.9 + vec2<f32>(4.2, 1.7)), cloud_fbm(dome_uv * 0.9 + vec2<f32>(-3.1, 6.4)));
+        let n1 = cloud_fbm(dome_uv + warp * 0.75);
+        let n2 = cloud_fbm(dome_uv + warp * 0.75 + sun_dir.xz * 0.14);
+        let cov = smoothstep(0.52, 0.78, n1) * smoothstep(0.03, 0.24, cos_v);
         if cov > 0.005 {
-            let shade = clamp(0.55 + (n1 - n2) * 2.4 + max(cos_vs, 0.0) * 0.45, 0.22, 1.35);
-            let cloud_lit = (sun_trans * sun_intensity * 0.24 * shade + vec3<f32>(0.18, 0.24, 0.34) * max(cos_s, 0.05) * 0.55);
-            sky = mix(sky, cloud_lit, cov * 0.88);
+            let shade = clamp(0.62 + (n1 - n2) * 2.6 + max(cos_vs, 0.0) * 0.40, 0.28, 1.38);
+            let cloud_lit = (sun_trans * sun_intensity * 0.22 * shade + vec3<f32>(0.22, 0.28, 0.38) * max(cos_s, 0.08) * 0.45);
+            sky = mix(sky, cloud_lit, cov * 0.85);
         }
     }
 

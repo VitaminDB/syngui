@@ -112,6 +112,12 @@ fn apply_surface_normal(hit: HitInfo, mat: Material) -> vec3<f32> {
         let t = normalize(cross(up_ref, n));
         let b = normalize(cross(n, t));
         n = normalize(t * nm.x + b * nm.y + n * max(nm.z, 0.15));
+    } else if hit.t < 90.0 && abs(n.y) > 0.75 && mat.roughness_ior_trans_abbe.z < 0.1 {
+        let fade = clamp(1.0 - hit.t / 90.0, 0.0, 1.0);
+        let p = hit.pos.xz * 3.5;
+        let gx = sin(p.x * 1.7 + cos(p.y * 2.3)) * cos(p.y * 1.9);
+        let gz = cos(p.y * 1.8 + sin(p.x * 2.1)) * sin(p.x * 1.6);
+        n = normalize(n + vec3<f32>(gx, 0.0, gz) * (0.09 * fade));
     }
     return n;
 }
