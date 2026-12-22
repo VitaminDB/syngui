@@ -122,6 +122,34 @@ impl Camera3D {
         Ray::new(self.position.as_vec3(), dir)
     }
 
+    pub fn project_world_to_screen(
+        &self,
+        world_pos: Vec3,
+        viewport_w: f32,
+        viewport_h: f32,
+    ) -> Option<(f32, f32, f32)> {
+        if viewport_w <= 1.0 || viewport_h <= 1.0 {
+            return None;
+        }
+        let (right, up, forward) = self.basis();
+        let rel = world_pos - self.position.as_vec3();
+        let depth = rel.dot(forward);
+        if depth <= self.near.max(0.1) {
+            return None;
+        }
+        let aspect = viewport_w / viewport_h;
+        let half_h = (0.5 * self.fov_y_rad()).tan();
+        let half_w = half_h * aspect * self.anamorphic_squeeze;
+        let ndc_x = rel.dot(right) / (depth * half_w);
+        let ndc_y = rel.dot(up) / (depth * half_h);
+        if ndc_x.abs() > 1.15 || ndc_y.abs() > 1.15 {
+            return None;
+        }
+        let sx = (ndc_x * 0.5 + 0.5) * viewport_w;
+        let sy = (0.5 - ndc_y * 0.5) * viewport_h;
+        Some((sx, sy, depth))
+    }
+
     pub fn orientation(&self) -> DQuat {
         let forward = (self.target - self.position).normalize_or(-DVec3::Z);
         let right = forward.cross(self.up).normalize_or(DVec3::X);

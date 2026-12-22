@@ -155,7 +155,25 @@ impl Scene3D {
 
     pub fn add_texture(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> i32 {
         let idx = self.textures.len() as i32;
-        self.textures.push(Texture3D { width, height, rgba });
+        self.textures.push(Texture3D {
+            width,
+            height,
+            rgba,
+            repeat: false,
+        });
+        self.texture_revision = self.texture_revision.wrapping_add(1);
+        self.bump_revision();
+        idx
+    }
+
+    pub fn add_tiled_texture(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> i32 {
+        let idx = self.textures.len() as i32;
+        self.textures.push(Texture3D {
+            width,
+            height,
+            rgba,
+            repeat: true,
+        });
         self.texture_revision = self.texture_revision.wrapping_add(1);
         self.bump_revision();
         idx

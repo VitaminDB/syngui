@@ -13,7 +13,14 @@ fn unpack_srgb_rgb(p: u32) -> vec3<f32> {
     return vec3<f32>(srgb_to_lin_ch(r), srgb_to_lin_ch(g), srgb_to_lin_ch(b));
 }
 
-fn sample_tex_bilinear(tex_idx: i32, uv: vec2<f32>) -> vec3<f32> {
+fn unpack_linear_rgb(p: u32) -> vec3<f32> {
+    let r = f32(p & 255u) * (1.0 / 255.0);
+    let g = f32((p >> 8u) & 255u) * (1.0 / 255.0);
+    let b = f32((p >> 16u) & 255u) * (1.0 / 255.0);
+    return vec3<f32>(r, g, b);
+}
+
+fn sample_tex_bilinear_mode(tex_idx: i32, uv: vec2<f32>, is_srgb: bool) -> vec3<f32> {
     if tex_idx < 0 {
         return vec3<f32>(1.0);
     }
@@ -21,31 +28,77 @@ fn sample_tex_bilinear(tex_idx: i32, uv: vec2<f32>) -> vec3<f32> {
     if tinfo.width == 0u || tinfo.height == 0u {
         return vec3<f32>(1.0);
     }
-    let u = clamp(uv.x, 0.0, 1.0) * f32(tinfo.width - 1u);
-    let v = clamp(uv.y, 0.0, 1.0) * f32(tinfo.height - 1u);
-    let x0 = u32(floor(u));
-    let y0 = u32(floor(v));
-    let x1 = min(x0 + 1u, tinfo.width - 1u);
-    let y1 = min(y0 + 1u, tinfo.height - 1u);
-    let fx = u - f32(x0);
-    let fy = v - f32(y0);
+    let repeat = (tinfo.flags & 1u) != 0u;
     let w = tinfo.width;
+    let h = tinfo.height;
     let off = tinfo.offset;
-    let c00 = unpack_srgb_rgb(tex_data[off + y0 * w + x0]);
-    let c10 = unpack_srgb_rgb(tex_data[off + y0 * w + x1]);
-    let c01 = unpack_srgb_rgb(tex_data[off + y1 * w + x0]);
-    let c11 = unpack_srgb_rgb(tex_data[off + y1 * w + x1]);
+    var x0: u32;
+    var y0: u32;
+    var x1: u32;
+    var y1: u32;
+    var fx: f32;
+    var fy: f32;
+    if repeat {
+        let u = fract(uv.x) * f32(w);
+        let v = fract(uv.y) * f32(h);
+        x0 = u32(floor(u)) % w;
+        y0 = u32(floor(v)) % h;
+        x1 = (x0 + 1u) % w;
+        y1 = (y0 + 1u) % h;
+        fx = u - floor(u);
+        fy = v - floor(v);
+    } else {
+        let u = clamp(uv.x, 0.0, 1.0) * f32(w - 1u);
+        let v = clamp(uv.y, 0.0, 1.0) * f32(h - 1u);
+        x0 = u32(floor(u));
+        y0 = u32(floor(v));
+        x1 = min(x0 + 1u, w - 1u);
+        y1 = min(y0 + 1u, h - 1u);
+        fx = u - f32(x0);
+        fy = v - f32(y0);
+    }
+    let p00 = tex_data[off + y0 * w + x0];
+    let p10 = tex_data[off + y0 * w + x1];
+    let p01 = tex_data[off + y1 * w + x0];
+    let p11 = tex_data[off + y1 * w + x1];
+    if is_srgb {
+        let c00 = unpack_srgb_rgb(p00);
+        let c10 = unpack_srgb_rgb(p10);
+        let c01 = unpack_srgb_rgb(p01);
+        let c11 = unpack_srgb_rgb(p11);
+        return mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
+    }
+    let c00 = unpack_linear_rgb(p00);
+    let c10 = unpack_linear_rgb(p10);
+    let c01 = unpack_linear_rgb(p01);
+    let c11 = unpack_linear_rgb(p11);
     return mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
 }
 
 fn resolve_material(mat_in: Material, uv: vec2<f32>) -> Material {
     var m = mat_in;
     if m.tex_indices.x >= 0 {
-        let c = sample_tex_bilinear(m.tex_indices.x, uv);
+        let c = sample_tex_bilinear_mode(m.tex_indices.x, uv, true);
         m.base_color_metallic = vec4<f32>(m.base_color_metallic.xyz * c, m.base_color_metallic.w);
     }
+    if m.tex_indices.z >= 0 {
+        let rm = sample_tex_bilinear_mode(m.tex_indices.z, uv, false);
+        m.roughness_ior_trans_abbe = vec4<f32>(
+            max(rm.x, 0.02),
+            m.roughness_ior_trans_abbe.y,
+            m.roughness_ior_trans_abbe.z,
+            m.roughness_ior_trans_abbe.w,
+        );
+        m.base_color_metallic = vec4<f32>(m.base_color_metallic.xyz, rm.y);
+        m.clearcoat_params = vec4<f32>(
+            rm.z,
+            m.clearcoat_params.y,
+            m.clearcoat_params.z,
+            m.clearcoat_params.w,
+        );
+    }
     if m.tex_indices.w >= 0 && m.emission_strength.w > 1e-4 {
-        let e = sample_tex_bilinear(m.tex_indices.w, uv);
+        let e = sample_tex_bilinear_mode(m.tex_indices.w, uv, true);
         m.emission_strength = vec4<f32>(m.emission_strength.xyz * e, m.emission_strength.w);
     }
     return m;

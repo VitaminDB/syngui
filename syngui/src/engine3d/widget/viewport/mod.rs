@@ -1,5 +1,5 @@
 use crate::core::{Color, Point, Rect, Size};
-use crate::engine3d::camera::OrbitController;
+use crate::engine3d::camera::{Camera3D, OrbitController};
 use crate::engine3d::geometry::MeshLibrary;
 use crate::engine3d::render::{Engine3dRenderer, GpuVolumeHeader, RenderQuality};
 use crate::engine3d::scene::Scene3D;
@@ -50,6 +50,7 @@ pub struct Viewport3DState {
     pub interactive_camera: bool,
     pub on_tick: Option<Box<dyn FnMut(&mut Scene3D, &mut MeshLibrary, f64) + Send>>,
     pub on_click: Option<Box<dyn FnMut(f32, f32, u32, u32, MouseButton) + Send>>,
+    pub on_overlay: Option<Box<dyn Fn(&mut DisplayList, Rect, &Camera3D) + Send>>,
     pub pending_volume: Option<(GpuVolumeHeader, Vec<[f32; 2]>)>,
     pub gpu_fluid_paused: bool,
     pub pending_snapshot_path: Option<String>,
@@ -70,6 +71,7 @@ impl Viewport3DState {
             interactive_camera: true,
             on_tick: None,
             on_click: None,
+            on_overlay: None,
             pending_volume: None,
             gpu_fluid_paused: false,
             pending_snapshot_path: None,
@@ -106,6 +108,13 @@ impl Viewport3DState {
         f: F,
     ) {
         self.on_click = Some(Box::new(f));
+    }
+
+    pub fn set_on_overlay<F: Fn(&mut DisplayList, Rect, &Camera3D) + Send + 'static>(
+        &mut self,
+        f: F,
+    ) {
+        self.on_overlay = Some(Box::new(f));
     }
 
     pub fn pick_at(&self, local_x: f32, local_y: f32) -> Option<PickHit> {
@@ -396,6 +405,11 @@ impl Element for Viewport3DElement {
                 Rect::new(Point::zero(), Size::new(1.0, 1.0)),
                 Color::WHITE,
             );
+        }
+        if let Ok(st) = self.state.lock() {
+            if let Some(ref overlay) = st.on_overlay {
+                overlay(list, self.bounds, &st.scene.camera);
+            }
         }
     }
 

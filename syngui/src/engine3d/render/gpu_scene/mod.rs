@@ -203,7 +203,7 @@ impl GpuSceneBuffers {
                         width: tex.width,
                         height: tex.height,
                         offset,
-                        flags: 0,
+                        flags: if tex.repeat { 1 } else { 0 },
                     });
                 } else {
                     metas.push(GpuTextureMeta::default());
