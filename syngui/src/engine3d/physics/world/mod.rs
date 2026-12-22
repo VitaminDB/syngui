@@ -255,20 +255,20 @@ impl PhysicsWorld {
     pub fn sync_to_scene(&self, scene: &mut Scene3D) {
         for b in &self.bodies {
             if let Some(eid) = b.entity {
-                let scale = scene
-                    .components
-                    .locals
-                    .get(eid)
-                    .map(|t| t.scale)
-                    .unwrap_or(DVec3::ONE);
-                scene.set_local_transform(
-                    eid,
-                    Transform3D {
-                        position: b.position,
-                        rotation: b.rotation,
-                        scale,
-                    },
-                );
+                let prev = scene.components.locals.get(eid).copied();
+                let scale = prev.map(|t| t.scale).unwrap_or(DVec3::ONE);
+                let next = Transform3D {
+                    position: b.position,
+                    rotation: b.rotation,
+                    scale,
+                };
+                let moved = prev.is_none_or(|p| {
+                    (p.position - next.position).length_sq() > 1e-12
+                        || (1.0 - p.rotation.dot(next.rotation).abs()) > 1e-12
+                });
+                if moved {
+                    scene.set_local_transform(eid, next);
+                }
             }
         }
         scene.time_sec = self.stats.sim_time;

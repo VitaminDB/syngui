@@ -97,11 +97,16 @@ fn main() {
                             if !t.adapter_name.is_empty() {
                                 gpu_sig.set(t.adapter_name);
                             }
+                            let mode_txt = if t.spp_accumulated == 0 {
+                                "RT (0 шума)".to_string()
+                            } else {
+                                format!("Кино PT | SPP: {}", t.spp_accumulated)
+                            };
                             stats_sig.set(format!(
-                                "FPS: {:.1} ({:.1} мс) | SPP: {} | {}×{} | △{}",
+                                "FPS: {:.1} ({:.1} мс) | {} | {}×{} | △{}",
                                 t.fps,
                                 t.frame_ms,
-                                t.spp_accumulated,
+                                mode_txt,
                                 t.resolution.0,
                                 t.resolution.1,
                                 t.triangles
@@ -206,31 +211,28 @@ fn main() {
                     .child(
                         Row::new()
                             .class("row-gap")
-                            .child(
-                                Button::new("Пауза / Старт")
-                                    .class("btn-primary")
-                                    .on_click(move || {
+                            .child(Reactive::new(move || {
+                                let paused = paused_sig.get();
+                                let label = if paused {
+                                    "Старт физики"
+                                } else {
+                                    "Пауза физики"
+                                };
+                                let vp_p = Arc::clone(&vp_pause);
+                                let sim_p = Arc::clone(&sim_pause);
+                                vec![Box::new(Button::new(label).class("btn-primary").on_click(
+                                    move || {
                                         let next = !paused_sig.get_untracked();
                                         paused_sig.set(next);
-                                        if let Ok(mut s) = sim_pause.lock() {
+                                        if let Ok(mut s) = sim_p.lock() {
                                             s.paused = next;
                                         }
-                                        if let Ok(mut vp) = vp_pause.lock() {
+                                        if let Ok(mut vp) = vp_p.lock() {
                                             vp.gpu_fluid_paused = next;
-                                            if next {
-                                                vp.quality.mode = RenderMode::CinemaProgressive;
-                                                vp.quality.spp_per_frame = 4;
-                                                vp.quality.max_bounces = 8;
-                                                cinema_sig.set(true);
-                                            } else {
-                                                vp.quality.mode = RenderMode::Realtime;
-                                                vp.quality.spp_per_frame = 2;
-                                                vp.quality.max_bounces = 6;
-                                                cinema_sig.set(false);
-                                            }
                                         }
-                                    }),
-                            )
+                                    },
+                                ))]
+                            }))
                             .child(Button::new("Сброс").class("btn").on_click(move || {
                                 let k = scene_sig.get_untracked();
                                 let (ns, nm, nsim) = build_scene(k);
@@ -244,31 +246,38 @@ fn main() {
                                 paused_sig.set(false);
                             })),
                     )
-                    .child(
-                        Button::new("Кино (Progressive) / Реалтайм")
-                            .class("btn")
-                            .on_click(move || {
-                                let next = !cinema_sig.get_untracked();
-                                cinema_sig.set(next);
-                                if let Ok(mut vp) = vp_mode.lock() {
-                                    vp.quality.mode = if next {
-                                        RenderMode::CinemaProgressive
-                                    } else {
-                                        RenderMode::Realtime
-                                    };
-                                    vp.quality.spp_per_frame = if next { 4 } else { 2 };
-                                    vp.quality.max_bounces = if next { 8 } else { 6 };
-                                }
-                            }),
-                    )
+                    .child(Reactive::new(move || {
+                        let is_cinema = cinema_sig.get();
+                        let label = if is_cinema {
+                            "Режим: Кино Path Tracing (нажми -> RT)"
+                        } else {
+                            "Режим: Реалтайм RT 0 шума (нажми -> Кино)"
+                        };
+                        let cls = if is_cinema { "btn" } else { "btn-on" };
+                        let vp_m = Arc::clone(&vp_mode);
+                        vec![Box::new(Button::new(label).class(cls).on_click(move || {
+                            let next = !cinema_sig.get_untracked();
+                            cinema_sig.set(next);
+                            if let Ok(mut vp) = vp_m.lock() {
+                                vp.quality.mode = if next {
+                                    RenderMode::CinemaProgressive
+                                } else {
+                                    RenderMode::Realtime
+                                };
+                                vp.quality.spp_per_frame = if next { 4 } else { 1 };
+                                vp.quality.max_bounces = if next { 8 } else { 5 };
+                            }
+                        }))]
+                    }))
                     .child(Text::new("АНТИ-МЕРЦАНИЕ И ЭФФЕКТЫ").class("section"))
                     .child(
-                        Button::new("Чистая картинка (выкл все эффекты)")
+                        Button::new("Чистая картинка (RT 0 шума, без эффектов)")
                             .class("btn-primary")
                             .on_click(move || {
-                                temporal_sig.set(true);
-                                lock_seed_sig.set(true);
-                                denoiser_sig.set(true);
+                                cinema_sig.set(false);
+                                temporal_sig.set(false);
+                                lock_seed_sig.set(false);
+                                denoiser_sig.set(false);
                                 dof_sig.set(false);
                                 mblur_sig.set(false);
                                 bloom_sig.set(false);
@@ -276,9 +285,12 @@ fn main() {
                                 vig_sig.set(false);
                                 noise_sig.set(false);
                                 if let Ok(mut vp) = vp_clean.lock() {
-                                    vp.quality.temporal_anti_flicker = true;
-                                    vp.quality.lock_noise_seed = true;
-                                    vp.quality.denoiser.enabled = true;
+                                    vp.quality.mode = RenderMode::Realtime;
+                                    vp.quality.spp_per_frame = 1;
+                                    vp.quality.max_bounces = 5;
+                                    vp.quality.temporal_anti_flicker = false;
+                                    vp.quality.lock_noise_seed = false;
+                                    vp.quality.denoiser.enabled = false;
                                     vp.scene.camera.dof_enabled = false;
                                     vp.scene.camera.motion_blur_enabled = false;
                                     vp.quality.post.bloom_strength = 0.0;
