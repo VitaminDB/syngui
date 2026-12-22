@@ -456,8 +456,22 @@ pub(crate) fn gpu_renderer_with(size: (u32, u32), scale: f64, high_performance: 
         }))
         .map_err(|e| format!("нет GPU-адаптера: {e}"))?,
     };
+    #[cfg(feature = "engine3d")]
+    let required_features = adapter.features()
+        & (wgpu::Features::SHADER_F16
+            | wgpu::Features::FLOAT32_FILTERABLE
+            | wgpu::Features::TIMESTAMP_QUERY
+            | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
+    #[cfg(not(feature = "engine3d"))]
+    let required_features = wgpu::Features::empty();
+    #[cfg(feature = "engine3d")]
+    let required_limits = adapter.limits();
+    #[cfg(not(feature = "engine3d"))]
+    let required_limits = wgpu::Limits::default();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("syngui offscreen"),
+        required_features,
+        required_limits,
         ..Default::default()
     }))
     .map_err(|e| format!("не создать устройство: {e}"))?;

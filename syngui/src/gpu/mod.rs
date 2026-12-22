@@ -23,8 +23,9 @@ pub use image_store::image_file_size;
 #[cfg(feature = "svg")]
 pub use image_store::rasterize_svg;
 pub use image_store::{
-    set_yuv16_supported, yuv16_supported, AnimFrame, Animation, ImageData, ImageHandle,
-    ImageLoadState, ImageSource, ImageStore, YuvDmaBuf, YuvFrame, YuvHdr, YuvLayout, YuvMatrix,
+    set_yuv16_supported, yuv16_supported, AnimFrame, Animation, GpuProducedFrame,
+    GpuTextureProducer, ImageData, ImageHandle, ImageLoadState, ImageSource, ImageStore,
+    YuvDmaBuf, YuvFrame, YuvHdr, YuvLayout, YuvMatrix,
 };
 pub use pipeline::RenderPipeline;
 pub use renderer::{RenderStats, Renderer};

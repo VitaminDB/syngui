@@ -407,13 +407,20 @@ pub fn set_pixelated(handle: u32, on: bool) {
     }
 }
 
+struct GpuProducedEntry {
+    generation: u64,
+    _view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    bind_group_nearest: wgpu::BindGroup,
+}
+
 pub struct ImageGpuCache {
     #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
     external: External,
     images: HashMap<u32, GpuImage>,
+    gpu_views: HashMap<u32, GpuProducedEntry>,
     yuv: HashMap<u32, GpuYuv>,
     sampler: wgpu::Sampler,
-    /// Без сглаживания при увеличении: картинки с [`set_pixelated`].
     sampler_nearest: wgpu::Sampler,
     bind_group_layout: wgpu::BindGroupLayout,
     yuv_layout: wgpu::BindGroupLayout,
@@ -548,6 +555,7 @@ impl ImageGpuCache {
             #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
             external: External::default(),
             images: HashMap::new(),
+            gpu_views: HashMap::new(),
             yuv: HashMap::new(),
             sampler_nearest: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("Image Sampler Nearest"),
@@ -1232,6 +1240,7 @@ impl ImageGpuCache {
         store.poll_bg();
         for handle in store.take_pending_frees() {
             self.images.remove(&handle.0);
+            self.gpu_views.remove(&handle.0);
             self.yuv.remove(&handle.0);
         }
         // Бюджет на кадр в байтах: одна загрузка большого постера с мипами —
@@ -1245,9 +1254,58 @@ impl ImageGpuCache {
         }
     }
 
+    pub fn run_gpu_producers(
+        &mut self,
+        gpu: &crate::gpu::GpuShared,
+        producers: &[(u32, std::sync::Arc<dyn super::image_store::GpuTextureProducer>)],
+        scale: f32,
+    ) {
+        if producers.is_empty() {
+            return;
+        }
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("syngui gpu producers"),
+            });
+        let mut updates = Vec::with_capacity(producers.len());
+        for (handle_id, producer) in producers {
+            if let Some(frame) = producer.render_gpu(gpu, &mut encoder, scale) {
+                updates.push((*handle_id, frame));
+            }
+        }
+        gpu.queue.submit(std::iter::once(encoder.finish()));
+        for (handle_id, frame) in updates {
+            let same = self
+                .gpu_views
+                .get(&handle_id)
+                .is_some_and(|e| e.generation == frame.generation);
+            if !same {
+                let (bind_group, bind_group_nearest) =
+                    self.image_bind_groups(&gpu.device, &frame.view);
+                self.gpu_views.insert(
+                    handle_id,
+                    GpuProducedEntry {
+                        generation: frame.generation,
+                        _view: frame.view,
+                        bind_group,
+                        bind_group_nearest,
+                    },
+                );
+            }
+        }
+    }
+
     pub fn get_bind_group(&self, handle_id: u32) -> Option<&wgpu::BindGroup> {
         let nearest = PIXELATED_ANY.load(std::sync::atomic::Ordering::Relaxed)
             && PIXELATED.read().is_ok_and(|s| s.contains(&handle_id));
+        if let Some(entry) = self.gpu_views.get(&handle_id) {
+            return Some(if nearest {
+                &entry.bind_group_nearest
+            } else {
+                &entry.bind_group
+            });
+        }
         self.images.get(&handle_id).map(|img| {
             if nearest {
                 img.bind_group_nearest()

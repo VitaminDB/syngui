@@ -779,6 +779,7 @@ impl AppHandler {
             other => other,
         };
 
+        #[cfg(not(feature = "engine3d"))]
         let limits_for = |adapter: &wgpu::Adapter| {
             if cfg!(target_arch = "wasm32") || cfg!(target_os = "android") {
                 wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
@@ -791,9 +792,20 @@ impl AppHandler {
             }
         };
         let open = |adapter: wgpu::Adapter| {
+            #[cfg(feature = "engine3d")]
+            let limits = adapter.limits();
+            #[cfg(not(feature = "engine3d"))]
             let limits = limits_for(&adapter);
-            // 16-битные текстуры: 10-битное видео (P010) переводится в цвет на GPU.
-            let features = adapter.features() & wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
+            #[allow(unused_mut)]
+            let mut want = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
+            #[cfg(feature = "engine3d")]
+            {
+                want |= wgpu::Features::SHADER_F16
+                    | wgpu::Features::FLOAT32_FILTERABLE
+                    | wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+            }
+            let features = adapter.features() & want;
             async move {
                 let r = adapter
                     .request_device(&wgpu::DeviceDescriptor {
@@ -806,7 +818,9 @@ impl AppHandler {
                     })
                     .await;
                 if r.is_ok() {
-                    crate::gpu::set_yuv16_supported(!features.is_empty());
+                    crate::gpu::set_yuv16_supported(
+                        features.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
+                    );
                 }
                 r.map(|(d, q)| (adapter, d, q))
             }

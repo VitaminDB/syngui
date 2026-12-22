@@ -31,11 +31,14 @@ impl Renderer {
             ops
         };
         let t = web_time::Instant::now();
-        {
+        let gpu_producers = {
             let mut store = self.image_store.lock().unwrap_or_else(|e| e.into_inner());
             self.image_gpu_cache
                 .process_uploads(&gpu.device, &gpu.queue, &mut store);
-        }
+            store.gpu_producers_snapshot()
+        };
+        self.image_gpu_cache
+            .run_gpu_producers(gpu, &gpu_producers, scale);
         #[cfg(feature = "map")]
         self.sync_tile_atlas(gpu);
 
@@ -262,11 +265,14 @@ impl Renderer {
             atlas.upload(&gpu.queue);
             ops
         };
-        {
+        let gpu_producers = {
             let mut store = self.image_store.lock().unwrap_or_else(|e| e.into_inner());
             self.image_gpu_cache
                 .process_uploads(&gpu.device, &gpu.queue, &mut store);
-        }
+            store.gpu_producers_snapshot()
+        };
+        self.image_gpu_cache
+            .run_gpu_producers(gpu, &gpu_producers, scale);
         #[cfg(feature = "map")]
         self.sync_tile_atlas(gpu);
 

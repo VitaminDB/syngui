@@ -18,6 +18,8 @@ pub mod debug;
 pub mod devtools;
 pub mod effects;
 pub mod embed;
+#[cfg(feature = "engine3d")]
+pub mod engine3d;
 pub mod gpu;
 #[cfg(feature = "i18n")]
 pub mod i18n;
@@ -165,6 +167,9 @@ pub mod prelude {
     pub use crate::{n_, t, tn};
     #[cfg(feature = "i18n")]
     pub use crate::{tr, trn};
+
+    #[cfg(feature = "engine3d")]
+    pub use crate::engine3d::widget::Viewport3D;
 
     pub use crate::widgets::{
         set_dialog_labels, AlertDialog, Animated, AnimatedPosition, AnimatedSize, AnimatedSwitcher,

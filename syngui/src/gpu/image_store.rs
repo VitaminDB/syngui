@@ -567,22 +567,34 @@ enum LoadResult {
     },
 }
 
+pub struct GpuProducedFrame {
+    pub view: wgpu::TextureView,
+    pub width: u32,
+    pub height: u32,
+    pub generation: u64,
+}
+
+pub trait GpuTextureProducer: Send + Sync {
+    fn render_gpu(
+        &self,
+        gpu: &crate::gpu::GpuShared,
+        encoder: &mut wgpu::CommandEncoder,
+        scale: f32,
+    ) -> Option<GpuProducedFrame>;
+}
+
 pub struct ImageStore {
     images: HashMap<String, ImageEntry>,
     handle_to_key: HashMap<u32, String>,
     next_handle: u32,
     pending_uploads: Vec<(ImageHandle, ImageData)>,
     bg_results: Arc<Mutex<Vec<LoadResult>>>,
-    /// Готовые картинки без держателей, от давних к свежим.
     idle: std::collections::VecDeque<String>,
     idle_bytes: usize,
-    /// Выгруженные handle — рендерер освобождает их текстуры.
     pending_frees: Vec<ImageHandle>,
-    /// Анимированные картинки по handle.
     animations: HashMap<u32, AnimState>,
-    /// Свой бюджет простаивающих картинок вместо общего
-    /// [`set_idle_image_budget`] (рендерер без окна: кадры видео).
     idle_budget: Option<usize>,
+    gpu_producers: HashMap<u32, Arc<dyn GpuTextureProducer>>,
 }
 
 impl ImageStore {
@@ -598,7 +610,29 @@ impl ImageStore {
             pending_frees: Vec::new(),
             animations: HashMap::new(),
             idle_budget: None,
+            gpu_producers: HashMap::new(),
         }
+    }
+
+    pub fn register_gpu_producer(&mut self, producer: Arc<dyn GpuTextureProducer>) -> ImageHandle {
+        let id = self.next_handle;
+        self.next_handle = self.next_handle.wrapping_add(1).max(1);
+        let handle = ImageHandle(id);
+        self.gpu_producers.insert(id, producer);
+        handle
+    }
+
+    pub fn unregister_gpu_producer(&mut self, handle: ImageHandle) {
+        if self.gpu_producers.remove(&handle.0).is_some() {
+            self.pending_frees.push(handle);
+        }
+    }
+
+    pub fn gpu_producers_snapshot(&self) -> Vec<(u32, Arc<dyn GpuTextureProducer>)> {
+        self.gpu_producers
+            .iter()
+            .map(|(k, v)| (*k, Arc::clone(v)))
+            .collect()
     }
 
     /// Задать этому стору свой бюджет простаивающих картинок (байт; 0 — не

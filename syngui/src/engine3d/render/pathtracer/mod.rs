@@ -1,0 +1,757 @@
+use crate::engine3d::geometry::MeshLibrary;
+use crate::engine3d::post::{GpuPostUniform, PostProcessConfig, ToneMapMode};
+use crate::engine3d::render::denoiser::{DenoiserConfig, GpuDenoiseUniform};
+use crate::engine3d::render::gpu_scene::{GpuCameraUniform, GpuSceneBuffers, GpuVolumeHeader};
+use crate::engine3d::render::shaders;
+use crate::engine3d::scene::Scene3D;
+use crate::gpu::GpuShared;
+use wgpu::util::DeviceExt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderMode {
+    Realtime,
+    CinemaProgressive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderQuality {
+    pub mode: RenderMode,
+    pub spp_per_frame: u32,
+    pub max_bounces: u32,
+    pub adaptive_noise_threshold: f32,
+    pub denoiser: DenoiserConfig,
+    pub post: PostProcessConfig,
+}
+
+impl Default for RenderQuality {
+    fn default() -> Self {
+        Self {
+            mode: RenderMode::CinemaProgressive,
+            spp_per_frame: 2,
+            max_bounces: 8,
+            adaptive_noise_threshold: 0.008,
+            denoiser: DenoiserConfig::default(),
+            post: PostProcessConfig::default(),
+        }
+    }
+}
+
+struct FrameTargets {
+    width: u32,
+    height: u32,
+    generation: u64,
+    _accum_buf: wgpu::Buffer,
+    _denoise_a: wgpu::Buffer,
+    _denoise_b: wgpu::Buffer,
+    _aov_albedo: wgpu::Buffer,
+    _aov_normal_depth: wgpu::Buffer,
+    _aov_motion_var: wgpu::Buffer,
+    output_tex: wgpu::Texture,
+    output_view: wgpu::TextureView,
+    pt_target_bg: wgpu::BindGroup,
+    dn_bg_accum_to_a: wgpu::BindGroup,
+    dn_bg_a_to_b: wgpu::BindGroup,
+    dn_bg_b_to_a: wgpu::BindGroup,
+    post_bg_accum: wgpu::BindGroup,
+    post_bg_a: wgpu::BindGroup,
+    post_bg_b: wgpu::BindGroup,
+}
+
+pub struct Engine3dRenderer {
+    pub quality: RenderQuality,
+    pub scene_buffers: GpuSceneBuffers,
+    cam_buf: wgpu::Buffer,
+    dn_bufs: Vec<wgpu::Buffer>,
+    post_buf: wgpu::Buffer,
+    scene_bgl: wgpu::BindGroupLayout,
+    pt_target_bgl: wgpu::BindGroupLayout,
+    dn_bgl: wgpu::BindGroupLayout,
+    post_bgl: wgpu::BindGroupLayout,
+    scene_bg: wgpu::BindGroup,
+    pt_pipeline: wgpu::ComputePipeline,
+    dn_pipeline: wgpu::ComputePipeline,
+    post_pipeline: wgpu::ComputePipeline,
+    targets: Option<FrameTargets>,
+    next_generation: u64,
+    pub frame_index: u32,
+    pub accumulated_samples: u32,
+    last_cam_hash: u64,
+}
+
+impl Engine3dRenderer {
+    pub fn new(device: &wgpu::Device, quality: RenderQuality) -> Self {
+        let scene_buffers = GpuSceneBuffers::empty(device);
+
+        let cam_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("e3d_cam"),
+            contents: bytemuck::bytes_of(&GpuCameraUniform::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let dn_bufs: Vec<wgpu::Buffer> = (0..6)
+            .map(|i| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(&format!("e3d_dn_{i}")),
+                    contents: bytemuck::bytes_of(&GpuDenoiseUniform::default()),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                })
+            })
+            .collect();
+
+        let post_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("e3d_post"),
+            contents: bytemuck::bytes_of(&GpuPostUniform::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let ro_storage = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let rw_storage = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let uniform_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+
+        let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("e3d_scene_bgl"),
+            entries: &[
+                uniform_entry(0),
+                ro_storage(1),
+                ro_storage(2),
+                ro_storage(3),
+                ro_storage(4),
+                ro_storage(5),
+                ro_storage(6),
+                ro_storage(7),
+            ],
+        });
+
+        let pt_target_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("e3d_pt_target_bgl"),
+            entries: &[rw_storage(0), rw_storage(1), rw_storage(2), rw_storage(3)],
+        });
+
+        let dn_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("e3d_dn_bgl"),
+            entries: &[
+                uniform_entry(0),
+                ro_storage(1),
+                ro_storage(2),
+                ro_storage(3),
+                rw_storage(4),
+            ],
+        });
+
+        let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("e3d_post_bgl"),
+            entries: &[
+                uniform_entry(0),
+                ro_storage(1),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let pt_src = shaders::build_pathtrace_shader();
+        let pt_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("e3d_pathtrace"),
+            source: wgpu::ShaderSource::Wgsl(pt_src.into()),
+        });
+        let pt_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("e3d_pt_pl"),
+            bind_group_layouts: &[&scene_bgl, &pt_target_bgl],
+            immediate_size: 0,
+        });
+        let pt_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("e3d_pt_pipe"),
+            layout: Some(&pt_pl),
+            module: &pt_mod,
+            entry_point: Some("cs_pathtrace"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        let dn_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("e3d_denoise"),
+            source: wgpu::ShaderSource::Wgsl(shaders::build_denoise_shader().into()),
+        });
+        let dn_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("e3d_dn_pl"),
+            bind_group_layouts: &[&dn_bgl],
+            immediate_size: 0,
+        });
+        let dn_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("e3d_dn_pipe"),
+            layout: Some(&dn_pl),
+            module: &dn_mod,
+            entry_point: Some("cs_atrous"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        let post_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("e3d_post"),
+            source: wgpu::ShaderSource::Wgsl(shaders::build_post_shader().into()),
+        });
+        let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("e3d_post_pl"),
+            bind_group_layouts: &[&post_bgl],
+            immediate_size: 0,
+        });
+        let post_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("e3d_post_pipe"),
+            layout: Some(&post_pl),
+            module: &post_mod,
+            entry_point: Some("cs_post"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        let scene_bg = create_scene_bg(device, &scene_bgl, &cam_buf, &scene_buffers);
+
+        Self {
+            quality,
+            scene_buffers,
+            cam_buf,
+            dn_bufs,
+            post_buf,
+            scene_bgl,
+            pt_target_bgl,
+            dn_bgl,
+            post_bgl,
+            scene_bg,
+            pt_pipeline,
+            dn_pipeline,
+            post_pipeline,
+            targets: None,
+            next_generation: 1,
+            frame_index: 0,
+            accumulated_samples: 0,
+            last_cam_hash: 0,
+        }
+    }
+
+    pub fn reset_accumulation(&mut self) {
+        self.accumulated_samples = 0;
+    }
+
+    pub fn update_volume(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        header: GpuVolumeHeader,
+        voxels: &[[f32; 2]],
+    ) {
+        if self.scene_buffers.sync_volume(device, queue, header, voxels) {
+            self.scene_bg =
+                create_scene_bg(device, &self.scene_bgl, &self.cam_buf, &self.scene_buffers);
+        }
+        self.accumulated_samples = 0;
+    }
+
+    fn ensure_targets(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        let w = width.max(1);
+        let h = height.max(1);
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| t.width == w && t.height == h)
+        {
+            return;
+        }
+        let px_bytes = (w as u64) * (h as u64) * 16;
+        let mk_buf = |label: &str| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: px_bytes,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        };
+        let accum_buf = mk_buf("e3d_accum");
+        let denoise_a = mk_buf("e3d_dn_a");
+        let denoise_b = mk_buf("e3d_dn_b");
+        let aov_albedo = mk_buf("e3d_aov_albedo");
+        let aov_normal_depth = mk_buf("e3d_aov_nd");
+        let aov_motion_var = mk_buf("e3d_aov_mv");
+
+        let output_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("e3d_output"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let output_view = output_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let pt_target_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("e3d_pt_target_bg"),
+            layout: &self.pt_target_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: accum_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: aov_albedo.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: aov_normal_depth.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: aov_motion_var.as_entire_binding() },
+            ],
+        });
+
+        let mk_dn_bg = |u_buf: &wgpu::Buffer, src: &wgpu::Buffer, dst: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("e3d_dn_bg"),
+                layout: &self.dn_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: src.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: aov_albedo.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: aov_normal_depth.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry { binding: 4, resource: dst.as_entire_binding() },
+                ],
+            })
+        };
+        let dn_bg_accum_to_a = mk_dn_bg(&self.dn_bufs[0], &accum_buf, &denoise_a);
+        let dn_bg_a_to_b = mk_dn_bg(&self.dn_bufs[1], &denoise_a, &denoise_b);
+        let dn_bg_b_to_a = mk_dn_bg(&self.dn_bufs[2], &denoise_b, &denoise_a);
+
+        let mk_post_bg = |src: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("e3d_post_bg"),
+                layout: &self.post_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.post_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry { binding: 1, resource: src.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&output_view),
+                    },
+                ],
+            })
+        };
+        let post_bg_accum = mk_post_bg(&accum_buf);
+        let post_bg_a = mk_post_bg(&denoise_a);
+        let post_bg_b = mk_post_bg(&denoise_b);
+
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        self.accumulated_samples = 0;
+
+        self.targets = Some(FrameTargets {
+            width: w,
+            height: h,
+            generation,
+            _accum_buf: accum_buf,
+            _denoise_a: denoise_a,
+            _denoise_b: denoise_b,
+            _aov_albedo: aov_albedo,
+            _aov_normal_depth: aov_normal_depth,
+            _aov_motion_var: aov_motion_var,
+            output_tex,
+            output_view,
+            pt_target_bg,
+            dn_bg_accum_to_a,
+            dn_bg_a_to_b,
+            dn_bg_b_to_a,
+            post_bg_accum,
+            post_bg_a,
+            post_bg_b,
+        });
+    }
+
+    pub fn render_frame(
+        &mut self,
+        gpu: &GpuShared,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene3D,
+        meshes: &MeshLibrary,
+        width: u32,
+        height: u32,
+    ) -> (&wgpu::TextureView, u64) {
+        self.ensure_targets(&gpu.device, width, height);
+        let scene_changed = self.scene_buffers.sync_scene(&gpu.device, scene, meshes);
+        if scene_changed {
+            self.scene_bg =
+                create_scene_bg(&gpu.device, &self.scene_bgl, &self.cam_buf, &self.scene_buffers);
+            self.accumulated_samples = 0;
+        }
+
+        let cam_hash = hash_camera(&scene.camera, &scene.sky);
+        if cam_hash != self.last_cam_hash || self.quality.mode == RenderMode::Realtime {
+            self.last_cam_hash = cam_hash;
+            self.accumulated_samples = 0;
+        }
+
+        self.frame_index = self.frame_index.wrapping_add(1);
+        self.accumulated_samples = self.accumulated_samples.saturating_add(1);
+
+        let t = self.targets.as_ref().unwrap();
+        let (right, up, fwd) = scene.camera.basis();
+        let mut prev_cam = scene.camera;
+        prev_cam.position = scene.camera.prev_position;
+        prev_cam.target = scene.camera.prev_target;
+        let (p_right, p_up, p_fwd) = prev_cam.basis();
+
+        let half_h = (0.5 * scene.camera.fov_y_rad()).tan();
+        let vol = self.scene_buffers.volume_header;
+
+        let cam_uniform = GpuCameraUniform {
+            cam_pos: [
+                scene.camera.position.x as f32,
+                scene.camera.position.y as f32,
+                scene.camera.position.z as f32,
+                0.0,
+            ],
+            cam_right: [right.x, right.y, right.z, 0.0],
+            cam_up: [up.x, up.y, up.z, 0.0],
+            cam_forward: [fwd.x, fwd.y, fwd.z, 0.0],
+            prev_cam_pos: [
+                scene.camera.prev_position.x as f32,
+                scene.camera.prev_position.y as f32,
+                scene.camera.prev_position.z as f32,
+                0.0,
+            ],
+            prev_cam_right: [p_right.x, p_right.y, p_right.z, 0.0],
+            prev_cam_up: [p_up.x, p_up.y, p_up.z, 0.0],
+            prev_cam_forward: [p_fwd.x, p_fwd.y, p_fwd.z, 0.0],
+            lens_params: [
+                half_h,
+                scene.camera.aperture_radius_m(),
+                scene.camera.focus_distance_m,
+                scene.camera.anamorphic_squeeze,
+            ],
+            shutter_params: [
+                scene.camera.shutter_angle_deg / 360.0,
+                scene.camera.aperture_blades as f32,
+                if scene.camera.motion_blur_enabled { 1.0 } else { 0.0 },
+                self.quality.adaptive_noise_threshold,
+            ],
+            sky_sun_dir: [
+                scene.sky.sun_direction.x,
+                scene.sky.sun_direction.y,
+                scene.sky.sun_direction.z,
+                scene.sky.sun_intensity,
+            ],
+            sky_params: [
+                scene.sky.sun_angular_radius_rad,
+                scene.sky.turbidity,
+                scene.sky.ozone_density,
+                if scene.sky.enabled { 1.0 } else { 0.0 },
+            ],
+            sky_ground: [
+                scene.sky.ground_albedo.x,
+                scene.sky.ground_albedo.y,
+                scene.sky.ground_albedo.z,
+                scene.sky.exposure_multiplier,
+            ],
+            ambient_color: [
+                scene.ambient_color.x,
+                scene.ambient_color.y,
+                scene.ambient_color.z,
+                1.0,
+            ],
+            render_dims: [t.width, t.height, self.frame_index, self.accumulated_samples],
+            render_flags: [
+                self.quality.max_bounces.max(1),
+                self.quality.spp_per_frame.max(1),
+                self.scene_buffers.tlas_node_count,
+                self.scene_buffers.light_count,
+            ],
+            vol_min: [vol.bounds_min[0], vol.bounds_min[1], vol.bounds_min[2], vol.majorant],
+            vol_max: [vol.bounds_max[0], vol.bounds_max[1], vol.bounds_max[2], 0.0],
+            vol_dims: [
+                vol.dims[0],
+                vol.dims[1],
+                vol.dims[2],
+                if vol.enabled { 1 } else { 0 },
+            ],
+        };
+        gpu.queue
+            .write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_uniform));
+
+        let wg_x = t.width.div_ceil(8);
+        let wg_y = t.height.div_ceil(8);
+
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("e3d_pathtrace_pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pt_pipeline);
+            pass.set_bind_group(0, &self.scene_bg, &[]);
+            pass.set_bind_group(1, &t.pt_target_bg, &[]);
+            pass.dispatch_workgroups(wg_x, wg_y, 1);
+        }
+
+        let dn = self.quality.denoiser;
+        let iters = if dn.enabled { dn.iterations.clamp(1, 3) } else { 0 };
+        for i in 0..iters {
+            let step = 1u32 << i;
+            let u = GpuDenoiseUniform {
+                dims: [t.width, t.height, step, 1],
+                params: [dn.phi_color, dn.phi_normal, dn.phi_depth, 0.0],
+            };
+            gpu.queue
+                .write_buffer(&self.dn_bufs[i as usize], 0, bytemuck::bytes_of(&u));
+        }
+
+        let final_post_bg = if iters == 0 {
+            &t.post_bg_accum
+        } else {
+            for i in 0..iters {
+                let bg = match i {
+                    0 => &t.dn_bg_accum_to_a,
+                    1 => &t.dn_bg_a_to_b,
+                    _ => &t.dn_bg_b_to_a,
+                };
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("e3d_denoise_pass"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.dn_pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.dispatch_workgroups(wg_x, wg_y, 1);
+            }
+            if iters % 2 == 1 {
+                &t.post_bg_a
+            } else {
+                &t.post_bg_b
+            }
+        };
+
+        let exposure = self
+            .quality
+            .post
+            .exposure_override
+            .unwrap_or_else(|| scene.camera.exposure_scale() * 140.0);
+        let tm_mode = match self.quality.post.tonemap {
+            ToneMapMode::AgX => 0u32,
+            ToneMapMode::Aces => 1u32,
+            ToneMapMode::LinearHdr => 2u32,
+        };
+        let post_u = GpuPostUniform {
+            dims: [t.width, t.height, tm_mode, self.frame_index],
+            params0: [
+                exposure,
+                self.quality.post.bloom_strength,
+                self.quality.post.chromatic_aberration,
+                self.quality.post.vignette_strength,
+            ],
+            params1: [self.quality.post.sensor_noise, 0.0, 0.0, 0.0],
+        };
+        gpu.queue
+            .write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_u));
+
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("e3d_post_pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.post_pipeline);
+            pass.set_bind_group(0, final_post_bg, &[]);
+            pass.dispatch_workgroups(wg_x, wg_y, 1);
+        }
+
+        (&t.output_view, t.generation)
+    }
+
+    pub fn output_texture(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.output_tex)
+    }
+
+    pub fn readback_rgba8(&self, gpu: &GpuShared) -> Option<(u32, u32, Vec<u8>)> {
+        let t = self.targets.as_ref()?;
+        let w = t.width;
+        let h = t.height;
+        let bpp = 8u32;
+        let unpadded_row = w * bpp;
+        let padded_row = unpadded_row.div_ceil(256) * 256;
+        let read_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("e3d_readback"),
+            size: (padded_row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("e3d_readback_enc"),
+            });
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &t.output_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &read_buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit(std::iter::once(enc.finish()));
+
+        let slice = read_buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        rx.recv().ok()?.ok()?;
+
+        let mapped = slice.get_mapped_range();
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h as usize {
+            let src_row = &mapped[y * padded_row as usize..y * padded_row as usize + unpadded_row as usize];
+            for x in 0..w as usize {
+                let off = x * 8;
+                let r = f16_bits_to_f32(u16::from_le_bytes([src_row[off], src_row[off + 1]]));
+                let g = f16_bits_to_f32(u16::from_le_bytes([src_row[off + 2], src_row[off + 3]]));
+                let b = f16_bits_to_f32(u16::from_le_bytes([src_row[off + 4], src_row[off + 5]]));
+                let dst = (y * w as usize + x) * 4;
+                rgba[dst] = lin_to_srgb_u8(r);
+                rgba[dst + 1] = lin_to_srgb_u8(g);
+                rgba[dst + 2] = lin_to_srgb_u8(b);
+                rgba[dst + 3] = 255;
+            }
+        }
+        drop(mapped);
+        read_buf.unmap();
+        Some((w, h, rgba))
+    }
+}
+
+fn create_scene_bg(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    cam_buf: &wgpu::Buffer,
+    s: &GpuSceneBuffers,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("e3d_scene_bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: cam_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: s.tlas_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: s.inst_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: s.blas_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 4, resource: s.tri_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 5, resource: s.mat_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 6, resource: s.light_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 7, resource: s.vol_buf.as_entire_binding() },
+        ],
+    })
+}
+
+fn hash_camera(c: &crate::engine3d::camera::Camera3D, sky: &crate::engine3d::scene::SkyConfig) -> u64 {
+    let mut h = 14695981039346656037u64;
+    let mut mix = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(1099511628211);
+    };
+    for v in [
+        c.position.x.to_bits(),
+        c.position.y.to_bits(),
+        c.position.z.to_bits(),
+        c.target.x.to_bits(),
+        c.target.y.to_bits(),
+        c.target.z.to_bits(),
+    ] {
+        mix(v);
+    }
+    for v in [
+        c.focal_length_mm.to_bits(),
+        c.f_stop.to_bits(),
+        c.focus_distance_m.to_bits(),
+        sky.sun_direction.x.to_bits(),
+        sky.sun_direction.y.to_bits(),
+        sky.sun_direction.z.to_bits(),
+        sky.sun_intensity.to_bits(),
+    ] {
+        mix(v as u64);
+    }
+    h
+}
+
+fn f16_bits_to_f32(h: u16) -> f32 {
+    let sign = ((h >> 15) as u32) << 31;
+    let exp = ((h >> 10) & 0x1F) as u32;
+    let frac = (h & 0x03FF) as u32;
+    if exp == 0 {
+        if frac == 0 {
+            f32::from_bits(sign)
+        } else {
+            let v = (frac as f32) * 2.0f32.powi(-24);
+            if sign != 0 { -v } else { v }
+        }
+    } else if exp == 31 {
+        f32::from_bits(sign | 0x7F80_0000 | (frac << 13))
+    } else {
+        f32::from_bits(sign | ((exp + 112) << 23) | (frac << 13))
+    }
+}
+
+fn lin_to_srgb_u8(x: f32) -> u8 {
+    let c = x.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s.clamp(0.0, 1.0) * 255.0).round() as u8
+}

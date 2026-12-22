@@ -335,6 +335,8 @@ terminal = ["dep:portable-pty", "dep:vte", "dep:unicode-width", "dep:crossbeam-c
 code-editor = ["dep:ropey", "dep:synoptic", "dep:smallvec", "dep:crossbeam-channel"]
 code-editor-mvp = ["code-editor"]
 code-editor-all = ["code-editor"]
+engine3d = []
+engine3d-video = ["engine3d", "ffmpeg"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 font-kit = { version = "0.14", features = ["source-fontconfig-dlopen"] }
@@ -650,3 +652,17 @@ path = "probes/minimize_probe.rs"
 [[test]]
 name = "signal_box"
 required-features = ["testing"]
+
+[[example]]
+name = "engine3d_hello"
+path = "probes/engine3d_hello.rs"
+required-features = ["engine3d", "image"]
+
+[[example]]
+name = "engine3d_showcase"
+path = "probes/engine3d_showcase.rs"
+required-features = ["engine3d", "winit"]
+
+[[test]]
+name = "engine3d_physics_laws"
+required-features = ["engine3d"]

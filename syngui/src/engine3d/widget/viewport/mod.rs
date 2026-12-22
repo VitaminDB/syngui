@@ -1,0 +1,456 @@
+use crate::core::{Color, Point, Rect, Size};
+use crate::engine3d::camera::OrbitController;
+use crate::engine3d::geometry::MeshLibrary;
+use crate::engine3d::render::{Engine3dRenderer, GpuVolumeHeader, RenderMode, RenderQuality};
+use crate::engine3d::scene::Scene3D;
+use crate::gpu::{GpuProducedFrame, GpuShared, GpuTextureProducer, ImageHandle, ImageStore};
+use crate::input::{Event, EventResult, MouseButton};
+use crate::layout::Constraints;
+use crate::mss::{ComputedStyle, MssFields};
+use crate::render::{DisplayList, TextureId};
+use crate::widget::{
+    DirtyFlags, Element, ElementId, ElementTree, EventContext, UpdateContext, Widget,
+};
+use std::any::Any;
+use std::sync::{Arc, Mutex};
+
+struct OpaqueRenderer(Box<dyn Any + Send>);
+
+impl OpaqueRenderer {
+    fn new(r: Engine3dRenderer) -> Self {
+        Self(Box::new(r))
+    }
+
+    fn as_mut(&mut self) -> &mut Engine3dRenderer {
+        self.0.downcast_mut::<Engine3dRenderer>().unwrap()
+    }
+}
+
+pub struct Viewport3DState {
+    pub scene: Scene3D,
+    pub meshes: MeshLibrary,
+    pub quality: RenderQuality,
+    pub orbit: OrbitController,
+    pub interactive_camera: bool,
+    pub on_tick: Option<Box<dyn FnMut(&mut Scene3D, &mut MeshLibrary, f64) + Send>>,
+    pub pending_volume: Option<(GpuVolumeHeader, Vec<[f32; 2]>)>,
+    renderer: Option<OpaqueRenderer>,
+    viewport_px: (u32, u32),
+}
+
+impl Viewport3DState {
+    pub fn new(scene: Scene3D, meshes: MeshLibrary, quality: RenderQuality) -> Self {
+        let orbit = OrbitController::from_camera(&scene.camera);
+        Self {
+            scene,
+            meshes,
+            quality,
+            orbit,
+            interactive_camera: true,
+            on_tick: None,
+            pending_volume: None,
+            renderer: None,
+            viewport_px: (640, 360),
+        }
+    }
+
+    pub fn set_on_tick<F: FnMut(&mut Scene3D, &mut MeshLibrary, f64) + Send + 'static>(
+        &mut self,
+        f: F,
+    ) {
+        self.on_tick = Some(Box::new(f));
+    }
+
+    pub fn set_volume(&mut self, header: GpuVolumeHeader, voxels: Vec<[f32; 2]>) {
+        self.pending_volume = Some((header, voxels));
+    }
+
+    pub fn renderer_mut(&mut self) -> Option<&mut Engine3dRenderer> {
+        self.renderer.as_mut().map(|r| r.as_mut())
+    }
+}
+
+struct ViewportProducer {
+    state: Arc<Mutex<Viewport3DState>>,
+}
+
+impl GpuTextureProducer for ViewportProducer {
+    fn render_gpu(
+        &self,
+        gpu: &GpuShared,
+        encoder: &mut wgpu::CommandEncoder,
+        scale: f32,
+    ) -> Option<GpuProducedFrame> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (lw, lh) = st.viewport_px;
+        let pw = ((lw as f32) * scale).round().max(1.0) as u32;
+        let ph = ((lh as f32) * scale).round().max(1.0) as u32;
+        let quality = st.quality;
+        if st.renderer.is_none() {
+            st.renderer = Some(OpaqueRenderer::new(Engine3dRenderer::new(
+                &gpu.device,
+                quality,
+            )));
+        }
+        let pending_vol = st
+            .scene
+            .pending_volume
+            .take()
+            .or_else(|| st.pending_volume.take());
+        let Viewport3DState {
+            scene,
+            meshes,
+            renderer,
+            quality,
+            ..
+        } = &mut *st;
+        let r = renderer.as_mut()?.as_mut();
+        r.quality = *quality;
+        if let Some((header, voxels)) = pending_vol {
+            r.update_volume(&gpu.device, &gpu.queue, header, &voxels);
+        }
+        let (view, generation) = r.render_frame(gpu, encoder, scene, meshes, pw, ph);
+        Some(GpuProducedFrame {
+            view: view.clone(),
+            width: pw,
+            height: ph,
+            generation,
+        })
+    }
+}
+
+pub struct Viewport3D {
+    pub state: Arc<Mutex<Viewport3DState>>,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub continuous: bool,
+}
+
+impl Viewport3D {
+    pub fn new(state: Arc<Mutex<Viewport3DState>>) -> Self {
+        Self {
+            state,
+            width: None,
+            height: None,
+            continuous: true,
+        }
+    }
+
+    pub fn size(mut self, w: f32, h: f32) -> Self {
+        self.width = Some(w);
+        self.height = Some(h);
+        self
+    }
+
+    pub fn continuous(mut self, on: bool) -> Self {
+        self.continuous = on;
+        self
+    }
+}
+
+impl Widget for Viewport3D {
+    fn create_element(&self) -> Box<dyn Element> {
+        Box::new(Viewport3DElement {
+            id: ElementId::new(),
+            state: Arc::clone(&self.state),
+            width: self.width,
+            height: self.height,
+            continuous: self.continuous,
+            bounds: Rect::zero(),
+            handle: None,
+            image_store: None,
+            dragging_orbit: false,
+            dragging_pan: false,
+            last_pointer: Point::zero(),
+            classes: Vec::new(),
+            dirty: DirtyFlags::LAYOUT | DirtyFlags::RENDER,
+            mss: MssFields::new(),
+        })
+    }
+
+    fn can_update(&self, other: &dyn Any) -> bool {
+        other.is::<Viewport3D>()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn mount(&self, tree: &mut ElementTree, element_id: ElementId) {
+        let store = tree.image_store.clone();
+        if let Some(el) = tree.get_mut(element_id) {
+            let mut dummy = ElementTree::new();
+            dummy.image_store = store;
+            el.mount(&mut dummy);
+        }
+    }
+}
+
+pub struct Viewport3DElement {
+    id: ElementId,
+    state: Arc<Mutex<Viewport3DState>>,
+    width: Option<f32>,
+    height: Option<f32>,
+    continuous: bool,
+    bounds: Rect,
+    handle: Option<ImageHandle>,
+    image_store: Option<Arc<crate::core::sync::Mutex<ImageStore>>>,
+    dragging_orbit: bool,
+    dragging_pan: bool,
+    last_pointer: Point,
+    classes: Vec<String>,
+    dirty: DirtyFlags,
+    mss: MssFields,
+}
+
+impl Drop for Viewport3DElement {
+    fn drop(&mut self) {
+        if let (Some(h), Some(store)) = (self.handle.take(), self.image_store.take()) {
+            store
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .unregister_gpu_producer(h);
+        }
+    }
+}
+
+impl Element for Viewport3DElement {
+    fn update(&mut self, widget: &dyn Widget, _ctx: &mut UpdateContext) {
+        if let Some(v) = widget.as_any().downcast_ref::<Viewport3D>() {
+            if self.width != v.width || self.height != v.height {
+                self.dirty |= DirtyFlags::LAYOUT;
+            }
+            self.width = v.width;
+            self.height = v.height;
+            self.continuous = v.continuous;
+            self.dirty |= DirtyFlags::RENDER;
+        }
+    }
+
+    fn layout(&mut self, constraints: Constraints) -> Size {
+        let w = self
+            .width
+            .unwrap_or_else(|| {
+                if constraints.max_width.is_finite() {
+                    constraints.max_width
+                } else {
+                    800.0
+                }
+            })
+            .clamp(constraints.min_width, constraints.max_width);
+        let h = self
+            .height
+            .unwrap_or_else(|| {
+                if constraints.max_height.is_finite() {
+                    constraints.max_height
+                } else {
+                    450.0
+                }
+            })
+            .clamp(constraints.min_height, constraints.max_height);
+        self.bounds.size = Size::new(w, h);
+        if let Ok(mut st) = self.state.lock() {
+            st.viewport_px = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+        }
+        self.bounds.size
+    }
+
+    fn build_display_list(&self, list: &mut DisplayList, _clip: Rect) {
+        if let Some(h) = self.handle {
+            list.push_image(
+                self.bounds,
+                TextureId(h.0),
+                Rect::new(Point::zero(), Size::new(1.0, 1.0)),
+                Color::WHITE,
+            );
+        }
+    }
+
+    fn wants_animate_tick(&self) -> bool {
+        self.continuous
+    }
+
+    fn animate(&mut self, dt: std::time::Duration) -> bool {
+        let dt_sec = dt.as_secs_f64().min(0.1);
+        if let Ok(mut st) = self.state.lock() {
+            let mut cb = st.on_tick.take();
+            if let Some(ref mut f) = cb {
+                let Viewport3DState { scene, meshes, .. } = &mut *st;
+                scene.snapshot_previous_transforms();
+                scene.camera.snapshot_previous();
+                f(scene, meshes, dt_sec);
+                scene.update_world_transforms();
+            }
+            st.on_tick = cb;
+        }
+        self.dirty |= DirtyFlags::RENDER;
+        self.continuous
+    }
+
+    fn handle_event(&mut self, event: &Event, _ctx: &mut EventContext) -> EventResult {
+        let interactive = self
+            .state
+            .lock()
+            .map(|s| s.interactive_camera)
+            .unwrap_or(false);
+        if !interactive {
+            return EventResult::Ignored;
+        }
+        match event {
+            Event::MouseDown {
+                position, button, ..
+            } => {
+                if !self.bounds.contains(*position) {
+                    return EventResult::Ignored;
+                }
+                self.last_pointer = *position;
+                match button {
+                    MouseButton::Left => {
+                        self.dragging_orbit = true;
+                        return EventResult::Handled;
+                    }
+                    MouseButton::Middle | MouseButton::Right => {
+                        self.dragging_pan = true;
+                        return EventResult::Handled;
+                    }
+                    _ => {}
+                }
+            }
+            Event::MouseUp { .. } => {
+                if self.dragging_orbit || self.dragging_pan {
+                    self.dragging_orbit = false;
+                    self.dragging_pan = false;
+                    if let Ok(mut st) = self.state.lock() {
+                        st.quality.mode = RenderMode::CinemaProgressive;
+                    }
+                    return EventResult::Handled;
+                }
+            }
+            Event::MouseMove(position) => {
+                if self.dragging_orbit || self.dragging_pan {
+                    let dx = (position.x - self.last_pointer.x) as f64;
+                    let dy = (position.y - self.last_pointer.y) as f64;
+                    self.last_pointer = *position;
+                    if let Ok(mut st) = self.state.lock() {
+                        st.scene.camera.snapshot_previous();
+                        if self.dragging_orbit {
+                            st.orbit.orbit(dx, dy);
+                        } else {
+                            st.orbit.pan(dx, dy);
+                        }
+                        let orbit = st.orbit;
+                        orbit.apply(&mut st.scene.camera);
+                        st.quality.mode = RenderMode::Realtime;
+                    }
+                    self.dirty |= DirtyFlags::RENDER;
+                    return EventResult::Handled;
+                }
+            }
+            Event::MouseWheel {
+                delta, position, ..
+            } => {
+                if self.bounds.contains(*position) {
+                    if let Ok(mut st) = self.state.lock() {
+                        st.scene.camera.snapshot_previous();
+                        st.orbit.zoom(*delta as f64 * 0.15);
+                        let orbit = st.orbit;
+                        orbit.apply(&mut st.scene.camera);
+                    }
+                    self.dirty |= DirtyFlags::RENDER;
+                    return EventResult::Handled;
+                }
+            }
+            _ => {}
+        }
+        EventResult::Ignored
+    }
+
+    fn children(&self) -> &[ElementId] {
+        &[]
+    }
+
+    fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
+    fn set_position(&mut self, pos: Point) {
+        self.bounds.origin = pos;
+    }
+
+    fn clip_content(&self) -> bool {
+        true
+    }
+
+    fn mark_dirty(&mut self, flags: DirtyFlags) {
+        self.dirty |= flags;
+    }
+
+    fn clear_dirty(&mut self, flags: DirtyFlags) {
+        self.dirty &= !flags;
+    }
+
+    fn is_dirty(&self, flags: DirtyFlags) -> bool {
+        self.dirty.intersects(flags)
+    }
+
+    fn id(&self) -> ElementId {
+        self.id
+    }
+
+    fn set_id(&mut self, id: ElementId) {
+        self.id = id;
+    }
+
+    fn mount(&mut self, tree: &mut ElementTree) {
+        if self.handle.is_none() {
+            if let Some(store) = tree.image_store.clone() {
+                let producer = Arc::new(ViewportProducer {
+                    state: Arc::clone(&self.state),
+                });
+                let h = store
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .register_gpu_producer(producer);
+                self.handle = Some(h);
+                self.image_store = Some(store);
+            }
+        }
+    }
+
+    fn set_classes(&mut self, classes: Vec<String>) {
+        self.classes = classes;
+    }
+
+    fn get_classes(&self) -> &[String] {
+        &self.classes
+    }
+
+    fn reset_mss_styles(&mut self) {
+        self.mss = MssFields::new();
+    }
+
+    fn mss(&self) -> Option<&MssFields> {
+        Some(&self.mss)
+    }
+
+    fn mss_mut(&mut self) -> Option<&mut MssFields> {
+        Some(&mut self.mss)
+    }
+
+    fn apply_computed_style(&mut self, _style: &ComputedStyle) {}
+
+    fn apply_transition_styles(
+        &mut self,
+        _base: &ComputedStyle,
+        _hover: Option<&ComputedStyle>,
+        _active: Option<&ComputedStyle>,
+        _focus: Option<&ComputedStyle>,
+        _selected: Option<&ComputedStyle>,
+        _checked: Option<&ComputedStyle>,
+    ) {
+    }
+}
