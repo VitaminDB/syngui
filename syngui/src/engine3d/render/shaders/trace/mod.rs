@@ -514,6 +514,7 @@ fn trace_realtime_pathtrace(
     first_albedo: ptr<function, vec3<f32>>,
     first_normal: ptr<function, vec3<f32>>,
     first_depth: ptr<function, f32>,
+    first_prev_depth: ptr<function, f32>,
     first_motion: ptr<function, vec2<f32>>,
     gid: vec2<u32>,
     width: u32,
@@ -576,13 +577,20 @@ fn trace_realtime_pathtrace(
             *first_normal = hit.normal;
             *first_depth = hit_s.t;
             let prev_rel = hit.prev_pos - u_cam.prev_cam_pos.xyz;
+            *first_prev_depth = length(prev_rel);
             let pz = dot(prev_rel, u_cam.prev_cam_forward.xyz);
             if pz > 0.05 {
-                let px_ndc = dot(prev_rel, u_cam.prev_cam_right.xyz) / (pz * half_w);
-                let py_ndc = dot(prev_rel, u_cam.prev_cam_up.xyz) / (pz * half_h);
+                let p_half_h = select(half_h, u_cam.prev_cam_up.w, u_cam.prev_cam_up.w > 1e-4);
+                let aspect_p = f32(width) / max(f32(height), 1.0);
+                let p_squeeze = select(u_cam.lens_params.w, u_cam.prev_cam_right.w, u_cam.prev_cam_right.w > 1e-4);
+                let p_half_w = p_half_h * aspect_p * p_squeeze;
+                let px_ndc = dot(prev_rel, u_cam.prev_cam_right.xyz) / (pz * p_half_w);
+                let py_ndc = dot(prev_rel, u_cam.prev_cam_up.xyz) / (pz * p_half_h);
                 let prev_uv = vec2<f32>(px_ndc * 0.5 + 0.5, 0.5 - py_ndc * 0.5);
                 let cur_uv = (vec2<f32>(f32(gid.x) + 0.5, f32(gid.y) + 0.5)) / vec2<f32>(f32(width), f32(height));
                 *first_motion = cur_uv - prev_uv;
+            } else {
+                *first_motion = vec2<f32>(2.0, 2.0);
             }
         }
 
@@ -663,6 +671,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     var first_albedo = vec3<f32>(1.0);
     var first_normal = vec3<f32>(0.0, 1.0, 0.0);
     var first_depth = 1e6;
+    var first_prev_depth = 1e6;
     var first_motion = vec2<f32>(0.0);
 
     if accum_count == 0u {
@@ -688,6 +697,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             var sa = vec3<f32>(1.0);
             var sn = vec3<f32>(0.0, 1.0, 0.0);
             var sd = 1e6;
+            var spd = 1e6;
             var sm = vec2<f32>(0.0);
             let rad = trace_realtime_pathtrace(
                 u_cam.cam_pos.xyz,
@@ -697,6 +707,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 &sa,
                 &sn,
                 &sd,
+                &spd,
                 &sm,
                 gid.xy,
                 width,
@@ -708,6 +719,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 first_albedo = sa;
                 first_normal = sn;
                 first_depth = sd;
+                first_prev_depth = spd;
                 first_motion = sm;
             }
             sum_rad += min(max(rad, vec3<f32>(0.0)), vec3<f32>(32.0));
@@ -754,8 +766,8 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let pidx = u32(ty) * width + u32(tx);
                     let pnd = prev_aov_normal_depth[pidx];
                     let norm_ok = dot(pnd.xyz, first_normal) > 0.90;
-                    let depth_diff = abs(pnd.w - first_depth) / max(first_depth, 0.25);
-                    let depth_ok = depth_diff < 0.08;
+                    let depth_diff = abs(pnd.w - first_prev_depth) / max(first_prev_depth, 0.25);
+                    let depth_ok = depth_diff < 0.04;
                     let pc = prev_accum_radiance[pidx];
                     if norm_ok && depth_ok && pc.w > 0.5 {
                         let w = bws[ti];

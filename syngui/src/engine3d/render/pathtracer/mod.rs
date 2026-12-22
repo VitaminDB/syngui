@@ -1,4 +1,5 @@
 use crate::engine3d::geometry::MeshLibrary;
+use crate::engine3d::math::Vec3;
 use crate::engine3d::physics::fluid_grid::{GpuFluidConfig, GpuFluidSolver};
 use crate::engine3d::post::{GpuPostUniform, PostProcessConfig, ToneMapMode};
 use crate::engine3d::render::denoiser::{DenoiserConfig, GpuDenoiseUniform};
@@ -92,6 +93,7 @@ pub struct Engine3dRenderer {
     pub frame_index: u32,
     pub accumulated_samples: u32,
     last_cam_hash: u64,
+    last_rendered_cam: Option<([f32; 3], Vec3, Vec3, Vec3, f32, f32)>,
 }
 
 impl Engine3dRenderer {
@@ -290,6 +292,7 @@ impl Engine3dRenderer {
             frame_index: 0,
             accumulated_samples: 0,
             last_cam_hash: 0,
+            last_rendered_cam: None,
         }
     }
 
@@ -504,6 +507,7 @@ impl Engine3dRenderer {
         let generation = self.next_generation;
         self.next_generation += 1;
         self.accumulated_samples = 0;
+        self.last_rendered_cam = None;
 
         self.targets = Some(FrameTargets {
             width: w,
@@ -569,17 +573,41 @@ impl Engine3dRenderer {
 
         let t = self.targets.as_ref().unwrap();
         let (right, up, fwd) = scene.camera.basis();
-        let mut prev_cam = scene.camera;
-        prev_cam.position = scene.camera.prev_position;
-        prev_cam.target = scene.camera.prev_target;
-        let (p_right, p_up, p_fwd) = prev_cam.basis();
-
+        let cur_pos = [
+            scene.camera.position.x as f32,
+            scene.camera.position.y as f32,
+            scene.camera.position.z as f32,
+        ];
         let half_h = (0.5 * scene.camera.fov_y_rad()).tan();
+        let cur_squeeze = scene.camera.anamorphic_squeeze;
+
+        let (prev_pos, p_right, p_up, p_fwd, p_half_h, p_squeeze) = if is_realtime {
+            self.last_rendered_cam
+                .unwrap_or((cur_pos, right, up, fwd, half_h, cur_squeeze))
+        } else {
+            let mut prev_cam = scene.camera;
+            prev_cam.position = scene.camera.prev_position;
+            prev_cam.target = scene.camera.prev_target;
+            let (pr, pu, pf) = prev_cam.basis();
+            (
+                [
+                    scene.camera.prev_position.x as f32,
+                    scene.camera.prev_position.y as f32,
+                    scene.camera.prev_position.z as f32,
+                ],
+                pr,
+                pu,
+                pf,
+                half_h,
+                cur_squeeze,
+            )
+        };
         let vol = self.scene_buffers.volume_header;
 
         let temporal_alpha = if is_realtime
             && self.quality.temporal_anti_flicker
             && !self.quality.lock_noise_seed
+            && self.last_rendered_cam.is_some()
         {
             self.quality.temporal_blend_alpha.clamp(0.05, 0.5)
         } else {
@@ -587,23 +615,13 @@ impl Engine3dRenderer {
         };
 
         let cam_uniform = GpuCameraUniform {
-            cam_pos: [
-                scene.camera.position.x as f32,
-                scene.camera.position.y as f32,
-                scene.camera.position.z as f32,
-                0.0,
-            ],
+            cam_pos: [cur_pos[0], cur_pos[1], cur_pos[2], 0.0],
             cam_right: [right.x, right.y, right.z, 0.0],
             cam_up: [up.x, up.y, up.z, 0.0],
             cam_forward: [fwd.x, fwd.y, fwd.z, 0.0],
-            prev_cam_pos: [
-                scene.camera.prev_position.x as f32,
-                scene.camera.prev_position.y as f32,
-                scene.camera.prev_position.z as f32,
-                0.0,
-            ],
-            prev_cam_right: [p_right.x, p_right.y, p_right.z, 0.0],
-            prev_cam_up: [p_up.x, p_up.y, p_up.z, 0.0],
+            prev_cam_pos: [prev_pos[0], prev_pos[1], prev_pos[2], 0.0],
+            prev_cam_right: [p_right.x, p_right.y, p_right.z, p_squeeze],
+            prev_cam_up: [p_up.x, p_up.y, p_up.z, p_half_h],
             prev_cam_forward: [p_fwd.x, p_fwd.y, p_fwd.z, 0.0],
             lens_params: [
                 half_h,
@@ -787,6 +805,7 @@ impl Engine3dRenderer {
             pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
 
+        self.last_rendered_cam = Some((cur_pos, right, up, fwd, half_h, cur_squeeze));
         (&t.output_view, t.generation)
     }
 
