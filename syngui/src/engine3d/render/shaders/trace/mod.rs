@@ -144,7 +144,9 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    var seed = pcg_hash(px ^ pcg_hash(frame_idx * 1664525u + 1013904223u));
+    let lock_seed = u_cam.ambient_color.w > 0.5;
+    let seed_frame = select(frame_idx, 1u, lock_seed);
+    var seed = pcg_hash(px ^ pcg_hash(seed_frame * 1664525u + 1013904223u));
     var sum_rad = vec3<f32>(0.0);
     var first_albedo = vec3<f32>(0.0);
     var first_normal = vec3<f32>(0.0, 1.0, 0.0);
@@ -314,9 +316,36 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     var out_rad: vec4<f32>;
     var out_var = 1.0;
 
+    let temporal_alpha = u_cam.vol_max.w;
     if accum_count <= 1u {
-        out_rad = vec4<f32>(sample_rad, 1.0);
-        out_var = 1.0;
+        if temporal_alpha > 0.001 && frame_idx > 1u {
+            let cur_uv = (vec2<f32>(f32(gid.x) + 0.5, f32(gid.y) + 0.5)) / vec2<f32>(f32(width), f32(height));
+            let prev_uv = cur_uv - first_motion;
+            if prev_uv.x >= 0.0 && prev_uv.x < 1.0 && prev_uv.y >= 0.0 && prev_uv.y < 1.0 {
+                let p_x = min(u32(prev_uv.x * f32(width)), width - 1u);
+                let p_y = min(u32(prev_uv.y * f32(height)), height - 1u);
+                let p_idx = p_y * width + p_x;
+                let prev_c = prev_accum_radiance[p_idx];
+                let prev_nd = prev_aov_normal_depth[p_idx];
+                let norm_ok = dot(prev_nd.xyz, first_normal) > 0.85;
+                let depth_diff = abs(prev_nd.w - first_depth) / max(first_depth, 0.25);
+                let depth_ok = (first_depth > 5e4 && prev_nd.w > 5e4) || depth_diff < 0.12;
+                if norm_ok && depth_ok && prev_c.w > 0.5 {
+                    let prev_l = dot(prev_c.xyz, vec3<f32>(0.2126, 0.7152, 0.0722));
+                    let clamp_hi = max(prev_l * 3.5 + 0.8, 2.5);
+                    let safe_sample = select(sample_rad, sample_rad * (clamp_hi / max(lum, 1e-4)), lum > clamp_hi);
+                    let blended = mix(prev_c.xyz, safe_sample, temporal_alpha);
+                    out_rad = vec4<f32>(blended, min(prev_c.w + 1.0, 16.0));
+                    out_var = 0.25;
+                } else {
+                    out_rad = vec4<f32>(sample_rad, 1.0);
+                }
+            } else {
+                out_rad = vec4<f32>(sample_rad, 1.0);
+            }
+        } else {
+            out_rad = vec4<f32>(sample_rad, 1.0);
+        }
     } else {
         let prev = accum_radiance[px];
         let n = prev.w + 1.0;

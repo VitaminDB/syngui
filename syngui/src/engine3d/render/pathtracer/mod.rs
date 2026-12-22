@@ -20,6 +20,9 @@ pub struct RenderQuality {
     pub spp_per_frame: u32,
     pub max_bounces: u32,
     pub adaptive_noise_threshold: f32,
+    pub temporal_anti_flicker: bool,
+    pub temporal_blend_alpha: f32,
+    pub lock_noise_seed: bool,
     pub denoiser: DenoiserConfig,
     pub post: PostProcessConfig,
 }
@@ -31,6 +34,9 @@ impl Default for RenderQuality {
             spp_per_frame: 2,
             max_bounces: 8,
             adaptive_noise_threshold: 0.008,
+            temporal_anti_flicker: true,
+            temporal_blend_alpha: 0.16,
+            lock_noise_seed: false,
             denoiser: DenoiserConfig::default(),
             post: PostProcessConfig::default(),
         }
@@ -41,11 +47,13 @@ struct FrameTargets {
     width: u32,
     height: u32,
     generation: u64,
-    _accum_buf: wgpu::Buffer,
+    accum_buf: wgpu::Buffer,
+    prev_accum_buf: wgpu::Buffer,
     _denoise_a: wgpu::Buffer,
     _denoise_b: wgpu::Buffer,
     _aov_albedo: wgpu::Buffer,
-    _aov_normal_depth: wgpu::Buffer,
+    aov_normal_depth: wgpu::Buffer,
+    prev_aov_normal_depth: wgpu::Buffer,
     _aov_motion_var: wgpu::Buffer,
     output_tex: wgpu::Texture,
     output_view: wgpu::TextureView,
@@ -153,7 +161,14 @@ impl Engine3dRenderer {
 
         let pt_target_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("e3d_pt_target_bgl"),
-            entries: &[rw_storage(0), rw_storage(1), rw_storage(2), rw_storage(3)],
+            entries: &[
+                rw_storage(0),
+                rw_storage(1),
+                rw_storage(2),
+                rw_storage(3),
+                ro_storage(4),
+                ro_storage(5),
+            ],
         });
 
         let dn_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -336,15 +351,19 @@ impl Engine3dRenderer {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: px_bytes,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
         };
         let accum_buf = mk_buf("e3d_accum");
+        let prev_accum_buf = mk_buf("e3d_prev_accum");
         let denoise_a = mk_buf("e3d_dn_a");
         let denoise_b = mk_buf("e3d_dn_b");
         let aov_albedo = mk_buf("e3d_aov_albedo");
         let aov_normal_depth = mk_buf("e3d_aov_nd");
+        let prev_aov_normal_depth = mk_buf("e3d_prev_aov_nd");
         let aov_motion_var = mk_buf("e3d_aov_mv");
 
         let output_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -373,6 +392,11 @@ impl Engine3dRenderer {
                 wgpu::BindGroupEntry { binding: 1, resource: aov_albedo.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: aov_normal_depth.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: aov_motion_var.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: prev_accum_buf.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: prev_aov_normal_depth.as_entire_binding(),
+                },
             ],
         });
 
@@ -425,11 +449,13 @@ impl Engine3dRenderer {
             width: w,
             height: h,
             generation,
-            _accum_buf: accum_buf,
+            accum_buf,
+            prev_accum_buf,
             _denoise_a: denoise_a,
             _denoise_b: denoise_b,
             _aov_albedo: aov_albedo,
-            _aov_normal_depth: aov_normal_depth,
+            aov_normal_depth,
+            prev_aov_normal_depth,
             _aov_motion_var: aov_motion_var,
             output_tex,
             output_view,
@@ -482,6 +508,15 @@ impl Engine3dRenderer {
 
         let half_h = (0.5 * scene.camera.fov_y_rad()).tan();
         let vol = self.scene_buffers.volume_header;
+
+        let temporal_alpha = if self.quality.mode == RenderMode::Realtime
+            && self.quality.temporal_anti_flicker
+            && !self.quality.lock_noise_seed
+        {
+            self.quality.temporal_blend_alpha.clamp(0.05, 0.5)
+        } else {
+            0.0
+        };
 
         let cam_uniform = GpuCameraUniform {
             cam_pos: [
@@ -536,7 +571,7 @@ impl Engine3dRenderer {
                 scene.ambient_color.x,
                 scene.ambient_color.y,
                 scene.ambient_color.z,
-                1.0,
+                if self.quality.lock_noise_seed { 1.0 } else { 0.0 },
             ],
             render_dims: [t.width, t.height, self.frame_index, self.accumulated_samples],
             render_flags: [
@@ -546,7 +581,7 @@ impl Engine3dRenderer {
                 self.scene_buffers.light_count,
             ],
             vol_min: [vol.bounds_min[0], vol.bounds_min[1], vol.bounds_min[2], vol.majorant],
-            vol_max: [vol.bounds_max[0], vol.bounds_max[1], vol.bounds_max[2], 0.0],
+            vol_max: [vol.bounds_max[0], vol.bounds_max[1], vol.bounds_max[2], temporal_alpha],
             vol_dims: [
                 vol.dims[0],
                 vol.dims[1],
@@ -556,6 +591,12 @@ impl Engine3dRenderer {
         };
         gpu.queue
             .write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_uniform));
+
+        if temporal_alpha > 0.0 && self.frame_index > 1 {
+            let sz = (t.width as u64) * (t.height as u64) * 16;
+            encoder.copy_buffer_to_buffer(&t.accum_buf, 0, &t.prev_accum_buf, 0, sz);
+            encoder.copy_buffer_to_buffer(&t.aov_normal_depth, 0, &t.prev_aov_normal_depth, 0, sz);
+        }
 
         let wg_x = t.width.div_ceil(8);
         let wg_y = t.height.div_ceil(8);

@@ -104,6 +104,8 @@ struct HitInfo {
 @group(1) @binding(1) var<storage, read_write> aov_albedo: array<vec4<f32>>;
 @group(1) @binding(2) var<storage, read_write> aov_normal_depth: array<vec4<f32>>;
 @group(1) @binding(3) var<storage, read_write> aov_motion_var: array<vec4<f32>>;
+@group(1) @binding(4) var<storage, read> prev_accum_radiance: array<vec4<f32>>;
+@group(1) @binding(5) var<storage, read> prev_aov_normal_depth: array<vec4<f32>>;
 
 fn pcg_hash(input: u32) -> u32 {
     let state = input * 747796405u + 2891336453u;

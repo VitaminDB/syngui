@@ -11,15 +11,17 @@ use syngui::prelude::*;
 const MSS: &str = r#"
 :root { --bg: #0f1218; --panel: #161b24; --card: #1d2330; --fg: #eef2f8; --muted: #8f9bb0; --accent: #4e8dff; --ok: #3cd070; --border: #2a3345; }
 .root { background: var(--bg); }
-.sidebar { width: 290px; background: var(--panel); padding: 14px; gap: 10px; border-right: 1px solid var(--border); }
+.sidebar { width: 300px; background: var(--panel); padding: 14px; gap: 9px; border-right: 1px solid var(--border); }
 .title { font-size: 16px; font-weight: 700; color: var(--fg); }
 .section { font-size: 11px; font-weight: 700; color: var(--muted); }
 .telemetry { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; gap: 4px; }
 .gpu-name { font-size: 11px; font-weight: 600; color: var(--ok); }
 .stat-line { font-size: 11px; color: var(--fg); }
 .hint { font-size: 11px; color: var(--muted); }
-.btn { background: #232a3a; color: var(--fg); padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border); font-size: 12px; }
+.btn { background: #232a3a; color: var(--fg); padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); font-size: 12px; }
 .btn:hover { background: #2f3950; }
+.btn-on { background: #224433; color: #b8ffd2; padding: 6px 10px; border-radius: 6px; border: 1px solid #357552; font-size: 12px; }
+.btn-on:hover { background: #2b5942; }
 .btn-primary { background: var(--accent); color: #ffffff; padding: 7px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; }
 .row-gap { gap: 6px; }
 "#;
@@ -34,6 +36,9 @@ fn main() {
         spp_per_frame: 2,
         max_bounces: 6,
         adaptive_noise_threshold: 0.0,
+        temporal_anti_flicker: true,
+        temporal_blend_alpha: 0.16,
+        lock_noise_seed: false,
         ..Default::default()
     };
     let vp_state = Arc::new(Mutex::new(Viewport3DState::new(scene, meshes, quality)));
@@ -65,6 +70,16 @@ fn main() {
             let cinema_sig = use_signal(false);
             let shot_sig = use_signal(String::new());
 
+            let temporal_sig = use_signal(true);
+            let lock_seed_sig = use_signal(false);
+            let denoiser_sig = use_signal(true);
+            let dof_sig = use_signal(true);
+            let mblur_sig = use_signal(true);
+            let bloom_sig = use_signal(true);
+            let ca_sig = use_signal(true);
+            let vig_sig = use_signal(true);
+            let noise_sig = use_signal(false);
+
             {
                 let vp_poll = Arc::clone(&vp_ui);
                 std::thread::spawn(move || loop {
@@ -89,6 +104,11 @@ fn main() {
                 });
             }
 
+            let sync_camera_fx = move |vp: &mut Viewport3DState| {
+                vp.scene.camera.dof_enabled = dof_sig.get_untracked();
+                vp.scene.camera.motion_blur_enabled = mblur_sig.get_untracked();
+            };
+
             let load_scene_btn = |kind: DemoSceneKind| {
                 let vp_c = Arc::clone(&vp_ui);
                 let sim_c = Arc::clone(&sim_ui);
@@ -99,6 +119,7 @@ fn main() {
                     }
                     if let Ok(mut vp) = vp_c.lock() {
                         vp.replace_scene(new_scene, new_meshes);
+                        sync_camera_fx(&mut vp);
                         vp.quality.mode = if cinema_sig.get_untracked() {
                             RenderMode::CinemaProgressive
                         } else {
@@ -107,6 +128,22 @@ fn main() {
                     }
                     paused_sig.set(false);
                     scene_sig.set(kind);
+                })
+            };
+
+            let toggle_btn = |label: &'static str,
+                              sig: RwSignal<bool>,
+                              on_apply: Arc<dyn Fn(bool) + Send + Sync>| {
+                Reactive::new(move || {
+                    let on = sig.get();
+                    let text = format!("{label}: {}", if on { "ВКЛ" } else { "ВЫКЛ" });
+                    let cls = if on { "btn-on" } else { "btn" };
+                    let cb = Arc::clone(&on_apply);
+                    vec![Box::new(Button::new(text).class(cls).on_click(move || {
+                        let next = !sig.get_untracked();
+                        sig.set(next);
+                        cb(next);
+                    }))]
                 })
             };
 
@@ -122,6 +159,17 @@ fn main() {
             let vp_f8 = Arc::clone(&vp_ui);
             let vp_tm = Arc::clone(&vp_ui);
             let vp_shot = Arc::clone(&vp_ui);
+            let vp_clean = Arc::clone(&vp_ui);
+
+            let vp_t = Arc::clone(&vp_ui);
+            let vp_ls = Arc::clone(&vp_ui);
+            let vp_dn = Arc::clone(&vp_ui);
+            let vp_dof = Arc::clone(&vp_ui);
+            let vp_mb = Arc::clone(&vp_ui);
+            let vp_bl = Arc::clone(&vp_ui);
+            let vp_ca = Arc::clone(&vp_ui);
+            let vp_vg = Arc::clone(&vp_ui);
+            let vp_ns = Arc::clone(&vp_ui);
 
             let sidebar = ScrollView::new().child(
                 Column::new()
@@ -184,12 +232,13 @@ fn main() {
                                 }
                                 if let Ok(mut vp) = vp_reset.lock() {
                                     vp.replace_scene(ns, nm);
+                                    sync_camera_fx(&mut vp);
                                 }
                                 paused_sig.set(false);
                             })),
                     )
                     .child(
-                        Button::new("Переключить Кино (Progressive) / Реалтайм")
+                        Button::new("Кино (Progressive) / Реалтайм")
                             .class("btn")
                             .on_click(move || {
                                 let next = !cinema_sig.get_untracked();
@@ -205,6 +254,117 @@ fn main() {
                                 }
                             }),
                     )
+                    .child(Text::new("АНТИ-МЕРЦАНИЕ И ЭФФЕКТЫ").class("section"))
+                    .child(
+                        Button::new("Чистая картинка (выкл все эффекты)")
+                            .class("btn-primary")
+                            .on_click(move || {
+                                temporal_sig.set(true);
+                                lock_seed_sig.set(true);
+                                denoiser_sig.set(true);
+                                dof_sig.set(false);
+                                mblur_sig.set(false);
+                                bloom_sig.set(false);
+                                ca_sig.set(false);
+                                vig_sig.set(false);
+                                noise_sig.set(false);
+                                if let Ok(mut vp) = vp_clean.lock() {
+                                    vp.quality.temporal_anti_flicker = true;
+                                    vp.quality.lock_noise_seed = true;
+                                    vp.quality.denoiser.enabled = true;
+                                    vp.scene.camera.dof_enabled = false;
+                                    vp.scene.camera.motion_blur_enabled = false;
+                                    vp.quality.post.bloom_strength = 0.0;
+                                    vp.quality.post.chromatic_aberration = 0.0;
+                                    vp.quality.post.vignette_strength = 0.0;
+                                    vp.quality.post.sensor_noise = 0.0;
+                                    vp.scene.bump_revision();
+                                }
+                            }),
+                    )
+                    .child(toggle_btn(
+                        "Анти-мерцание (SVGF)",
+                        temporal_sig,
+                        Arc::new(move |on| {
+                            if let Ok(mut vp) = vp_t.lock() {
+                                vp.quality.temporal_anti_flicker = on;
+                            }
+                        }),
+                    ))
+                    .child(toggle_btn(
+                        "Фикс. шум (0 мерцания)",
+                        lock_seed_sig,
+                        Arc::new(move |on| {
+                            if let Ok(mut vp) = vp_ls.lock() {
+                                vp.quality.lock_noise_seed = on;
+                            }
+                        }),
+                    ))
+                    .child(toggle_btn(
+                        "Денойзер (A-Trous)",
+                        denoiser_sig,
+                        Arc::new(move |on| {
+                            if let Ok(mut vp) = vp_dn.lock() {
+                                vp.quality.denoiser.enabled = on;
+                            }
+                        }),
+                    ))
+                    .child(toggle_btn(
+                        "DoF / Боке",
+                        dof_sig,
+                        Arc::new(move |on| {
+                            if let Ok(mut vp) = vp_dof.lock() {
+                                vp.scene.camera.dof_enabled = on;
+                                vp.scene.bump_revision();
+                            }
+                        }),
+                    ))
+                    .child(toggle_btn(
+                        "Motion Blur (3D)",
+                        mblur_sig,
+                        Arc::new(move |on| {
+                            if let Ok(mut vp) = vp_mb.lock() {
+                                vp.scene.camera.motion_blur_enabled = on;
+                                vp.scene.bump_revision();
+                            }
+                        }),
+                    ))
+                    .child(toggle_btn(
+                        "Bloom (ореол)",
+                        bloom_sig,
+                        Arc::new(move |on| {
+                            if let Ok(mut vp) = vp_bl.lock() {
+                                vp.quality.post.bloom_strength = if on { 0.06 } else { 0.0 };
+                            }
+                        }),
+                    ))
+                    .child(toggle_btn(
+                        "Хроматическая аберрация",
+                        ca_sig,
+                        Arc::new(move |on| {
+                            if let Ok(mut vp) = vp_ca.lock() {
+                                vp.quality.post.chromatic_aberration = if on { 0.0015 } else { 0.0 };
+                            }
+                        }),
+                    ))
+                    .child(toggle_btn(
+                        "Виньетирование",
+                        vig_sig,
+                        Arc::new(move |on| {
+                            if let Ok(mut vp) = vp_vg.lock() {
+                                vp.quality.post.vignette_strength = if on { 0.22 } else { 0.0 };
+                            }
+                        }),
+                    ))
+                    .child(toggle_btn(
+                        "Шум сенсора",
+                        noise_sig,
+                        Arc::new(move |on| {
+                            if let Ok(mut vp) = vp_ns.lock() {
+                                vp.quality.post.sensor_noise = if on { 0.04 } else { 0.0 };
+                            }
+                        }),
+                    ))
                     .child(Text::new("СВЕТ И КАМЕРА").class("section"))
                     .child(
                         Row::new()
@@ -239,6 +399,7 @@ fn main() {
                         Row::new()
                             .class("row-gap")
                             .child(Button::new("f/1.4 Боке").class("btn").on_click(move || {
+                                dof_sig.set(true);
                                 if let Ok(mut vp) = vp_f14.lock() {
                                     vp.scene.camera.f_stop = 1.4;
                                     vp.scene.camera.dof_enabled = true;
@@ -248,7 +409,6 @@ fn main() {
                             .child(Button::new("f/8 Резко").class("btn").on_click(move || {
                                 if let Ok(mut vp) = vp_f8.lock() {
                                     vp.scene.camera.f_stop = 8.0;
-                                    vp.scene.camera.dof_enabled = true;
                                     vp.scene.bump_revision();
                                 }
                             }))
@@ -286,7 +446,7 @@ fn main() {
                 Row::new()
                     .class("root")
                     .child(sidebar)
-                    .child(Viewport3D::new(Arc::clone(&vp_ui)).size(1150.0, 820.0)),
+                    .child(Viewport3D::new(Arc::clone(&vp_ui)).size(1140.0, 820.0)),
             )
         });
 }
