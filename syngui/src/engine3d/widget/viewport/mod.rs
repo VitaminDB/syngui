@@ -238,6 +238,7 @@ pub struct Viewport3D {
     pub width: Option<f32>,
     pub height: Option<f32>,
     pub continuous: bool,
+    pub classes: Vec<String>,
 }
 
 impl Viewport3D {
@@ -247,7 +248,13 @@ impl Viewport3D {
             width: None,
             height: None,
             continuous: true,
+            classes: Vec::new(),
         }
+    }
+
+    pub fn class(mut self, cls: impl Into<String>) -> Self {
+        self.classes.push(cls.into());
+        self
     }
 
     pub fn size(mut self, w: f32, h: f32) -> Self {
@@ -280,7 +287,7 @@ impl Widget for Viewport3D {
             press_button: None,
             drag_distance: 0.0,
             keys_held: [false; 7],
-            classes: Vec::new(),
+            classes: self.classes.clone(),
             dirty: DirtyFlags::LAYOUT | DirtyFlags::RENDER,
             mss: MssFields::new(),
         })
@@ -620,7 +627,10 @@ impl Element for Viewport3DElement {
         Some(&mut self.mss)
     }
 
-    fn apply_computed_style(&mut self, _style: &ComputedStyle) {}
+    fn apply_computed_style(&mut self, style: &ComputedStyle) {
+        self.mss.apply(style);
+        self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::RENDER;
+    }
 
     fn apply_transition_styles(
         &mut self,
