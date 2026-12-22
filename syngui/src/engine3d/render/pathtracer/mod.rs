@@ -490,14 +490,20 @@ impl Engine3dRenderer {
             self.accumulated_samples = 0;
         }
 
+        let is_realtime_hybrid = self.quality.mode == RenderMode::Realtime;
         let cam_hash = hash_camera(&scene.camera, &scene.sky);
-        if cam_hash != self.last_cam_hash || self.quality.mode == RenderMode::Realtime {
+        if cam_hash != self.last_cam_hash || is_realtime_hybrid {
             self.last_cam_hash = cam_hash;
             self.accumulated_samples = 0;
         }
 
         self.frame_index = self.frame_index.wrapping_add(1);
-        self.accumulated_samples = self.accumulated_samples.saturating_add(1);
+        let accum_uniform = if is_realtime_hybrid {
+            0u32
+        } else {
+            self.accumulated_samples = self.accumulated_samples.saturating_add(1);
+            self.accumulated_samples
+        };
 
         let t = self.targets.as_ref().unwrap();
         let (right, up, fwd) = scene.camera.basis();
@@ -573,7 +579,7 @@ impl Engine3dRenderer {
                 scene.ambient_color.z,
                 if self.quality.lock_noise_seed { 1.0 } else { 0.0 },
             ],
-            render_dims: [t.width, t.height, self.frame_index, self.accumulated_samples],
+            render_dims: [t.width, t.height, self.frame_index, accum_uniform],
             render_flags: [
                 self.quality.max_bounces.max(1),
                 self.quality.spp_per_frame.max(1),
@@ -613,7 +619,11 @@ impl Engine3dRenderer {
         }
 
         let dn = self.quality.denoiser;
-        let iters = if dn.enabled { dn.iterations.clamp(1, 3) } else { 0 };
+        let iters = if dn.enabled && !is_realtime_hybrid {
+            dn.iterations.clamp(1, 3)
+        } else {
+            0
+        };
         for i in 0..iters {
             let step = 1u32 << i;
             let u = GpuDenoiseUniform {

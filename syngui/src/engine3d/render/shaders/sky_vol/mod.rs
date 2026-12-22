@@ -183,4 +183,73 @@ fn march_volume_segment(
     }
     return tr;
 }
+
+fn eval_sky_irradiance(n: vec3<f32>) -> vec3<f32> {
+    if u_cam.sky_params.w < 0.5 {
+        return u_cam.ambient_color.xyz;
+    }
+    let up_sky = eval_physical_sky(vec3<f32>(0.0, 0.92, 0.39), false);
+    let horiz = eval_physical_sky(normalize(vec3<f32>(n.x, 0.08, n.z)), false);
+    let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
+    let ground = u_cam.sky_ground.xyz * (max(sun_dir.y, 0.05) * 0.45 + 0.12) * u_cam.sky_ground.w;
+    let w_up = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+    let sky_mix = mix(horiz, up_sky, clamp(n.y, 0.0, 1.0));
+    return mix(ground, sky_mix, w_up * 0.85 + 0.15) * 0.72;
+}
+
+fn eval_sky_prefiltered(r: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let sharp = eval_physical_sky(r, false);
+    let blur = eval_sky_irradiance(r);
+    return mix(sharp, blur, clamp(roughness * roughness, 0.0, 1.0));
+}
+
+fn raymarch_volume_smooth(
+    ro: vec3<f32>,
+    rd: vec3<f32>,
+    t_max: f32,
+    out_tr: ptr<function, f32>,
+) -> vec3<f32> {
+    *out_tr = 1.0;
+    if u_cam.vol_dims.w == 0u {
+        return vec3<f32>(0.0);
+    }
+    let inv_rd = safe_inv(rd);
+    let t0v = (u_cam.vol_min.xyz - ro) * inv_rd;
+    let t1v = (u_cam.vol_max.xyz - ro) * inv_rd;
+    let t_enter = max(max(max(min(t0v.x, t1v.x), min(t0v.y, t1v.y)), min(t0v.z, t1v.z)), 0.0);
+    let t_exit = min(min(min(max(t0v.x, t1v.x), max(t0v.y, t1v.y)), max(t0v.z, t1v.z)), t_max);
+    if t_exit <= t_enter {
+        return vec3<f32>(0.0);
+    }
+
+    let steps = 32;
+    let dt = (t_exit - t_enter) / f32(steps);
+    let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
+    let sun_col = eval_physical_sky(sun_dir, false) * 0.35 + vec3<f32>(0.55, 0.52, 0.48);
+    let phase = hg_phase(dot(rd, sun_dir), 0.35) * 2.5 + 0.25;
+
+    var tr = 1.0;
+    var accum = vec3<f32>(0.0);
+    for (var s = 0; s < steps; s += 1) {
+        let t = t_enter + (f32(s) + 0.5) * dt;
+        let p = ro + rd * t;
+        let smp = sample_volume_grid(p);
+        let dens = max(smp.x, 0.0);
+        let temp_k = smp.y;
+        if dens > 1e-4 || temp_k > 650.0 {
+            let sigma_t = dens * 0.45;
+            let step_tr = exp(-sigma_t * dt);
+            let em = blackbody_radiance(temp_k) * 26.0;
+            let scatter = sun_col * (dens * 0.22 * phase);
+            accum += tr * (em + scatter) * dt;
+            tr *= step_tr;
+            if tr < 0.01 {
+                tr = 0.0;
+                break;
+            }
+        }
+    }
+    *out_tr = tr;
+    return accum;
+}
 "#;

@@ -83,8 +83,13 @@ fn cs_inject_buoyancy(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rad = max(u_f.emitter_pos_r.w, 1e-4);
     if dist < rad {
         let f = 1.0 - dist / rad;
-        let swirl = vec3<f32>(sin(wp.y * 9.0 + u_f.bounds_min.w * 4.0), 0.0, cos(wp.y * 9.0 + u_f.bounds_min.w * 3.1)) * 0.45;
-        st.x = min(st.x + add_dens * f, 12.0);
+        let t_now = u_f.bounds_min.w;
+        let swirl = vec3<f32>(
+            sin(wp.y * 7.5 + t_now * 5.3) * 1.4 + cos(wp.z * 6.0 - t_now * 3.7) * 0.8,
+            0.0,
+            cos(wp.y * 8.1 + t_now * 4.6) * 1.4 + sin(wp.x * 6.5 + t_now * 4.1) * 0.8,
+        );
+        st.x = min(st.x + add_dens * f * 0.65, 5.5);
         st.y = max(st.y, u_f.emitter_vel_temp.w * f + 300.0 * (1.0 - f));
         v += (u_f.emitter_vel_temp.xyz + swirl) * f;
     }

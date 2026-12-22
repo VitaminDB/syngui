@@ -33,12 +33,19 @@ fn main() {
 
     let quality = RenderQuality {
         mode: RenderMode::Realtime,
-        spp_per_frame: 2,
-        max_bounces: 6,
+        spp_per_frame: 1,
+        max_bounces: 5,
         adaptive_noise_threshold: 0.0,
         temporal_anti_flicker: true,
-        temporal_blend_alpha: 0.16,
+        temporal_blend_alpha: 0.35,
         lock_noise_seed: false,
+        post: syngui::engine3d::PostProcessConfig {
+            bloom_strength: 0.04,
+            chromatic_aberration: 0.0,
+            vignette_strength: 0.0,
+            sensor_noise: 0.0,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let vp_state = Arc::new(Mutex::new(Viewport3DState::new(scene, meshes, quality)));
@@ -73,11 +80,11 @@ fn main() {
             let temporal_sig = use_signal(true);
             let lock_seed_sig = use_signal(false);
             let denoiser_sig = use_signal(true);
-            let dof_sig = use_signal(true);
-            let mblur_sig = use_signal(true);
+            let dof_sig = use_signal(false);
+            let mblur_sig = use_signal(false);
             let bloom_sig = use_signal(true);
-            let ca_sig = use_signal(true);
-            let vig_sig = use_signal(true);
+            let ca_sig = use_signal(false);
+            let vig_sig = use_signal(false);
             let noise_sig = use_signal(false);
 
             {

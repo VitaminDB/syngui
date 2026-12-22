@@ -1,7 +1,7 @@
 use crate::core::{Color, Point, Rect, Size};
 use crate::engine3d::camera::OrbitController;
 use crate::engine3d::geometry::MeshLibrary;
-use crate::engine3d::render::{Engine3dRenderer, GpuVolumeHeader, RenderMode, RenderQuality};
+use crate::engine3d::render::{Engine3dRenderer, GpuVolumeHeader, RenderQuality};
 use crate::engine3d::scene::Scene3D;
 use crate::gpu::{GpuProducedFrame, GpuShared, GpuTextureProducer, ImageHandle, ImageStore};
 use crate::input::{Event, EventResult, MouseButton};
@@ -402,9 +402,6 @@ impl Element for Viewport3DElement {
                 if self.dragging_orbit || self.dragging_pan {
                     self.dragging_orbit = false;
                     self.dragging_pan = false;
-                    if let Ok(mut st) = self.state.lock() {
-                        st.quality.mode = RenderMode::CinemaProgressive;
-                    }
                     return EventResult::Handled;
                 }
             }
@@ -422,7 +419,6 @@ impl Element for Viewport3DElement {
                         }
                         let orbit = st.orbit;
                         orbit.apply(&mut st.scene.camera);
-                        st.quality.mode = RenderMode::Realtime;
                     }
                     self.dirty |= DirtyFlags::RENDER;
                     return EventResult::Handled;
