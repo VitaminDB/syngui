@@ -573,7 +573,7 @@ fn trace_realtime_pathtrace(
                 max(base_col, vec3<f32>(0.05)),
                 is_demod_surface,
             );
-            *first_normal = hit_s.normal;
+            *first_normal = hit.normal;
             *first_depth = hit_s.t;
             let prev_rel = hit.prev_pos - u_cam.prev_cam_pos.xyz;
             let pz = dot(prev_rel, u_cam.prev_cam_forward.xyz);
@@ -607,7 +607,7 @@ fn trace_realtime_pathtrace(
         if max(bs.weight.x, max(bs.weight.y, bs.weight.z)) < 1e-4 {
             break;
         }
-        let clamped_w = min(bs.weight, vec3<f32>(6.0));
+        let clamped_w = min(bs.weight, vec3<f32>(2.5));
         throughput *= clamped_w * mix(0.55, 1.0, ao);
         prev_was_delta = bs.is_delta;
         cur_cone = max(cur_cone * 2.0, rough * 0.25);
@@ -713,7 +713,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             sum_rad += min(max(rad, vec3<f32>(0.0)), vec3<f32>(32.0));
         }
         let raw_rad = sum_rad / f32(spp_per_dispatch);
-        let demod_rad = raw_rad / max(first_albedo, vec3<f32>(0.05));
+        let demod_rad = min(raw_rad / max(first_albedo, vec3<f32>(0.05)), vec3<f32>(12.0));
         let cur_luma = dot(demod_rad, vec3<f32>(0.2126, 0.7152, 0.0722));
 
         var out_rad = demod_rad;
@@ -753,9 +753,9 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let ty = clamp(y0 + offs[ti].y, 0, i32(height) - 1);
                     let pidx = u32(ty) * width + u32(tx);
                     let pnd = prev_aov_normal_depth[pidx];
-                    let norm_ok = dot(pnd.xyz, first_normal) > 0.88;
+                    let norm_ok = dot(pnd.xyz, first_normal) > 0.90;
                     let depth_diff = abs(pnd.w - first_depth) / max(first_depth, 0.25);
-                    let depth_ok = depth_diff < 0.07;
+                    let depth_ok = depth_diff < 0.08;
                     let pc = prev_accum_radiance[pidx];
                     if norm_ok && depth_ok && pc.w > 0.5 {
                         let w = bws[ti];
@@ -770,15 +770,21 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
 
                 if w_acc > 0.05 {
                     let p_rad = prev_sum / w_acc;
-                    let p_len = min(prev_h / w_acc, 16.0);
+                    let p_len = min(prev_h / w_acc, 24.0);
                     let p_m1 = prev_m1 / w_acc;
                     let p_m2 = prev_m2 / w_acc;
-                    hist_len = min(p_len + 1.0, 16.0);
+                    hist_len = min(p_len + 1.0, 24.0);
                     let alpha = max(1.0 / hist_len, temporal_alpha);
-                    out_rad = mix(p_rad, demod_rad, alpha);
-                    let alpha_m = max(1.0 / hist_len, 0.18);
-                    out_m1 = mix(p_m1, cur_luma, alpha_m);
-                    out_m2 = mix(p_m2, cur_luma * cur_luma, alpha_m);
+                    let cur_clamped = select(
+                        demod_rad,
+                        min(demod_rad, max(p_rad * 2.5 + vec3<f32>(0.35), vec3<f32>(1.5))),
+                        p_len >= 4.0,
+                    );
+                    out_rad = mix(p_rad, cur_clamped, alpha);
+                    let cur_clamped_luma = dot(cur_clamped, vec3<f32>(0.2126, 0.7152, 0.0722));
+                    let alpha_m = max(1.0 / hist_len, 0.14);
+                    out_m1 = mix(p_m1, cur_clamped_luma, alpha_m);
+                    out_m2 = mix(p_m2, cur_clamped_luma * cur_clamped_luma, alpha_m);
                 }
             }
         }

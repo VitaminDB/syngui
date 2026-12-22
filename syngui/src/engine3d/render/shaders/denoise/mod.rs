@@ -90,7 +90,7 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
     let phi_c = select(
         max(u_dn.params.x / sqrt(max(center_c.w, 1.0)), 0.05),
-        max(u_dn.params.x * sqrt(var_est + 1e-3), 0.12),
+        max(u_dn.params.x * sqrt(var_est + 0.015), 0.22),
         is_svgf,
     );
     let phi_n = max(u_dn.params.y, 1.0);
@@ -108,15 +108,23 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 
             let sc = src_rad[s_idx].xyz;
             let snd = aov_normal_depth[s_idx];
-            let sa = aov_albedo[s_idx].xyz;
 
             let kw = kernel[abs(dx)] * kernel[abs(dy)];
             let wn = pow(max(dot(center_n, snd.xyz), 0.0), phi_n);
-            let dz = abs(center_d - snd.w) / max(center_d * phi_d * f32(step_size), 1e-3);
+            let d_denom = max(center_d * phi_d * f32(step_size), 0.06 * f32(step_size));
+            let dz = abs(center_d - snd.w) / d_denom;
             let wd = exp(-dz * dz);
-            let da = length(center_a.xyz - sa);
-            let wa = select(exp(-da * da * 18.0), exp(-da * da * 4.0), is_svgf);
-            let dl = abs(center_l - luma(sc)) / max(phi_c * (center_l + 0.12), 1e-4);
+            var wa = 1.0;
+            if !is_svgf {
+                let da = length(center_a.xyz - aov_albedo[s_idx].xyz);
+                wa = exp(-da * da * 18.0);
+            }
+            let sc_l = luma(sc);
+            let dl = select(
+                abs(center_l - sc_l) / max(phi_c * (center_l + 0.12), 1e-4),
+                abs(center_l - sc_l) / max(phi_c, 1e-4),
+                is_svgf,
+            );
             let wc = exp(-min(dl * dl, 30.0));
 
             let wt = kw * wn * wd * wa * wc;

@@ -666,15 +666,9 @@ impl Engine3dRenderer {
         gpu.queue
             .write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_uniform));
 
-        if temporal_alpha > 0.0 && self.frame_index > 1 {
-            let sz = (t.width as u64) * (t.height as u64) * 16;
-            encoder.copy_buffer_to_buffer(&t.accum_buf, 0, &t.prev_accum_buf, 0, sz);
-            encoder.copy_buffer_to_buffer(&t.aov_normal_depth, 0, &t.prev_aov_normal_depth, 0, sz);
-            encoder.copy_buffer_to_buffer(&t.aov_motion_var, 0, &t.prev_aov_motion_var, 0, sz);
-        }
-
         let wg_x = t.width.div_ceil(8);
         let wg_y = t.height.div_ceil(8);
+        let px_buf_sz = (t.width as u64) * (t.height as u64) * 16;
 
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -699,6 +693,15 @@ impl Engine3dRenderer {
         } else {
             0
         };
+
+        let feed_filtered_history = temporal_alpha > 0.0 && is_realtime && dn.enabled && iters >= 2;
+        if temporal_alpha > 0.0 {
+            encoder.copy_buffer_to_buffer(&t.aov_normal_depth, 0, &t.prev_aov_normal_depth, 0, px_buf_sz);
+            encoder.copy_buffer_to_buffer(&t.aov_motion_var, 0, &t.prev_aov_motion_var, 0, px_buf_sz);
+            if !feed_filtered_history {
+                encoder.copy_buffer_to_buffer(&t.accum_buf, 0, &t.prev_accum_buf, 0, px_buf_sz);
+            }
+        }
 
         for i in 0..iters {
             let step = 1u32 << i;
@@ -728,13 +731,18 @@ impl Engine3dRenderer {
         } else {
             for i in 0..iters {
                 let bg = &t.dn_bgs[i as usize];
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("e3d_denoise_pass"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.dn_pipeline);
-                pass.set_bind_group(0, bg, &[]);
-                pass.dispatch_workgroups(wg_x, wg_y, 1);
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("e3d_denoise_pass"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.dn_pipeline);
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.dispatch_workgroups(wg_x, wg_y, 1);
+                }
+                if i == 0 && feed_filtered_history {
+                    encoder.copy_buffer_to_buffer(&t._denoise_a, 0, &t.prev_accum_buf, 0, px_buf_sz);
+                }
             }
             if iters % 2 == 1 {
                 (&t.particle_bg_a, &t.post_bg_a)
