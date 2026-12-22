@@ -159,7 +159,7 @@ fn march_volume_segment(
     let sigma_maj = max(u_cam.vol_min.w, 0.5);
     var t = t_enter;
     var tr = 1.0;
-    for (var step = 0; step < 48; step += 1) {
+    for (var step = 0; step < 24; step += 1) {
         let u = max(rand_f32(seed), 1e-6);
         let dt = -log(u) / sigma_maj;
         t += dt;

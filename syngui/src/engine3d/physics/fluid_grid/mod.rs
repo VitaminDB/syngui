@@ -1,3 +1,6 @@
+pub mod gpu;
+pub use gpu::{GpuFluidConfig, GpuFluidSolver};
+
 use crate::engine3d::math::Vec3;
 use crate::engine3d::render::GpuVolumeHeader;
 

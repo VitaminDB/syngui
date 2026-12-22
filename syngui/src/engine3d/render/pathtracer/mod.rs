@@ -1,4 +1,5 @@
 use crate::engine3d::geometry::MeshLibrary;
+use crate::engine3d::physics::fluid_grid::{GpuFluidConfig, GpuFluidSolver};
 use crate::engine3d::post::{GpuPostUniform, PostProcessConfig, ToneMapMode};
 use crate::engine3d::render::denoiser::{DenoiserConfig, GpuDenoiseUniform};
 use crate::engine3d::render::gpu_scene::{GpuCameraUniform, GpuSceneBuffers, GpuVolumeHeader};
@@ -71,6 +72,7 @@ pub struct Engine3dRenderer {
     pt_pipeline: wgpu::ComputePipeline,
     dn_pipeline: wgpu::ComputePipeline,
     post_pipeline: wgpu::ComputePipeline,
+    gpu_fluid: Option<GpuFluidSolver>,
     targets: Option<FrameTargets>,
     next_generation: u64,
     pub frame_index: u32,
@@ -254,6 +256,7 @@ impl Engine3dRenderer {
             pt_pipeline,
             dn_pipeline,
             post_pipeline,
+            gpu_fluid: None,
             targets: None,
             next_generation: 1,
             frame_index: 0,
@@ -262,7 +265,45 @@ impl Engine3dRenderer {
         }
     }
 
+    pub fn step_gpu_fluid(
+        &mut self,
+        gpu: &GpuShared,
+        encoder: &mut wgpu::CommandEncoder,
+        cfg: &GpuFluidConfig,
+        dt: f32,
+    ) {
+        if !cfg.enabled {
+            self.scene_buffers.volume_header.enabled = false;
+            return;
+        }
+        let need_new = self
+            .gpu_fluid
+            .as_ref()
+            .is_none_or(|s| s.dims() != cfg.dims);
+        if need_new {
+            self.gpu_fluid = Some(GpuFluidSolver::new(&gpu.device, cfg.dims));
+        }
+        let solver = self.gpu_fluid.as_mut().unwrap();
+        if self
+            .scene_buffers
+            .ensure_volume_capacity(&gpu.device, solver.voxel_count())
+        {
+            self.scene_bg =
+                create_scene_bg(&gpu.device, &self.scene_bgl, &self.cam_buf, &self.scene_buffers);
+        }
+        let hdr = solver.step_and_copy(&gpu.queue, encoder, cfg, dt, &self.scene_buffers.vol_buf);
+        self.scene_buffers.volume_header = hdr;
+    }
+
     pub fn reset_accumulation(&mut self) {
+        self.accumulated_samples = 0;
+    }
+
+    pub fn invalidate_scene(&mut self) {
+        self.scene_buffers.uploaded_mesh_rev = 0;
+        self.scene_buffers.uploaded_scene_rev = 0;
+        self.scene_buffers.blas_cache.clear();
+        self.gpu_fluid = None;
         self.accumulated_samples = 0;
     }
 
@@ -412,10 +453,14 @@ impl Engine3dRenderer {
         height: u32,
     ) -> (&wgpu::TextureView, u64) {
         self.ensure_targets(&gpu.device, width, height);
-        let scene_changed = self.scene_buffers.sync_scene(&gpu.device, scene, meshes);
-        if scene_changed {
+        let (scene_changed, rebind) =
+            self.scene_buffers
+                .sync_scene(&gpu.device, &gpu.queue, scene, meshes);
+        if rebind {
             self.scene_bg =
                 create_scene_bg(&gpu.device, &self.scene_bgl, &self.cam_buf, &self.scene_buffers);
+        }
+        if scene_changed {
             self.accumulated_samples = 0;
         }
 

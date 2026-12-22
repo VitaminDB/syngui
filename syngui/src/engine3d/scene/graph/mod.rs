@@ -107,6 +107,7 @@ pub struct Scene3D {
     pub sky: SkyConfig,
     pub ambient_color: Vec3,
     pub pending_volume: Option<(crate::engine3d::render::GpuVolumeHeader, Vec<[f32; 2]>)>,
+    pub gpu_fluid: crate::engine3d::physics::fluid_grid::GpuFluidConfig,
     pub revision: u64,
     pub time_sec: f64,
 }
@@ -127,6 +128,7 @@ impl Scene3D {
             sky: SkyConfig::default(),
             ambient_color: Vec3::new(0.02, 0.025, 0.035),
             pending_volume: None,
+            gpu_fluid: crate::engine3d::physics::fluid_grid::GpuFluidConfig::default(),
             revision: 1,
             time_sec: 0.0,
         }

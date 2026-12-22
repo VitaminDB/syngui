@@ -18,7 +18,7 @@ pub use materials::{Material3D, OpticalMaterial, PhysicalMaterial};
 pub use math::{DMat3, DQuat, DVec3, Mat3, Mat4, Quat, Ray, Vec2, Vec3, Vec4};
 pub use physics::cloth::ClothSim;
 pub use physics::fem::FemSoftBody;
-pub use physics::fluid_grid::FluidGrid3D;
+pub use physics::fluid_grid::{FluidGrid3D, GpuFluidConfig, GpuFluidSolver};
 pub use physics::mpm::{MpmMaterialKind, MpmSim};
 pub use physics::{
     AerodynamicsConfig, BodyHandle, BodyType, BuoyancyFluid, ColliderShape, ForceField,
@@ -28,4 +28,4 @@ pub use post::{PostProcessConfig, ToneMapMode};
 pub use render::{DenoiserConfig, Engine3dRenderer, GpuVolumeHeader, RenderMode, RenderQuality};
 pub use scene::{EntityId, Light3D, LightKind, Scene3D, SkyConfig, Transform3D};
 pub use video_export::{CinemaExporter, VideoExportConfig};
-pub use widget::{pick_entity, PickHit, Viewport3D, Viewport3DState};
+pub use widget::{pick_entity, PickHit, Viewport3D, Viewport3DState, ViewportTelemetry};

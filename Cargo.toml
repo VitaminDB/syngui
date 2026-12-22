@@ -6,6 +6,7 @@ members = [
     "mss-analysis",
     "mss-lsp",
     "examples/widget_gallery_mss",
+    "examples/engine3d_studio",
     "syngui-cli",
 ]
 

@@ -279,6 +279,9 @@ impl AppBuilder {
             // Встроенная карта по умолчанию: обычное окно на гибридном ноутбуке не будит дискретную,
             // не занимает её видеопамять (нужна нейросетям) и не копирует кадр между картами.
             // Игры и плееры просят дискретную явно: `.gpu_power(GpuPowerPreference::HighPerformance)`.
+            #[cfg(feature = "engine3d")]
+            gpu_power: GpuPowerPreference::HighPerformance,
+            #[cfg(not(feature = "engine3d"))]
             gpu_power: GpuPowerPreference::LowPower,
             maximized: false,
             debug_overlay: false,

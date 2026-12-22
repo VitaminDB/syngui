@@ -155,7 +155,7 @@ fn intersect_blas(
     any_hit: bool,
 ) -> bool {
     let inv_rd = safe_inv(rd_local);
-    var stack: array<u32, 48>;
+    var stack: array<u32, 24>;
     var sp: i32 = 0;
     stack[0] = 0u;
     var found = false;
@@ -164,9 +164,6 @@ fn intersect_blas(
         let idx = stack[sp];
         sp -= 1;
         let node = blas_nodes[node_offset + idx];
-        if intersect_aabb(ro_local, inv_rd, node.aabb_min, node.aabb_max, *t_best) >= *t_best {
-            continue;
-        }
         if node.prim_count > 0u {
             let start = tri_offset + node.left_or_first;
             let end = start + node.prim_count;
@@ -207,20 +204,20 @@ fn intersect_blas(
             let dl = intersect_aabb(ro_local, inv_rd, blas_nodes[node_offset + l].aabb_min, blas_nodes[node_offset + l].aabb_max, *t_best);
             let dr = intersect_aabb(ro_local, inv_rd, blas_nodes[node_offset + r].aabb_min, blas_nodes[node_offset + r].aabb_max, *t_best);
             if dl < dr {
-                if dr < *t_best && sp + 1 < 48 {
+                if dr < *t_best && sp + 1 < 24 {
                     sp += 1;
                     stack[sp] = r;
                 }
-                if dl < *t_best && sp + 1 < 48 {
+                if dl < *t_best && sp + 1 < 24 {
                     sp += 1;
                     stack[sp] = l;
                 }
             } else {
-                if dl < *t_best && sp + 1 < 48 {
+                if dl < *t_best && sp + 1 < 24 {
                     sp += 1;
                     stack[sp] = l;
                 }
-                if dr < *t_best && sp + 1 < 48 {
+                if dr < *t_best && sp + 1 < 24 {
                     sp += 1;
                     stack[sp] = r;
                 }
@@ -245,7 +242,7 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
     }
 
     let inv_rd = safe_inv(rd);
-    var stack: array<u32, 32>;
+    var stack: array<u32, 16>;
     var sp: i32 = 0;
     stack[0] = 0u;
 
@@ -253,9 +250,6 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
         let idx = stack[sp];
         sp -= 1;
         let node = tlas_nodes[idx];
-        if intersect_aabb(ro, inv_rd, node.aabb_min, node.aabb_max, hit.t) >= hit.t {
-            continue;
-        }
         if node.prim_count > 0u {
             let start = node.left_or_first;
             let end = start + node.prim_count;
@@ -299,20 +293,20 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
             let dl = intersect_aabb(ro, inv_rd, tlas_nodes[l].aabb_min, tlas_nodes[l].aabb_max, hit.t);
             let dr = intersect_aabb(ro, inv_rd, tlas_nodes[r].aabb_min, tlas_nodes[r].aabb_max, hit.t);
             if dl < dr {
-                if dr < hit.t && sp + 1 < 32 {
+                if dr < hit.t && sp + 1 < 16 {
                     sp += 1;
                     stack[sp] = r;
                 }
-                if dl < hit.t && sp + 1 < 32 {
+                if dl < hit.t && sp + 1 < 16 {
                     sp += 1;
                     stack[sp] = l;
                 }
             } else {
-                if dl < hit.t && sp + 1 < 32 {
+                if dl < hit.t && sp + 1 < 16 {
                     sp += 1;
                     stack[sp] = l;
                 }
-                if dr < hit.t && sp + 1 < 32 {
+                if dr < hit.t && sp + 1 < 16 {
                     sp += 1;
                     stack[sp] = r;
                 }

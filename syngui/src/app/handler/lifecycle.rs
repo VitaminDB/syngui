@@ -738,6 +738,26 @@ impl AppHandler {
             .await
             .ok();
 
+        #[cfg(not(target_arch = "wasm32"))]
+        let preferred = if matches!(power, GpuPowerPreference::HighPerformance)
+            && !preferred
+                .as_ref()
+                .is_some_and(|a| matches!(a.get_info().device_type, wgpu::DeviceType::DiscreteGpu))
+        {
+            instance
+                .enumerate_adapters(backends)
+                .await
+                .into_iter()
+                .find(|a| {
+                    a.is_surface_supported(&surface)
+                        && matches!(a.get_info().device_type, wgpu::DeviceType::DiscreteGpu)
+                        && a.get_info().backend == wgpu::Backend::Vulkan
+                })
+                .or(preferred)
+        } else {
+            preferred
+        };
+
         // HDR-окно: Vulkan WSI проприетарного NVIDIA объявляет FP16-окно как 1.0 = 80 нит при белом
         // 203 нит — интерфейс в нём в 2,5 раза темнее. Mesa (Intel, AMD) — 1.0 = белый. Окно с HDR —
         // на карте Mesa, если она есть и даёт FP16 (у гибридного ноутбука это ещё и карта, ведущая

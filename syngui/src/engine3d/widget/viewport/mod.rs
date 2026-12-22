@@ -26,6 +26,17 @@ impl OpaqueRenderer {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ViewportTelemetry {
+    pub adapter_name: String,
+    pub fps: f32,
+    pub frame_ms: f32,
+    pub spp_accumulated: u32,
+    pub triangles: u32,
+    pub instances: u32,
+    pub resolution: (u32, u32),
+}
+
 pub struct Viewport3DState {
     pub scene: Scene3D,
     pub meshes: MeshLibrary,
@@ -34,8 +45,12 @@ pub struct Viewport3DState {
     pub interactive_camera: bool,
     pub on_tick: Option<Box<dyn FnMut(&mut Scene3D, &mut MeshLibrary, f64) + Send>>,
     pub pending_volume: Option<(GpuVolumeHeader, Vec<[f32; 2]>)>,
+    pub gpu_fluid_paused: bool,
+    pub pending_snapshot_path: Option<String>,
+    pub telemetry: ViewportTelemetry,
     renderer: Option<OpaqueRenderer>,
     viewport_px: (u32, u32),
+    last_frame_instant: web_time::Instant,
 }
 
 impl Viewport3DState {
@@ -49,8 +64,26 @@ impl Viewport3DState {
             interactive_camera: true,
             on_tick: None,
             pending_volume: None,
+            gpu_fluid_paused: false,
+            pending_snapshot_path: None,
+            telemetry: ViewportTelemetry::default(),
             renderer: None,
             viewport_px: (640, 360),
+            last_frame_instant: web_time::Instant::now(),
+        }
+    }
+
+    pub fn request_snapshot(&mut self, path: impl Into<String>) {
+        self.pending_snapshot_path = Some(path.into());
+    }
+
+    pub fn replace_scene(&mut self, scene: Scene3D, meshes: MeshLibrary) {
+        self.orbit = OrbitController::from_camera(&scene.camera);
+        self.scene = scene;
+        self.meshes = meshes;
+        self.gpu_fluid_paused = false;
+        if let Some(r) = self.renderer.as_mut() {
+            r.as_mut().invalidate_scene();
         }
     }
 
@@ -85,6 +118,22 @@ impl GpuTextureProducer for ViewportProducer {
         let (lw, lh) = st.viewport_px;
         let pw = ((lw as f32) * scale).round().max(1.0) as u32;
         let ph = ((lh as f32) * scale).round().max(1.0) as u32;
+        let now = web_time::Instant::now();
+        let dt_sec = now.duration_since(st.last_frame_instant).as_secs_f32().clamp(0.0005, 0.2);
+        st.last_frame_instant = now;
+        if st.telemetry.adapter_name.is_empty() {
+            let info = gpu.adapter.get_info();
+            st.telemetry.adapter_name = format!("{} ({:?})", info.name, info.backend);
+        }
+        let inst_fps = 1.0 / dt_sec;
+        st.telemetry.fps = if st.telemetry.fps <= 0.1 {
+            inst_fps
+        } else {
+            st.telemetry.fps * 0.88 + inst_fps * 0.12
+        };
+        st.telemetry.frame_ms = dt_sec * 1000.0;
+        st.telemetry.resolution = (pw, ph);
+
         let quality = st.quality;
         if st.renderer.is_none() {
             st.renderer = Some(OpaqueRenderer::new(Engine3dRenderer::new(
@@ -97,21 +146,50 @@ impl GpuTextureProducer for ViewportProducer {
             .pending_volume
             .take()
             .or_else(|| st.pending_volume.take());
+        let fluid_cfg = st.scene.gpu_fluid;
+        let fluid_paused = st.gpu_fluid_paused;
+        let snap_path = st.pending_snapshot_path.take();
         let Viewport3DState {
             scene,
             meshes,
             renderer,
             quality,
+            telemetry,
             ..
         } = &mut *st;
         let r = renderer.as_mut()?.as_mut();
         r.quality = *quality;
         if let Some((header, voxels)) = pending_vol {
             r.update_volume(&gpu.device, &gpu.queue, header, &voxels);
+        } else if fluid_cfg.enabled {
+            if !fluid_paused {
+                r.step_gpu_fluid(gpu, encoder, &fluid_cfg, dt_sec.min(0.033));
+            }
+        } else {
+            r.scene_buffers.volume_header.enabled = false;
         }
         let (view, generation) = r.render_frame(gpu, encoder, scene, meshes, pw, ph);
+        let view_clone = view.clone();
+        telemetry.spp_accumulated = r.accumulated_samples * r.quality.spp_per_frame;
+        telemetry.triangles = r.scene_buffers.triangle_count;
+        telemetry.instances = r.scene_buffers.instance_count;
+        #[cfg(feature = "image")]
+        if let Some(path) = snap_path {
+            let mut enc2 = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("e3d_snap_flush"),
+                });
+            let _ = r.render_frame(gpu, &mut enc2, scene, meshes, pw, ph);
+            gpu.queue.submit(std::iter::once(enc2.finish()));
+            if let Some((sw, sh, rgba)) = r.readback_rgba8(gpu) {
+                let _ = image::save_buffer(&path, &rgba, sw, sh, image::ColorType::Rgba8);
+            }
+        }
+        #[cfg(not(feature = "image"))]
+        let _ = snap_path;
         Some(GpuProducedFrame {
-            view: view.clone(),
+            view: view_clone,
             width: pw,
             height: ph,
             generation,

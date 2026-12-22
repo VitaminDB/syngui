@@ -1,0 +1,13 @@
+[package]
+name = "engine3d_studio"
+version = "0.1.0"
+edition = "2021"
+authors = ["Alexeyev Vitaly"]
+license.workspace = true
+
+[dependencies]
+syngui = { path = "../../syngui", default-features = false, features = ["winit", "msdf", "effects", "engine3d", "image"] }
+
+[[bin]]
+name = "engine3d_studio"
+path = "src/main.rs"

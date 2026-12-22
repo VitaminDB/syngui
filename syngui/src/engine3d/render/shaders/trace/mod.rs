@@ -197,14 +197,16 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             var vol_scat = false;
             var vol_t = hit.t;
             var vol_em = vec3<f32>(0.0);
-            let vol_tr = march_volume_segment(ro, rd, hit.t, &seed, &vol_scat, &vol_t, &vol_em);
-            radiance += throughput * vol_em;
-            if vol_scat {
-                ro = ro + rd * vol_t;
-                rd = sample_hg(-rd, 0.35, vec2<f32>(rand_f32(&seed), rand_f32(&seed)));
-                throughput *= vec3<f32>(0.85) * vol_tr;
-                prev_was_delta = false;
-                continue;
+            if bounce < 3u && u_cam.vol_dims.w != 0u {
+                let vol_tr = march_volume_segment(ro, rd, hit.t, &seed, &vol_scat, &vol_t, &vol_em);
+                radiance += throughput * vol_em;
+                if vol_scat {
+                    ro = ro + rd * vol_t;
+                    rd = sample_hg(-rd, 0.35, vec2<f32>(rand_f32(&seed), rand_f32(&seed)));
+                    throughput *= vec3<f32>(0.85) * vol_tr;
+                    prev_was_delta = false;
+                    continue;
+                }
             }
 
             if hit.inst_idx == 0xFFFFFFFFu {
