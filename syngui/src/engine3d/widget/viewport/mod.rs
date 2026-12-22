@@ -50,6 +50,7 @@ pub struct Viewport3DState {
     pub interactive_camera: bool,
     pub on_tick: Option<Box<dyn FnMut(&mut Scene3D, &mut MeshLibrary, f64) + Send>>,
     pub on_click: Option<Box<dyn FnMut(f32, f32, u32, u32, MouseButton) + Send>>,
+    pub on_mouse_button: Option<Box<dyn FnMut(MouseButton, bool) + Send>>,
     pub on_key: Option<Box<dyn FnMut(Key, bool) + Send>>,
     pub on_overlay: Option<Box<dyn Fn(&mut DisplayList, Rect, &Camera3D) + Send>>,
     pub pending_volume: Option<(GpuVolumeHeader, Vec<[f32; 2]>)>,
@@ -72,6 +73,7 @@ impl Viewport3DState {
             interactive_camera: true,
             on_tick: None,
             on_click: None,
+            on_mouse_button: None,
             on_key: None,
             on_overlay: None,
             pending_volume: None,
@@ -110,6 +112,10 @@ impl Viewport3DState {
         f: F,
     ) {
         self.on_click = Some(Box::new(f));
+    }
+
+    pub fn set_on_mouse_button<F: FnMut(MouseButton, bool) + Send + 'static>(&mut self, f: F) {
+        self.on_mouse_button = Some(Box::new(f));
     }
 
     pub fn set_on_key<F: FnMut(Key, bool) + Send + 'static>(&mut self, f: F) {
@@ -528,6 +534,15 @@ impl Element for Viewport3DElement {
                 self.press_button = Some(*button);
                 self.drag_distance = 0.0;
                 if !interactive {
+                    let mut cb = self.state.lock().ok().and_then(|mut s| s.on_mouse_button.take());
+                    if let Some(ref mut f) = cb {
+                        f(*button, true);
+                    }
+                    if let Ok(mut s) = self.state.lock() {
+                        if s.on_mouse_button.is_none() {
+                            s.on_mouse_button = cb;
+                        }
+                    }
                     return EventResult::Handled;
                 }
                 match button {
@@ -543,6 +558,17 @@ impl Element for Viewport3DElement {
                 }
             }
             Event::MouseUp { position, button, .. } => {
+                if !interactive {
+                    let mut cb = self.state.lock().ok().and_then(|mut s| s.on_mouse_button.take());
+                    if let Some(ref mut f) = cb {
+                        f(*button, false);
+                    }
+                    if let Ok(mut s) = self.state.lock() {
+                        if s.on_mouse_button.is_none() {
+                            s.on_mouse_button = cb;
+                        }
+                    }
+                }
                 if self.dragging_orbit || self.dragging_pan || (!interactive && self.press_button == Some(*button)) {
                     self.dragging_orbit = false;
                     self.dragging_pan = false;
