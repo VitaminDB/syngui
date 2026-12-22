@@ -89,10 +89,16 @@ pub struct GpuSceneBuffers {
 }
 
 fn create_growable_buf(device: &wgpu::Device, label: &str, min_bytes: u64) -> wgpu::Buffer {
-    let cap = min_bytes.max(256).next_power_of_two();
+    let max_bind = (device.limits().max_storage_buffer_binding_size as u64) & !3;
+    let aligned_min = ((min_bytes.max(256) + 255) & !255).min(max_bind);
+    let cap = if aligned_min >= max_bind / 2 {
+        (aligned_min.saturating_add(aligned_min / 4)).min(max_bind) & !3
+    } else {
+        aligned_min.next_power_of_two().min(max_bind) & !3
+    };
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
-        size: cap,
+        size: cap.max(256),
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
