@@ -586,3 +586,32 @@ fn drop_from_a_palette_lands_on_the_cell_under_the_pointer() {
     let at = c(40, 25);
     assert_eq!(editor.apply(), [DiagramEdit::Drop { at, data }]);
 }
+
+#[test]
+fn links_are_picked_together_by_shift_click_and_by_frame() {
+    let mut e = Editor::new(true);
+    e.drag((8.0, 8.0), (24.0, 22.0));
+    let Doc { nodes, links } = e.history.current().clone();
+    let second = links[1].id;
+    let path = route::routes(SIZE, &nodes, &links).remove(1);
+    let long =
+        |pair: &&[DiagramCell]| (pair[0].x - pair[1].x).abs() + (pair[0].y - pair[1].y).abs();
+    let longest = path.windows(2).max_by_key(long).unwrap();
+    let (x, y) = (
+        (longest[0].x + longest[1].x) as f32 / 2.0,
+        (longest[0].y + longest[1].y) as f32 / 2.0,
+    );
+    e.click(12.0, 8.0);
+    e.hold(true, false);
+    let edits = e.click(x, y);
+    assert_eq!(edits, [DiagramEdit::Select(vec![9, second])]);
+    assert_eq!(e.click(x, y), [DiagramEdit::Select(vec![9])]);
+    let edits = e.drag((3.0, 5.0), (40.0, 40.0));
+    assert_eq!(edits, [DiagramEdit::Select(vec![1, 2, 3, 9, second])]);
+    e.hold(false, false);
+    let edits = e.drag((6.0, 7.0), (6.0, 9.0));
+    let ids = vec![1, 2, 3];
+    assert_eq!(edits, [DiagramEdit::Move { ids, by: c(0, 2) }]);
+    assert_eq!(e.key(Key::Delete).len(), 1);
+    assert!(e.history.current().links.is_empty());
+}

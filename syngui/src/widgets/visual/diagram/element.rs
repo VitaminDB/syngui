@@ -319,6 +319,17 @@ impl DiagramElement {
         Some((at, size))
     }
 
+    /// Добавить к выбору или убрать из него (Shift/Ctrl+щелчок).
+    fn toggle(&mut self, id: u64) {
+        let mut ids = self.selected.clone();
+        let before = ids.len();
+        ids.retain(|other| *other != id);
+        if ids.len() == before {
+            ids.push(id);
+        }
+        self.select(ids);
+    }
+
     fn press(&mut self, p: Point, ctx: &EventContext) -> EventResult {
         if self.placing.is_some() {
             self.pointer = Some(p);
@@ -350,13 +361,7 @@ impl DiagramElement {
             Some(Hit::Node(id)) => {
                 let known = self.selected.contains(&id);
                 if add && self.editable {
-                    let mut ids = self.selected.clone();
-                    if known {
-                        ids.retain(|other| *other != id);
-                    } else {
-                        ids.push(id);
-                    }
-                    self.select(ids);
+                    self.toggle(id);
                 } else if !known {
                     self.select(vec![id]);
                 }
@@ -368,6 +373,9 @@ impl DiagramElement {
                         by: DiagramCell::default(),
                     });
                 }
+            }
+            Some(Hit::Link { index, .. }) if add && self.editable => {
+                self.toggle(self.links[index].id);
             }
             Some(Hit::Link { index, segment }) => {
                 self.select(vec![self.links[index].id]);
@@ -477,6 +485,13 @@ impl DiagramElement {
                         && frame.contains(Point::new(r.max_x(), r.max_y()));
                     if whole && !ids.contains(&node.id) {
                         ids.push(node.id);
+                    }
+                }
+                for (link, path) in self.links.iter().zip(&self.paths) {
+                    let whole =
+                        !path.is_empty() && path.iter().all(|c| frame.contains(c.to_px(self.cell)));
+                    if whole && !ids.contains(&link.id) {
+                        ids.push(link.id);
                     }
                 }
                 self.select(ids);
