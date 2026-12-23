@@ -537,7 +537,8 @@ fn trace_realtime_pathtrace(
         }
 
         if hit.inst_idx == 0xFFFFFFFFu {
-            let sky = eval_physical_sky(rd, bounce == 0u || prev_was_delta);
+            let sky_raw = eval_physical_sky(rd, bounce == 0u);
+            let sky = select(min(sky_raw, vec3<f32>(2.6)), sky_raw, bounce == 0u);
             radiance += throughput * sky;
             if bounce == 0u {
                 *first_albedo = vec3<f32>(1.0);
@@ -572,10 +573,10 @@ fn trace_realtime_pathtrace(
         let trans = mat.roughness_ior_trans_abbe.z;
 
         if bounce == 0u {
-            let is_demod_surface = trans < 0.2 && (metallic < 0.7 || rough > 0.25);
+            let is_demod_surface = trans < 0.2;
             *first_albedo = select(
                 vec3<f32>(1.0),
-                max(base_col, vec3<f32>(0.05)),
+                max(base_col, vec3<f32>(0.10)),
                 is_demod_surface,
             );
             *first_normal = hit.normal;
@@ -602,17 +603,25 @@ fn trace_realtime_pathtrace(
             radiance += throughput * mat.emission_strength.xyz * mat.emission_strength.w;
         }
 
+        let spec_smooth = clamp(
+            max(metallic, mat.clearcoat_params.x) * 0.75 + (1.0 - rough) * 0.25,
+            0.0,
+            0.75,
+        );
+
         if trans < 0.9 {
-            let direct = eval_direct_lights(hit_s, mat, wo, 1.0, side_mask, bounce == 0u, seed);
+            let direct_raw = eval_direct_lights(hit_s, mat, wo, 1.0, side_mask, bounce == 0u, seed);
+            let direct = select(min(direct_raw, vec3<f32>(3.0)), min(direct_raw, vec3<f32>(8.0)), bounce == 0u);
             radiance += throughput * direct * mix(0.68, 1.0, ao);
             if bounce == 0u && trans < 0.3 {
-                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * 0.20;
+                let ibl_w = mix(0.24, 0.52, spec_smooth);
+                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * ibl_w;
             }
         }
 
         if bounce + 1u >= max_bounces {
             if trans < 0.5 {
-                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * 0.85;
+                radiance += throughput * min(eval_ambient_ibl(hit_s, mat, wo, ao), vec3<f32>(2.4)) * 0.82;
             }
             break;
         }
@@ -622,7 +631,9 @@ fn trace_realtime_pathtrace(
         if max(bs.weight.x, max(bs.weight.y, bs.weight.z)) < 1e-4 {
             break;
         }
-        let clamped_w = min(bs.weight, vec3<f32>(2.5));
+        let w_cap = select(1.15, 1.35, bounce == 0u);
+        let bounce_damp = select(1.0, mix(1.0, 0.55, spec_smooth), bounce == 0u && trans < 0.3);
+        let clamped_w = min(bs.weight, vec3<f32>(w_cap)) * bounce_damp;
         throughput *= clamped_w * mix(0.55, 1.0, ao);
         prev_was_delta = bs.is_delta;
         cur_cone = max(cur_cone * 2.0, rough * 0.25);
@@ -776,7 +787,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             sum_rad += min(max(rad, vec3<f32>(0.0)), vec3<f32>(32.0));
         }
         let raw_rad = sum_rad / f32(spp_per_dispatch);
-        let demod_rad = min(raw_rad / max(first_albedo, vec3<f32>(0.05)), vec3<f32>(12.0));
+        let demod_rad = min(raw_rad / max(first_albedo, vec3<f32>(0.10)), vec3<f32>(4.5));
         let cur_luma = dot(demod_rad, vec3<f32>(0.2126, 0.7152, 0.0722));
 
         var out_rad = demod_rad;
@@ -816,9 +827,9 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let ty = clamp(y0 + offs[ti].y, 0, i32(height) - 1);
                     let pidx = u32(ty) * width + u32(tx);
                     let pnd = prev_aov_normal_depth[pidx];
-                    let norm_ok = dot(pnd.xyz, first_normal) > 0.90;
+                    let norm_ok = dot(pnd.xyz, first_normal) > 0.80;
                     let depth_diff = abs(pnd.w - first_prev_depth) / max(first_prev_depth, 0.25);
-                    let depth_ok = depth_diff < 0.04;
+                    let depth_ok = depth_diff < 0.075;
                     let pc = prev_accum_radiance[pidx];
                     if norm_ok && depth_ok && pc.w > 0.5 {
                         let w = bws[ti];
@@ -840,8 +851,8 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let alpha = max(1.0 / hist_len, temporal_alpha);
                     let cur_clamped = select(
                         demod_rad,
-                        min(demod_rad, max(p_rad * 2.5 + vec3<f32>(0.35), vec3<f32>(1.5))),
-                        p_len >= 4.0,
+                        min(demod_rad, max(p_rad * 1.85 + vec3<f32>(0.22), vec3<f32>(1.1))),
+                        p_len >= 1.5,
                     );
                     out_rad = mix(p_rad, cur_clamped, alpha);
                     let cur_clamped_luma = dot(cur_clamped, vec3<f32>(0.2126, 0.7152, 0.0722));

@@ -75,8 +75,48 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let center_l = luma(center_c.xyz);
     let is_svgf = u_dn.params.w > 0.5;
+    var center_rgb = center_c.xyz;
+    if is_svgf && step_size <= 1 {
+        var nb_min = vec3<f32>(1e6);
+        var nb_max = vec3<f32>(-1e6);
+        var nb_sum = vec3<f32>(0.0);
+        var nb_cnt = 0.0;
+        let d_tol = max(center_d * 0.08, 0.08);
+        for (var oy = -1; oy <= 1; oy += 1) {
+            for (var ox = -1; ox <= 1; ox += 1) {
+                if ox == 0 && oy == 0 {
+                    continue;
+                }
+                let nx = clamp(i32(gid.x) + ox, 0, i32(w) - 1);
+                let ny = clamp(i32(gid.y) + oy, 0, i32(h) - 1);
+                let n_idx = u32(ny) * w + u32(nx);
+                let n_nd = aov_normal_depth[n_idx];
+                if dot(center_n, n_nd.xyz) > 0.72 && abs(center_d - n_nd.w) < d_tol {
+                    let nc = src_rad[n_idx].xyz;
+                    nb_min = min(nb_min, nc);
+                    nb_max = max(nb_max, nc);
+                    nb_sum += nc;
+                    nb_cnt += 1.0;
+                }
+            }
+        }
+        if nb_cnt >= 2.0 {
+            let nb_mean = nb_sum / nb_cnt;
+            let c_l = luma(center_rgb);
+            let max_l = luma(nb_max);
+            let min_l = luma(nb_min);
+            if c_l > max_l * 1.25 + 0.08 || c_l < min_l * 0.55 - 0.03 {
+                let clipped = clamp(center_rgb, nb_min, nb_max);
+                let blend_mean = select(0.25, 0.65, center_c.w < 3.0);
+                center_rgb = mix(clipped, nb_mean, blend_mean);
+            } else {
+                center_rgb = clamp(center_rgb, nb_min * 0.85, nb_max * 1.15 + vec3<f32>(0.05));
+            }
+        }
+    }
+
+    let center_l = luma(center_rgb);
     var var_est = 0.0;
     if is_svgf {
         if step_size <= 1 {
@@ -86,9 +126,10 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             var_est = max(mv.w - mv.z * mv.z, 0.0);
         }
     }
+    let disocc_boost = mix(2.4, 1.0, clamp((center_c.w - 1.0) / 3.0, 0.0, 1.0));
     let phi_c = select(
         max(u_dn.params.x / sqrt(max(center_c.w, 1.0)), 0.05),
-        max(u_dn.params.x * sqrt(var_est + 0.015), 0.22),
+        max(u_dn.params.x * sqrt(var_est + 0.018), 0.26) * disocc_boost,
         is_svgf,
     );
     let phi_n = max(u_dn.params.y, 1.0);
@@ -97,6 +138,7 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     let kernel = array<f32, 2>(1.0, 0.5);
     var sum = vec3<f32>(0.0);
     var w_sum = 0.0;
+    let relax_n = is_svgf && center_c.w < 4.0;
 
     for (var dy = -1; dy <= 1; dy += 1) {
         for (var dx = -1; dx <= 1; dx += 1) {
@@ -104,7 +146,7 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             let sy = clamp(i32(gid.y) + dy * step_size, 0, i32(h) - 1);
             let s_idx = u32(sy) * w + u32(sx);
 
-            let sc = src_rad[s_idx].xyz;
+            let sc_raw = select(src_rad[s_idx].xyz, center_rgb, dx == 0 && dy == 0);
             let snd = aov_normal_depth[s_idx];
 
             let kw = kernel[abs(dx)] * kernel[abs(dy)];
@@ -113,7 +155,7 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             let nd4 = nd2 * nd2;
             let nd8 = nd4 * nd4;
             let nd16 = nd8 * nd8;
-            let wn = nd16 * nd16;
+            let wn = select(nd16, nd8, relax_n);
             let d_denom = max(center_d * phi_d * f32(step_size), 0.06 * f32(step_size));
             let dz = abs(center_d - snd.w) / d_denom;
             let wd = exp(-dz * dz);
@@ -122,6 +164,12 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let da = length(center_a.xyz - aov_albedo[s_idx].xyz);
                 wa = exp(-da * da * 18.0);
             }
+            let sc_raw_l = luma(sc_raw);
+            let sc = select(
+                sc_raw,
+                min(sc_raw, center_rgb * 2.0 + vec3<f32>(0.22)),
+                is_svgf && step_size <= 1 && sc_raw_l > center_l * 2.2 + 0.25,
+            );
             let sc_l = luma(sc);
             let dl = select(
                 abs(center_l - sc_l) / max(phi_c * (center_l + 0.12), 1e-4),
@@ -136,7 +184,7 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    var out_rgb = select(center_c.xyz, sum / w_sum, w_sum > 1e-5);
+    var out_rgb = select(center_rgb, sum / w_sum, w_sum > 1e-5);
     if mode == 2u {
         out_rgb *= center_a.xyz;
     }
