@@ -622,41 +622,40 @@ fn trace_realtime_pathtrace(
         if trans < 0.9 {
             var rt_sky_vis = 1.0;
             if bounce == 0u && trans < 0.3 {
-                let u1 = rand_f32(seed);
-                let u2 = rand_f32(seed);
-                let r_ao = sqrt(u1);
-                let phi_ao = TAU * u2;
                 let onb_ao = make_onb(hit_s.normal);
-                let ao_dir = normalize(
-                    onb_ao
-                        * vec3<f32>(
-                            r_ao * cos(phi_ao),
-                            r_ao * sin(phi_ao),
-                            sqrt(max(1.0 - u1, 0.0)),
-                        ),
-                );
-                let ao_hit = trace_scene(
-                    hit_s.pos + hit_s.geo_normal * 2.5e-3,
-                    ao_dir,
-                    4.5,
-                    1.0,
-                    false,
-                    side_mask,
-                );
-                let rtao = select(
-                    smoothstep(0.08, 3.8, ao_hit.t),
-                    1.0,
-                    ao_hit.inst_idx == 0xFFFFFFFFu,
-                );
-                rt_sky_vis = mix(0.08, 1.0, rtao);
+                let ao_orig = hit_s.pos + hit_s.geo_normal * 2.5e-3;
+                let ign = fract(52.9829189 * fract(dot(vec2<f32>(gid), vec2<f32>(0.06711056, 0.00583715))));
+                let phi0 = ign * TAU;
+                let elev_u = array<f32, 2>(0.30, 0.72);
+                var ao_sum = 0.0;
+                for (var ak = 0u; ak < 2u; ak += 1u) {
+                    let u1 = elev_u[ak];
+                    let r_ao = sqrt(u1);
+                    let phi_ao = phi0 + f32(ak) * 3.14159265;
+                    let ao_dir = normalize(
+                        onb_ao
+                            * vec3<f32>(
+                                r_ao * cos(phi_ao),
+                                r_ao * sin(phi_ao),
+                                sqrt(max(1.0 - u1, 0.0)),
+                            ),
+                    );
+                    let ao_hit = trace_scene(ao_orig, ao_dir, 2.8, 1.0, false, side_mask);
+                    ao_sum += select(
+                        smoothstep(0.08, 2.5, ao_hit.t),
+                        1.0,
+                        ao_hit.inst_idx == 0xFFFFFFFFu,
+                    );
+                }
+                rt_sky_vis = mix(0.24, 1.0, ao_sum * 0.5);
             }
             let ao_eff = ao * rt_sky_vis;
             let direct_raw = eval_direct_lights(hit_s, mat, wo, 1.0, side_mask, bounce == 0u, seed);
             let direct = select(min(direct_raw, vec3<f32>(3.0)), min(direct_raw, vec3<f32>(10.0)), bounce == 0u);
             radiance += throughput * direct * mix(0.76, 1.0, ao);
             if bounce == 0u && trans < 0.3 {
-                let ibl_w = mix(0.22, 0.48, spec_smooth);
-                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao_eff) * ibl_w * rt_sky_vis;
+                let ibl_w = mix(0.46, 0.64, spec_smooth);
+                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao_eff) * ibl_w;
             }
         }
 
@@ -672,8 +671,8 @@ fn trace_realtime_pathtrace(
         if max(bs.weight.x, max(bs.weight.y, bs.weight.z)) < 1e-4 {
             break;
         }
-        let w_cap = select(1.15, 1.35, bounce == 0u);
-        let bounce_damp = select(1.0, mix(1.0, 0.55, spec_smooth), bounce == 0u && trans < 0.3);
+        let w_cap = select(1.05, 1.25, bounce == 0u);
+        let bounce_damp = select(1.0, mix(0.72, 0.42, spec_smooth), bounce == 0u && trans < 0.3);
         let clamped_w = min(bs.weight, vec3<f32>(w_cap)) * bounce_damp;
         throughput *= clamped_w * mix(0.55, 1.0, ao);
         prev_was_delta = bs.is_delta;
@@ -696,15 +695,16 @@ fn trace_realtime_pathtrace(
     }
     if u_cam.sky_params.w > 0.5 && u_cam.sky_sun_dir.y > 0.03 {
         let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
-        let max_vol_d = min(*first_depth, 38.0);
+        let max_vol_d = min(*first_depth, 34.0);
         if max_vol_d > 1.2 {
-            let steps = 3u;
+            let steps = 2u;
             let step_len = (max_vol_d - 0.8) / f32(steps);
             let cos_t = dot(rd_init, sun_dir);
             let phase = hg_phase(cos_t, 0.72) * 0.72 + hg_phase(cos_t, 0.25) * 0.28;
+            let vol_ign = fract(52.9829189 * fract(dot(vec2<f32>(gid), vec2<f32>(0.06711056, 0.00583715))));
             var shaft_acc = 0.0;
             for (var si = 0u; si < steps; si += 1u) {
-                let jitter = rand_f32(seed);
+                let jitter = fract(vol_ign + f32(si) * 0.381966);
                 let ts = 0.8 + (f32(si) + jitter) * step_len;
                 let sp = ro_init + rd_init * ts;
                 if sp.y < 14.0 {
@@ -715,8 +715,8 @@ fn trace_realtime_pathtrace(
                     }
                 }
             }
-            let shaft_col = eval_sun_radiance() * (shaft_acc * phase * 0.0028);
-            radiance += min(shaft_col, vec3<f32>(0.55));
+            let shaft_col = eval_sun_radiance() * (shaft_acc * phase * 0.0018);
+            radiance += min(shaft_col, vec3<f32>(0.28));
         }
     }
     if *first_depth < 5e4 && *first_depth > 2.0 && u_cam.sky_params.w > 0.5 {
@@ -917,8 +917,12 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let alpha = max(1.0 / hist_len, temporal_alpha);
                     let cur_clamped = select(
                         demod_rad,
-                        min(demod_rad, max(p_rad * 1.85 + vec3<f32>(0.22), vec3<f32>(1.1))),
-                        p_len >= 1.5,
+                        clamp(
+                            demod_rad,
+                            p_rad * 0.60 - vec3<f32>(0.08),
+                            max(p_rad * 1.48 + vec3<f32>(0.16), vec3<f32>(0.85)),
+                        ),
+                        p_len >= 2.0,
                     );
                     out_rad = mix(p_rad, cur_clamped, alpha);
                     let cur_clamped_luma = dot(cur_clamped, vec3<f32>(0.2126, 0.7152, 0.0722));

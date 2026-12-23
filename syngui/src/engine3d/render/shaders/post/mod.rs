@@ -120,29 +120,10 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mn = min(col, min(min(n_l, n_r), min(n_u, n_d)));
     let mx = max(col, max(max(n_l, n_r), max(n_u, n_d)));
     let avg4 = (n_l + n_r + n_u + n_d) * 0.25;
-    let sharp = clamp(col + (col - avg4) * 0.12, mn, mx);
-    col = mix(col, sharp, 0.55);
+    let sharp = clamp(col + (col - avg4) * 0.42, mn, mx);
+    col = mix(col, sharp, 0.85);
 
-    var eff_exposure = exposure;
-    if tonemap_mode != 2u {
-        var log_sum = 0.0;
-        var w_sum = 0.0;
-        for (var gy = 0; gy < 5; gy += 1) {
-            for (var gx = 0; gx < 5; gx += 1) {
-                let sx = ((gx * 2 + 1) * iw) / 10;
-                let sy = ((gy * 2 + 1) * ih) / 10;
-                let sc = hdr_in[u32(sy) * w + u32(sx)].xyz;
-                let l = dot(sc, vec3<f32>(0.2126, 0.7152, 0.0722));
-                let gw = select(1.0, 2.2, gx >= 1 && gx <= 3 && gy >= 1 && gy <= 3);
-                log_sum += log2(clamp(l, 0.015, 16.0)) * gw;
-                w_sum += gw;
-            }
-        }
-        let avg_luma = exp2(log_sum / w_sum);
-        let auto_mult = clamp(0.24 / max(avg_luma, 0.05), 0.62, 1.95);
-        eff_exposure = exposure * mix(1.0, auto_mult, 0.72);
-    }
-
+    let eff_exposure = select(exposure, exposure * 1.12, tonemap_mode != 2u);
     col *= eff_exposure;
 
     if vignette > 1e-4 {

@@ -20,8 +20,8 @@ impl Default for PostProcessConfig {
         Self {
             exposure_override: None,
             bloom_strength: 0.06,
-            chromatic_aberration: 0.0015,
-            vignette_strength: 0.22,
+            chromatic_aberration: 0.0,
+            vignette_strength: 0.12,
             sensor_noise: 0.0,
             tonemap: ToneMapMode::AgX,
         }
