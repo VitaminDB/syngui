@@ -11,8 +11,8 @@ pub use bvh::{
 };
 pub use hull::{convex_hull_3d, ConvexHull3D};
 pub use mesh::{
-    decimate_watertight, decimate_with_options, DecimateOptions, Mesh3D, MeshLibrary, MeshSkinData,
-    Vertex3D,
+    decimate_watertight, decimate_with_options, decimate_with_report, DecimateOptions,
+    DecimateReport, DecimateStageStats, Mesh3D, MeshLibrary, MeshSkinData, Vertex3D,
 };
 pub use primitives::{
     box_mesh, capsule, cylinder, icosphere, plane_grid, prism, torus, uv_sphere,

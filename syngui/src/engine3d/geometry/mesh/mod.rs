@@ -1,6 +1,9 @@
 pub mod qem;
 
-pub use qem::{decimate_watertight, decimate_with_options, DecimateOptions};
+pub use qem::{
+    decimate_watertight, decimate_with_options, decimate_with_report, DecimateOptions,
+    DecimateReport, DecimateStageStats,
+};
 
 use crate::engine3d::animation::SkinWeight;
 use crate::engine3d::math::{Aabb, DVec3, Mat4, Vec2, Vec3, Vec4};
@@ -198,6 +201,24 @@ impl Mesh3D {
 
     pub fn decimate_watertight(&self, target_tris: usize) -> Mesh3D {
         qem::decimate_watertight(self, target_tris)
+    }
+
+    pub fn decimate_with_options(
+        &self,
+        target_tris: usize,
+        opts: &DecimateOptions,
+    ) -> Mesh3D {
+        qem::decimate_with_options(self, target_tris, opts, None, None)
+    }
+
+    pub fn decimate_with_report(
+        &self,
+        target_tris: usize,
+        opts: &DecimateOptions,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        progress: Option<&dyn Fn(f32)>,
+    ) -> (Mesh3D, DecimateReport) {
+        qem::decimate_with_report(self, target_tris, opts, cancel, progress)
     }
 }
 

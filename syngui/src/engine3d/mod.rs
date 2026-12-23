@@ -18,8 +18,8 @@ pub use animation::{
 };
 pub use camera::{Camera3D, FlyController, OrbitController, SplineTrack};
 pub use geometry::{
-    decimate_watertight, decimate_with_options, DecimateOptions, Mesh3D, MeshLibrary, TetMesh,
-    Vertex3D,
+    decimate_watertight, decimate_with_options, decimate_with_report, DecimateOptions,
+    DecimateReport, DecimateStageStats, Mesh3D, MeshLibrary, TetMesh, Vertex3D,
 };
 pub use materials::{Material3D, OpticalMaterial, PhysicalMaterial, Texture3D};
 pub use math::{DMat3, DQuat, DVec3, Mat3, Mat4, Quat, Ray, Vec2, Vec3, Vec4};
