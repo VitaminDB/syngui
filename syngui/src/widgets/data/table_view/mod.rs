@@ -359,6 +359,7 @@ pub struct TableView {
     pub(super) text_selection: bool,
     pub(super) context_actions: Vec<TableContextAction>,
     pub(super) on_context_action: Option<Arc<Mutex<dyn FnMut(&str, usize) + Send>>>,
+    pub(super) on_visible_rows: Option<Arc<Mutex<dyn FnMut(&[usize]) + Send>>>,
 }
 
 impl TableView {
@@ -410,6 +411,7 @@ impl TableView {
             text_selection: false,
             context_actions: Vec::new(),
             on_context_action: None,
+            on_visible_rows: None,
         }
     }
 
@@ -468,6 +470,7 @@ impl TableView {
             text_selection: false,
             context_actions: Vec::new(),
             on_context_action: None,
+            on_visible_rows: None,
         }
     }
 
@@ -631,6 +634,15 @@ impl TableView {
     /// строки, на которой меню открыли.
     pub fn on_context_action(mut self, callback: impl FnMut(&str, usize) + Send + 'static) -> Self {
         self.on_context_action = Some(Arc::new(Mutex::new(callback)));
+        self
+    }
+
+    /// Номера строк данных, попавших на экран (с небольшим запасом), при каждой
+    /// смене набора: прокрутка, сортировка, размер. Чтобы подгружать или
+    /// обновлять только видимое. Вызывается при рисовании, поэтому менять в
+    /// нём сигналы нельзя — передайте набор дальше через `run_on_main_thread`.
+    pub fn on_visible_rows(mut self, callback: impl FnMut(&[usize]) + Send + 'static) -> Self {
+        self.on_visible_rows = Some(Arc::new(Mutex::new(callback)));
         self
     }
 

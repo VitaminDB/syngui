@@ -190,6 +190,8 @@ impl Widget for TableView {
             context_menu: None,
             context_actions: self.context_actions.clone(),
             on_context_action: self.on_context_action.clone(),
+            on_visible_rows: self.on_visible_rows.clone(),
+            reported_rows: Mutex::new(None),
         };
         Box::new(el)
     }
@@ -334,6 +336,8 @@ pub struct TableViewElement {
     /// Пункты меню, добавленные приложением, и обработчик нажатия.
     context_actions: Vec<TableContextAction>,
     on_context_action: Option<Arc<Mutex<dyn FnMut(&str, usize) + Send>>>,
+    on_visible_rows: Option<Arc<Mutex<dyn FnMut(&[usize]) + Send>>>,
+    reported_rows: Mutex<Option<Vec<usize>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1462,6 +1466,24 @@ impl TableViewElement {
         let first = vis_first.saturating_sub(buf);
         let last = (vis_last + buf).min(count);
         (first, last)
+    }
+
+    fn report_visible_rows(&self) {
+        let Some(callback) = &self.on_visible_rows else {
+            return;
+        };
+        let (first, last) = self.comp_visible_range();
+        let rows: Vec<usize> = (first..last).map(|row| self.physical_row(row)).collect();
+        let Ok(mut reported) = self.reported_rows.lock() else {
+            return;
+        };
+        if reported.as_ref() == Some(&rows) {
+            return;
+        }
+        if let Ok(mut f) = callback.lock() {
+            f(&rows);
+        }
+        *reported = Some(rows);
     }
 
     fn row_at_y(&self, y: f32) -> Option<usize> {
@@ -2604,6 +2626,7 @@ impl Element for TableViewElement {
             self.text_selection = tv.text_selection;
             self.context_actions = tv.context_actions.clone();
             self.on_context_action = tv.on_context_action.clone();
+            self.on_visible_rows = tv.on_visible_rows.clone();
             if !self.cell_cursor {
                 self.cursor_cell = None;
             }
@@ -2690,6 +2713,7 @@ impl Element for TableViewElement {
     }
 
     fn build_display_list(&self, list: &mut DisplayList, _clip: Rect) {
+        self.report_visible_rows();
         let bg = self
             .mss
             .background_color
@@ -5000,6 +5024,37 @@ mod tests {
 
         assert_eq!(*hits.lock().unwrap(), vec![("group.add".to_string(), 1)]);
         assert!(element(&mut h).context_menu.is_none(), "меню не закрылось");
+    }
+
+    /// Приложение узнаёт о видимых строках: сначала верхние, после прокрутки —
+    /// другие, а повторная отрисовка без перемен молчит.
+    #[test]
+    fn visible_rows_are_reported_once_per_change() {
+        use crate::core::{Rect, Size};
+        use crate::render::DisplayList;
+        use crate::widget::Element;
+
+        let seen = Arc::new(Mutex::new(Vec::<Vec<usize>>::new()));
+        let sink = seen.clone();
+        let table = TableView::virtual_new(vec![TableColumn::new("A")], 10_000, |i| {
+            vec![i.to_string()]
+        })
+        .row_height(20.0)
+        .on_visible_rows(move |rows| sink.lock().unwrap().push(rows.to_vec()));
+        let mut h = TestHarness::new(Box::new(table));
+        h.layout(400.0, 244.0);
+        let clip = Rect::new(Point::zero(), Size::new(400.0, 244.0));
+        let mut list = DisplayList::new();
+        element(&mut h).build_display_list(&mut list, clip);
+        element(&mut h).build_display_list(&mut list, clip);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(seen.lock().unwrap()[0][0], 0);
+        assert!(seen.lock().unwrap()[0].len() < 30);
+
+        element(&mut h).scroll_offset = 100_000.0;
+        element(&mut h).build_display_list(&mut list, clip);
+        let last = seen.lock().unwrap().last().unwrap().clone();
+        assert!(last.contains(&5000) && last.len() < 30, "{last:?}");
     }
 
     /// Выключенный пункт не срабатывает.

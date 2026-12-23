@@ -1097,6 +1097,7 @@ ListView::virtual_new(count, |i| ListItem::new(format!("row {i}")))   // вир�
 
 TableView::new(columns, rows)
     .sortable(true).striped(true).row_height(28.0).header_height(32.0)
+    .on_visible_rows(|rows: &[usize]| ..)     // строки на экране: подписка/догрузка только видимого
     .keyboard_nav(true).cell_cursor(true).text_selection(true).editable(true)
     .table_id("t1").column_widths_state(..).column_visibility_state(..)
     .column_order_state(..).reorderable_columns(true).on_column_reorder(|order| {})
