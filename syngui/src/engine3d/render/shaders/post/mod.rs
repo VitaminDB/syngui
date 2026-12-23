@@ -94,17 +94,23 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if bloom_strength > 1e-4 {
         var bloom = vec3<f32>(0.0);
-        let radii = array<i32, 3>(2, 6, 13);
+        let radii = array<i32, 3>(3, 9, 20);
+        let weights = array<f32, 3>(0.45, 0.35, 0.20);
         for (var ri = 0; ri < 3; ri += 1) {
             let r = radii[ri];
+            let rd = (r * 7) / 10;
             let s0 = sample_hdr_clamped(i32(gid.x) + r, i32(gid.y), iw, ih);
             let s1 = sample_hdr_clamped(i32(gid.x) - r, i32(gid.y), iw, ih);
             let s2 = sample_hdr_clamped(i32(gid.x), i32(gid.y) + r, iw, ih);
             let s3 = sample_hdr_clamped(i32(gid.x), i32(gid.y) - r, iw, ih);
-            let avg = (s0 + s1 + s2 + s3) * 0.25;
-            bloom += max(avg - vec3<f32>(0.82), vec3<f32>(0.0)) * (1.0 / 3.0);
+            let s4 = sample_hdr_clamped(i32(gid.x) + rd, i32(gid.y) + rd, iw, ih);
+            let s5 = sample_hdr_clamped(i32(gid.x) - rd, i32(gid.y) + rd, iw, ih);
+            let s6 = sample_hdr_clamped(i32(gid.x) + rd, i32(gid.y) - rd, iw, ih);
+            let s7 = sample_hdr_clamped(i32(gid.x) - rd, i32(gid.y) - rd, iw, ih);
+            let avg = (s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7) * 0.125;
+            bloom += max(avg - vec3<f32>(0.78), vec3<f32>(0.0)) * weights[ri];
         }
-        col += bloom * bloom_strength;
+        col += bloom * bloom_strength * vec3<f32>(1.05, 0.99, 0.93);
     }
 
     let n_l = sample_hdr_clamped(i32(gid.x) - 1, i32(gid.y), iw, ih);
@@ -114,10 +120,30 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mn = min(col, min(min(n_l, n_r), min(n_u, n_d)));
     let mx = max(col, max(max(n_l, n_r), max(n_u, n_d)));
     let avg4 = (n_l + n_r + n_u + n_d) * 0.25;
-    let sharp = clamp(col + (col - avg4) * 0.28, mn, mx);
-    col = mix(col, sharp, 0.85);
+    let sharp = clamp(col + (col - avg4) * 0.12, mn, mx);
+    col = mix(col, sharp, 0.55);
 
-    col *= exposure;
+    var eff_exposure = exposure;
+    if tonemap_mode != 2u {
+        var log_sum = 0.0;
+        var w_sum = 0.0;
+        for (var gy = 0; gy < 5; gy += 1) {
+            for (var gx = 0; gx < 5; gx += 1) {
+                let sx = ((gx * 2 + 1) * iw) / 10;
+                let sy = ((gy * 2 + 1) * ih) / 10;
+                let sc = hdr_in[u32(sy) * w + u32(sx)].xyz;
+                let l = dot(sc, vec3<f32>(0.2126, 0.7152, 0.0722));
+                let gw = select(1.0, 2.2, gx >= 1 && gx <= 3 && gy >= 1 && gy <= 3);
+                log_sum += log2(clamp(l, 0.015, 16.0)) * gw;
+                w_sum += gw;
+            }
+        }
+        let avg_luma = exp2(log_sum / w_sum);
+        let auto_mult = clamp(0.24 / max(avg_luma, 0.05), 0.62, 1.95);
+        eff_exposure = exposure * mix(1.0, auto_mult, 0.72);
+    }
+
+    col *= eff_exposure;
 
     if vignette > 1e-4 {
         let cos_t = 1.0 / sqrt(1.0 + r2 * 2.2 * vignette);

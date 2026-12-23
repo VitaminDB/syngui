@@ -620,12 +620,43 @@ fn trace_realtime_pathtrace(
         );
 
         if trans < 0.9 {
-            let direct_raw = eval_direct_lights(hit_s, mat, wo, 1.0, side_mask, bounce == 0u, seed);
-            let direct = select(min(direct_raw, vec3<f32>(3.0)), min(direct_raw, vec3<f32>(8.0)), bounce == 0u);
-            radiance += throughput * direct * mix(0.68, 1.0, ao);
+            var rt_sky_vis = 1.0;
             if bounce == 0u && trans < 0.3 {
-                let ibl_w = mix(0.24, 0.52, spec_smooth);
-                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * ibl_w;
+                let u1 = rand_f32(seed);
+                let u2 = rand_f32(seed);
+                let r_ao = sqrt(u1);
+                let phi_ao = TAU * u2;
+                let onb_ao = make_onb(hit_s.normal);
+                let ao_dir = normalize(
+                    onb_ao
+                        * vec3<f32>(
+                            r_ao * cos(phi_ao),
+                            r_ao * sin(phi_ao),
+                            sqrt(max(1.0 - u1, 0.0)),
+                        ),
+                );
+                let ao_hit = trace_scene(
+                    hit_s.pos + hit_s.geo_normal * 2.5e-3,
+                    ao_dir,
+                    4.5,
+                    1.0,
+                    false,
+                    side_mask,
+                );
+                let rtao = select(
+                    smoothstep(0.08, 3.8, ao_hit.t),
+                    1.0,
+                    ao_hit.inst_idx == 0xFFFFFFFFu,
+                );
+                rt_sky_vis = mix(0.08, 1.0, rtao);
+            }
+            let ao_eff = ao * rt_sky_vis;
+            let direct_raw = eval_direct_lights(hit_s, mat, wo, 1.0, side_mask, bounce == 0u, seed);
+            let direct = select(min(direct_raw, vec3<f32>(3.0)), min(direct_raw, vec3<f32>(10.0)), bounce == 0u);
+            radiance += throughput * direct * mix(0.76, 1.0, ao);
+            if bounce == 0u && trans < 0.3 {
+                let ibl_w = mix(0.22, 0.48, spec_smooth);
+                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao_eff) * ibl_w * rt_sky_vis;
             }
         }
 
