@@ -6,7 +6,7 @@ use crate::mss::MssFields;
 use crate::mss::{ComputedStyle, Dimension};
 use crate::render::{Border, DisplayList};
 use crate::signal::{use_signal, RwSignal};
-use crate::widget::context::{EventContext, EventContextExt};
+use crate::widget::context::{EventContext, EventContextExt, TextMeasure};
 use crate::widget::{
     DirtyFlags, Element, ElementId, ElementTree, StyledElement, UpdateContext, Widget,
 };
@@ -143,6 +143,7 @@ impl Widget for Dialog {
             dirty_flags: DirtyFlags::LAYOUT | DirtyFlags::RENDER,
             overlay_registered: false,
             mss: MssFields::new(),
+            text_measure: None,
         })
     }
 
@@ -158,6 +159,11 @@ impl Widget for Dialog {
     }
     fn mount(&self, _tree: &mut ElementTree, _parent_id: ElementId) {}
 }
+
+const ACTION_FONT: f32 = 14.0;
+const ACTION_PADDING: f32 = 14.0;
+const ACTION_MIN_WIDTH: f32 = 80.0;
+const ACTION_GAP: f32 = 8.0;
 
 struct DialogElement {
     id: ElementId,
@@ -175,6 +181,7 @@ struct DialogElement {
     dirty_flags: DirtyFlags,
     overlay_registered: bool,
     mss: MssFields,
+    text_measure: Option<Arc<dyn TextMeasure>>,
 }
 
 impl DialogElement {
@@ -198,25 +205,31 @@ impl DialogElement {
         self.dialog_rect_for(self.viewport_size.get())
     }
 
+    /// Ширина кнопки — по подписи: «Не сохранять» не должно рваться на строки.
+    fn action_width(&self, label: &str) -> f32 {
+        let text = self.text_measure.as_ref().map_or(0.0, |tm| {
+            tm.measure_text_width(label, ACTION_FONT, label.chars().count())
+        });
+        (text.ceil() + 2.0 * ACTION_PADDING).max(ACTION_MIN_WIDTH)
+    }
+
     fn action_rects(&self) -> Vec<Rect> {
         let dialog = self.dialog_rect();
-        let actions_y = dialog.y() + dialog.size.height - 56.0;
-        let button_width = 80.0;
-        let gap = 8.0;
-        let total_width =
-            self.actions.len() as f32 * button_width + (self.actions.len() as f32 - 1.0) * gap;
-        let start_x = dialog.x() + dialog.size.width - 16.0 - total_width;
-
-        self.actions
+        let y = dialog.y() + dialog.size.height - 48.0;
+        let mut right = dialog.x() + dialog.size.width - 16.0;
+        let mut rects: Vec<Rect> = self
+            .actions
             .iter()
-            .enumerate()
-            .map(|(i, _)| {
-                Rect::new(
-                    Point::new(start_x + i as f32 * (button_width + gap), actions_y + 8.0),
-                    Size::new(button_width, 36.0),
-                )
+            .rev()
+            .map(|action| {
+                let width = self.action_width(&action.label);
+                let rect = Rect::new(Point::new(right - width, y), Size::new(width, 36.0));
+                right -= width + ACTION_GAP;
+                rect
             })
-            .collect()
+            .collect();
+        rects.reverse();
+        rects
     }
 
     fn close(&mut self, ctx: &mut EventContext) {
@@ -365,7 +378,7 @@ impl Element for DialogElement {
                         color: if action.primary { primary } else { border },
                     },
                 );
-                list.push_text_centered(&action.label, rect, text_color, 14.0);
+                list.push_text_centered(&action.label, rect, text_color, ACTION_FONT);
             }
         }
 
@@ -483,7 +496,9 @@ impl Element for DialogElement {
     fn set_id(&mut self, id: ElementId) {
         self.id = id;
     }
-    fn mount(&mut self, _tree: &mut ElementTree) {}
+    fn mount(&mut self, tree: &mut ElementTree) {
+        self.text_measure = tree.text_measure.clone();
+    }
     fn set_classes(&mut self, classes: Vec<String>) {
         self.classes = classes;
         self.mark_dirty(DirtyFlags::RENDER);
@@ -613,5 +628,53 @@ impl ConfirmDialog {
                 })
                 .primary(),
             )
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+    use crate::render::DrawCommand;
+    use crate::testing::TestHarness;
+
+    struct Wide;
+
+    impl TextMeasure for Wide {
+        fn measure_text_width(&self, _: &str, font_size: f32, count: usize) -> f32 {
+            count as f32 * font_size * 0.6
+        }
+
+        fn hit_test_char(&self, _: &str, _: f32, _: f32) -> usize {
+            0
+        }
+    }
+
+    #[test]
+    fn long_action_labels_get_wide_buttons() {
+        let labels = ["Да", "Не сохранять", "Сохранить как копию"];
+        let open = crate::signal::use_signal(true);
+        let dialog = labels.iter().fold(
+            Dialog::new("Правки").width(520.0).is_open(open),
+            |d, l| d.action(DialogAction::new(*l, || {})),
+        );
+        let mut harness = TestHarness::with_text_measure(Box::new(dialog), Arc::new(Wide));
+        harness.layout(800.0, 600.0);
+        let buttons: Vec<Rect> = harness
+            .paint()
+            .iter_all_commands()
+            .filter_map(|c| match c {
+                DrawCommand::Rect { rect, .. } if rect.size.height == 36.0 => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(buttons.len(), 3, "{buttons:?}");
+        assert_eq!(buttons[0].size.width, ACTION_MIN_WIDTH);
+        for (rect, label) in buttons.iter().zip(labels) {
+            let count = label.chars().count();
+            assert!(rect.size.width >= Wide.measure_text_width(label, ACTION_FONT, count));
+        }
+        for pair in buttons.windows(2) {
+            assert_eq!(pair[0].max_x() + ACTION_GAP, pair[1].min_x());
+        }
     }
 }
