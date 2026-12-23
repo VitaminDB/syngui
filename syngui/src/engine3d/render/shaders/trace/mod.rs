@@ -663,13 +663,38 @@ fn trace_realtime_pathtrace(
             throughput /= p_survive;
         }
     }
+    if u_cam.sky_params.w > 0.5 && u_cam.sky_sun_dir.y > 0.03 {
+        let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
+        let max_vol_d = min(*first_depth, 38.0);
+        if max_vol_d > 1.2 {
+            let steps = 3u;
+            let step_len = (max_vol_d - 0.8) / f32(steps);
+            let cos_t = dot(rd_init, sun_dir);
+            let phase = hg_phase(cos_t, 0.72) * 0.72 + hg_phase(cos_t, 0.25) * 0.28;
+            var shaft_acc = 0.0;
+            for (var si = 0u; si < steps; si += 1u) {
+                let jitter = rand_f32(seed);
+                let ts = 0.8 + (f32(si) + jitter) * step_len;
+                let sp = ro_init + rd_init * ts;
+                if sp.y < 14.0 {
+                    let h_dens = exp(-max(sp.y - 0.5, 0.0) * 0.16);
+                    let sh = trace_scene(sp, sun_dir, 1e6, 1.0, true, side_mask);
+                    if sh.inst_idx == 0xFFFFFFFFu {
+                        shaft_acc += h_dens * step_len;
+                    }
+                }
+            }
+            let shaft_col = eval_sun_radiance() * (shaft_acc * phase * 0.0028);
+            radiance += min(shaft_col, vec3<f32>(0.55));
+        }
+    }
     if *first_depth < 5e4 && *first_depth > 2.0 && u_cam.sky_params.w > 0.5 {
         let fog_d = max(*first_depth - 2.0, 0.0);
-        let fog_f = (1.0 - exp(-fog_d * 0.0044)) * 0.65;
+        let fog_f = (1.0 - exp(-fog_d * 0.0048)) * 0.62;
         let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
         let sun_mie = pow(max(dot(rd_init, sun_dir), 0.0), 7.0);
-        let fog_col = u_cam.sky_horizon.xyz * 0.84
-            + eval_sun_radiance() * (sun_mie * 0.024);
+        let fog_col = u_cam.sky_horizon.xyz * 0.82
+            + eval_sun_radiance() * (sun_mie * 0.028);
         radiance = mix(radiance, fog_col, fog_f);
     }
     if primary_wire > 0.01 {
