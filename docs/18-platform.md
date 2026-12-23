@@ -126,6 +126,29 @@ syngui::platform::install_package(&apk_path, |r| match r {
 syngui = { …, features = ["portal", "clipboard"] }
 ```
 
+## Системные уведомления
+
+```rust
+use syngui::platform::notify::{Notice, Notifier, Urgency};
+let notifier = Notifier::new("Имя программы").desktop_entry("имя-desktop-файла");
+notifier.show(
+    Notice::new("метка", "Заголовок", "Текст").urgency(Urgency::Critical).silent(true),
+    || open_page(),          // щелчок по уведомлению, UI-поток
+);
+notifier.withdraw("метка");  // убрать, если ещё видно
+```
+
+Уведомление с той же меткой заменяет прежнее. `silent` — без системного звука.
+
+| Система | Чем | Особенности |
+|---|---|---|
+| Linux | `org.freedesktop.Notifications`, фича `notify` | критическое не гаснет само |
+| Windows | `Shell_NotifyIconW`, фича `notify` | пока уведомление видно, в области уведомлений есть значок программы |
+| Android | канал с высокой важностью, фича не нужна | разрешение `POST_NOTIFICATIONS` запрашивается при первом уведомлении; щелчок открывает программу, обработчик не вызывается |
+| Остальные | — | `notify::supported()` — `false`, вызовы ничего не делают |
+
+Проба: `cargo run -p syngui --example notify_probe --features notify`.
+
 ## Остальные платформы
 
 `Err("не поддерживается")` (у `pick_media` — в колбэке), без паники.

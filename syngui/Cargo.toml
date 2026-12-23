@@ -173,6 +173,10 @@ system-theme = ["dep:zbus"]
 # (FileManager1). Без фичи — zenity/kdialog и xdg-open.
 portal = ["dep:zbus"]
 
+# Системные уведомления (`platform::notify`): Linux — D-Bus, Windows —
+# Shell_NotifyIconW. На Android работают и без фичи.
+notify = ["dep:zbus", "dep:windows-sys"]
+
 # Размытие фона за прозрачным окном средствами композитора (KWin).
 system-blur = ["winit", "dep:wayland-protocols-plasma", "dep:wayland-scanner", "dep:x11rb", "dep:wayland-client", "dep:wayland-backend"]
 
@@ -389,6 +393,15 @@ wl-clipboard-rs = { version = "0.9", optional = true }
 
 # Локальная дата для календаря (`localtime_r`). На Windows используется
 # GetLocalTime через прямой extern, на wasm — js_sys::Date.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -610,6 +623,11 @@ required-features = ["image"]
 [[example]]
 name = "platform_probe"
 path = "probes/platform_probe.rs"
+
+[[example]]
+name = "notify_probe"
+path = "probes/notify_probe.rs"
+required-features = ["notify"]
 
 [[test]]
 name = "live_view_double_click"

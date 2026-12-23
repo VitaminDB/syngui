@@ -8,6 +8,7 @@
 //! | [`open_path`]  | `ACTION_VIEW`                             | `xdg-open`, портал `OpenURI.OpenFile` (во flatpak — первым) |
 //! | [`install_package`] | PackageInstaller-сессия (разрешение «неизвестные источники» запрашивается само) | `Err` |
 //! | [`open_url`]   | `ACTION_VIEW` (WhatsApp, браузер, почта…) | [`crate::open_url`] (фича `links`)                 |
+//! | [`notify`]     | канал уведомлений                         | `org.freedesktop.Notifications` (фича `notify`); на Windows — уведомление значка |
 //! | [`set_system_bars`] | цвет под статус-баром и навигационной панелью, светлые/тёмные значки | no-op |
 //!
 //! Остальные платформы возвращают `Err("не поддерживается")`.
@@ -19,6 +20,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod file_picker;
+pub mod notify;
 pub use file_picker::{pick_file, pick_save_file, FileFilter};
 
 #[cfg(target_os = "android")]
