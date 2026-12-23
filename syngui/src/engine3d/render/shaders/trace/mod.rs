@@ -219,8 +219,17 @@ fn apply_decals(hit: ptr<function, HitInfo>, mat: ptr<function, Material>) {
             alpha = pow(max(1.0 - rj, 0.0), 1.6) * d.normal_opacity.w;
             n_push = 0.0;
         } else {
-            alpha = (1.0 - smoothstep(0.45, 0.95, rj)) * d.normal_opacity.w;
-            n_push = 0.1 * d.pbr_params.z;
+            let splat_n = 0.16 * sin(angle * 5.0 + f32(i) * 2.1)
+                + 0.11 * cos(angle * 9.0 - f32(i) * 1.4)
+                + 0.07 * sin(angle * 15.0 + f32(i) * 0.9);
+            let rs = r + splat_n * smoothstep(0.12, 0.85, r);
+            let body = 1.0 - smoothstep(0.46, 0.78, rs);
+            let drop_ang = fract((angle + 3.14159) * 0.9549 + f32(i) * 0.37);
+            let drop_r = abs(r - 0.86);
+            let drops = (1.0 - smoothstep(0.03, 0.08, drop_r)) * smoothstep(0.72, 0.92, drop_ang) * 0.75;
+            alpha = clamp((body + drops) * d.normal_opacity.w, 0.0, 1.0);
+            col = mix(d.color_kind.xyz * 0.65, d.color_kind.xyz * 1.18, smoothstep(0.0, 0.55, rs));
+            n_push = (smoothstep(0.35, 0.68, rs) - smoothstep(0.68, 0.85, rs)) * d.pbr_params.z * 0.35;
         }
         if alpha > 0.01 {
             (*mat).base_color_metallic = vec4<f32>(
