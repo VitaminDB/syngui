@@ -1,97 +1,4 @@
 pub const WGSL_PATHTRACE_MAIN: &str = r#"
-fn srgb_to_lin_ch(c: f32) -> f32 {
-    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
-}
-
-fn unpack_srgb_rgb(p: u32) -> vec3<f32> {
-    let r = f32(p & 255u) * (1.0 / 255.0);
-    let g = f32((p >> 8u) & 255u) * (1.0 / 255.0);
-    let b = f32((p >> 16u) & 255u) * (1.0 / 255.0);
-    return vec3<f32>(srgb_to_lin_ch(r), srgb_to_lin_ch(g), srgb_to_lin_ch(b));
-}
-
-fn unpack_linear_rgb(p: u32) -> vec3<f32> {
-    let r = f32(p & 255u) * (1.0 / 255.0);
-    let g = f32((p >> 8u) & 255u) * (1.0 / 255.0);
-    let b = f32((p >> 16u) & 255u) * (1.0 / 255.0);
-    return vec3<f32>(r, g, b);
-}
-
-fn sample_tex_level(tinfo: TextureMeta, uv: vec2<f32>, level: u32, is_srgb: bool) -> vec3<f32> {
-    let repeat = (tinfo.flags & 1u) != 0u;
-    var w = tinfo.width;
-    var h = tinfo.height;
-    var off = tinfo.offset;
-    for (var l = 0u; l < level; l += 1u) {
-        off += w * h;
-        w = max(w >> 1u, 1u);
-        h = max(h >> 1u, 1u);
-    }
-    var x0: u32;
-    var y0: u32;
-    var x1: u32;
-    var y1: u32;
-    var fx: f32;
-    var fy: f32;
-    if repeat {
-        let u = fract(uv.x) * f32(w);
-        let v = fract(uv.y) * f32(h);
-        x0 = u32(floor(u)) % w;
-        y0 = u32(floor(v)) % h;
-        x1 = (x0 + 1u) % w;
-        y1 = (y0 + 1u) % h;
-        fx = u - floor(u);
-        fy = v - floor(v);
-    } else {
-        let u = clamp(uv.x, 0.0, 1.0) * f32(max(w, 1u) - 1u);
-        let v = clamp(uv.y, 0.0, 1.0) * f32(max(h, 1u) - 1u);
-        x0 = min(u32(floor(u)), w - 1u);
-        y0 = min(u32(floor(v)), h - 1u);
-        x1 = min(x0 + 1u, w - 1u);
-        y1 = min(y0 + 1u, h - 1u);
-        fx = u - f32(x0);
-        fy = v - f32(y0);
-    }
-    let p00 = tex_data[off + y0 * w + x0];
-    let p10 = tex_data[off + y0 * w + x1];
-    let p01 = tex_data[off + y1 * w + x0];
-    let p11 = tex_data[off + y1 * w + x1];
-    if is_srgb {
-        let c00 = unpack_srgb_rgb(p00);
-        let c10 = unpack_srgb_rgb(p10);
-        let c01 = unpack_srgb_rgb(p01);
-        let c11 = unpack_srgb_rgb(p11);
-        return mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
-    }
-    let c00 = unpack_linear_rgb(p00);
-    let c10 = unpack_linear_rgb(p10);
-    let c01 = unpack_linear_rgb(p01);
-    let c11 = unpack_linear_rgb(p11);
-    return mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
-}
-
-fn sample_tex_trilinear(tex_idx: i32, uv: vec2<f32>, lod_in: f32, is_srgb: bool) -> vec3<f32> {
-    if tex_idx < 0 {
-        return vec3<f32>(1.0);
-    }
-    let tinfo = tex_meta[u32(tex_idx)];
-    if tinfo.width == 0u || tinfo.height == 0u {
-        return vec3<f32>(1.0);
-    }
-    let mip_count = max((tinfo.flags >> 8u) & 0xFFu, 1u);
-    let max_mip = f32(mip_count - 1u);
-    let lod = clamp(lod_in, 0.0, max_mip);
-    let l0 = u32(floor(lod));
-    let l1 = min(l0 + 1u, mip_count - 1u);
-    let frac = lod - f32(l0);
-    let c0 = sample_tex_level(tinfo, uv, l0, is_srgb);
-    if l0 == l1 || frac < 0.01 {
-        return c0;
-    }
-    let c1 = sample_tex_level(tinfo, uv, l1, is_srgb);
-    return mix(c0, c1, frac);
-}
-
 fn compute_ray_lod(hit: HitInfo, rd: vec3<f32>, tex_idx: i32, cone_rad: f32) -> f32 {
     if tex_idx < 0 {
         return 0.0;
@@ -102,45 +9,6 @@ fn compute_ray_lod(hit: HitInfo, rd: vec3<f32>, tex_idx: i32, cone_rad: f32) -> 
     let footprint_world = hit.t * cone_rad / sqrt(ndotv);
     let texel_footprint = footprint_world * max(hit.uv_scale, 1e-4) * dim;
     return max(log2(max(texel_footprint, 1.0)), 0.0);
-}
-
-fn sample_tex_aniso(
-    tex_idx: i32,
-    uv: vec2<f32>,
-    hit: HitInfo,
-    rd: vec3<f32>,
-    cone_rad: f32,
-    is_srgb: bool,
-) -> vec3<f32> {
-    if tex_idx < 0 {
-        return vec3<f32>(1.0);
-    }
-    let tinfo = tex_meta[u32(tex_idx)];
-    if tinfo.width == 0u || tinfo.height == 0u {
-        return vec3<f32>(1.0);
-    }
-    let dim = f32(max(tinfo.width, tinfo.height));
-    let ndotv = max(abs(dot(hit.geo_normal, -rd)), 0.10);
-    let minor_w = hit.t * cone_rad * max(hit.uv_scale, 1e-4);
-    let major_w = minor_w / ndotv;
-    let aniso_ratio = clamp(major_w / max(minor_w, 1e-6), 1.0, 4.0);
-    let base_lod = max(log2(max(minor_w * dim, 1.0)), 0.0);
-    if aniso_ratio < 1.55 {
-        return sample_tex_trilinear(tex_idx, uv, base_lod, is_srgb);
-    }
-    let t = hit.tangent.xyz;
-    let b = cross(hit.normal, t) * hit.tangent.w;
-    let view_proj = rd - hit.geo_normal * dot(rd, hit.geo_normal);
-    let vp_len = length(view_proj);
-    let aniso_uv = select(
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(dot(view_proj, t), dot(view_proj, b)) / max(vp_len, 1e-5),
-        vp_len > 1e-5,
-    );
-    let step_uv = aniso_uv * (major_w * 0.32);
-    let c0 = sample_tex_trilinear(tex_idx, uv - step_uv, base_lod, is_srgb);
-    let c1 = sample_tex_trilinear(tex_idx, uv + step_uv, base_lod, is_srgb);
-    return (c0 + c1) * 0.5;
 }
 
 fn world_hash3(p: vec3<i32>) -> f32 {
@@ -240,18 +108,14 @@ fn resolve_material(
 
     if m.tex_indices.x >= 0 {
         let c = select(
-            sample_tex_trilinear(m.tex_indices.x, uv, base_lod + 1.0, true),
+            sample_tex_trilinear(m.tex_indices.x, uv, base_lod + 2.0, true),
             sample_tex_aniso(m.tex_indices.x, uv, hit, rd, cone_rad, true),
             is_primary,
         );
         m.base_color_metallic = vec4<f32>(m.base_color_metallic.xyz * c, m.base_color_metallic.w);
     }
-    if m.tex_indices.z >= 0 {
-        let rm = select(
-            sample_tex_trilinear(m.tex_indices.z, uv, base_lod + 1.0, false),
-            sample_tex_aniso(m.tex_indices.z, uv, hit, rd, cone_rad, false),
-            is_primary,
-        );
+    if is_primary && m.tex_indices.z >= 0 {
+        let rm = sample_tex_aniso(m.tex_indices.z, uv, hit, rd, cone_rad, false);
         m.roughness_ior_trans_abbe = vec4<f32>(
             max(rm.x, 0.02),
             m.roughness_ior_trans_abbe.y,
@@ -518,7 +382,7 @@ fn eval_direct_lights(
         }
 
         let ndotl = max(dot(hit.normal, wi), 0.0);
-        if ndotl <= 0.0 {
+        if ndotl <= 0.0 || max(rad.x, max(rad.y, rad.z)) < 0.012 {
             continue;
         }
         let contrib = eval_openpbr_bsdf(mat, hit.normal, wo, wi) * rad * ndotl;
@@ -656,8 +520,14 @@ fn trace_realtime_pathtrace(
     var prev_was_delta = true;
     var primary_wire = 0.0;
 
+    let use_vis = (u_cam.scene_extra.w & 0x40000000u) != 0u;
     for (var bounce = 0u; bounce < max_bounces; bounce += 1u) {
-        let hit = trace_scene(ro, rd, 1e6, 1.0, false, side_mask);
+        var hit: HitInfo;
+        if bounce == 0u && use_vis {
+            hit = resolve_vis_hit(gid, ro, rd);
+        } else {
+            hit = trace_scene(ro, rd, 1e6, 1.0, false, side_mask);
+        }
 
         if bounce < 2u && u_cam.vol_dims.w != 0u {
             var vol_tr = 1.0;
@@ -826,7 +696,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     var first_motion = vec2<f32>(0.0);
 
     let shading_mode = u_cam.scene_extra.z;
-    let split_fp = u_cam.scene_extra.w & 0x7FFFFFFFu;
+    let split_fp = u_cam.scene_extra.w & 0x3FFFFFFFu;
     var side_mask = 0u;
     if split_fp > 0u {
         let split_px = (width * split_fp) / 10000u;

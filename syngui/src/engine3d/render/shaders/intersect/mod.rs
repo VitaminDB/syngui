@@ -187,6 +187,7 @@ struct HitInfo {
 @group(1) @binding(4) var<storage, read> prev_accum_radiance: array<vec4<f32>>;
 @group(1) @binding(5) var<storage, read> prev_aov_normal_depth: array<vec4<f32>>;
 @group(1) @binding(6) var<storage, read> prev_aov_motion_var: array<vec4<f32>>;
+@group(1) @binding(7) var vis_tex: texture_2d<u32>;
 
 fn pcg_hash(input: u32) -> u32 {
     let state = input * 747796405u + 2891336453u;
@@ -501,5 +502,291 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
         return h;
     }
     return finalize_hit(h, ro, rd);
+}
+"#;
+
+pub const WGSL_SW_TMU_SAMPLERS: &str = r#"
+fn resolve_vis_hit(gid: vec2<u32>, ro: vec3<f32>, rd: vec3<f32>) -> HitInfo {
+    var hit: HitInfo;
+    hit.t = 1e6;
+    hit.inst_idx = 0xFFFFFFFFu;
+    hit.tri_idx = 0u;
+    hit.mat_id = 0u;
+    hit.entity_id = 0u;
+    hit.front_face = true;
+    hit.tangent = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    hit.uv_scale = 1.0;
+    hit.edge_dist = 1e6;
+    hit.vertex_color = vec4<f32>(1.0);
+    hit.has_vcol = false;
+    let v = textureLoad(vis_tex, vec2<i32>(gid), 0);
+    if v.x == 0xFFFFFFFFu {
+        return hit;
+    }
+    let inst = instances[v.x];
+    let tri = triangles[v.y];
+    let bu = bitcast<f32>(v.z);
+    let bv = bitcast<f32>(v.w);
+    let bw = max(1.0 - bu - bv, 0.0);
+    let local_p = tri.v0.xyz * bw + tri.v1.xyz * bu + tri.v2.xyz * bv;
+    let world_p = (inst.model * vec4<f32>(local_p, 1.0)).xyz;
+    hit.t = max(dot(world_p - ro, rd), EPS);
+    hit.u = bu;
+    hit.v = bv;
+    hit.inst_idx = v.x;
+    hit.tri_idx = v.y;
+    hit.mat_id = inst.material_id;
+    hit.entity_id = inst.entity_id & 0x3FFFFFFFu;
+    return finalize_hit(hit, ro, rd);
+}
+
+fn srgb_to_lin_ch(c: f32) -> f32 {
+    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+}
+
+fn srgb_to_lin_rgb(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(srgb_to_lin_ch(c.x), srgb_to_lin_ch(c.y), srgb_to_lin_ch(c.z));
+}
+
+fn unpack_srgb_rgb(p: u32) -> vec3<f32> {
+    let r = f32(p & 255u) * (1.0 / 255.0);
+    let g = f32((p >> 8u) & 255u) * (1.0 / 255.0);
+    let b = f32((p >> 16u) & 255u) * (1.0 / 255.0);
+    return vec3<f32>(srgb_to_lin_ch(r), srgb_to_lin_ch(g), srgb_to_lin_ch(b));
+}
+
+fn unpack_linear_rgb(p: u32) -> vec3<f32> {
+    let r = f32(p & 255u) * (1.0 / 255.0);
+    let g = f32((p >> 8u) & 255u) * (1.0 / 255.0);
+    let b = f32((p >> 16u) & 255u) * (1.0 / 255.0);
+    return vec3<f32>(r, g, b);
+}
+
+fn sample_tex_level_sw(tinfo: TextureMeta, uv: vec2<f32>, level: u32, is_srgb: bool) -> vec3<f32> {
+    let repeat = (tinfo.flags & 1u) != 0u;
+    var w = tinfo.width;
+    var h = tinfo.height;
+    var off = tinfo.offset;
+    for (var l = 0u; l < level; l += 1u) {
+        off += w * h;
+        w = max(w >> 1u, 1u);
+        h = max(h >> 1u, 1u);
+    }
+    var x0: u32;
+    var y0: u32;
+    var x1: u32;
+    var y1: u32;
+    var fx: f32;
+    var fy: f32;
+    if repeat {
+        let u = fract(uv.x) * f32(w);
+        let v = fract(uv.y) * f32(h);
+        x0 = u32(floor(u)) % w;
+        y0 = u32(floor(v)) % h;
+        x1 = (x0 + 1u) % w;
+        y1 = (y0 + 1u) % h;
+        fx = u - floor(u);
+        fy = v - floor(v);
+    } else {
+        let u = clamp(uv.x, 0.0, 1.0) * f32(max(w, 1u) - 1u);
+        let v = clamp(uv.y, 0.0, 1.0) * f32(max(h, 1u) - 1u);
+        x0 = min(u32(floor(u)), w - 1u);
+        y0 = min(u32(floor(v)), h - 1u);
+        x1 = min(x0 + 1u, w - 1u);
+        y1 = min(y0 + 1u, h - 1u);
+        fx = u - f32(x0);
+        fy = v - f32(y0);
+    }
+    let p00 = tex_data[off + y0 * w + x0];
+    let p10 = tex_data[off + y0 * w + x1];
+    let p01 = tex_data[off + y1 * w + x0];
+    let p11 = tex_data[off + y1 * w + x1];
+    if is_srgb {
+        let c00 = unpack_srgb_rgb(p00);
+        let c10 = unpack_srgb_rgb(p10);
+        let c01 = unpack_srgb_rgb(p01);
+        let c11 = unpack_srgb_rgb(p11);
+        return mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
+    }
+    let c00 = unpack_linear_rgb(p00);
+    let c10 = unpack_linear_rgb(p10);
+    let c01 = unpack_linear_rgb(p01);
+    let c11 = unpack_linear_rgb(p11);
+    return mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
+}
+
+fn sample_tex_trilinear(tex_idx: i32, uv: vec2<f32>, lod_in: f32, is_srgb: bool) -> vec3<f32> {
+    if tex_idx < 0 {
+        return vec3<f32>(1.0);
+    }
+    let tinfo = tex_meta[u32(tex_idx)];
+    if tinfo.width == 0u || tinfo.height == 0u {
+        return vec3<f32>(1.0);
+    }
+    let mip_count = max((tinfo.flags >> 8u) & 0xFFu, 1u);
+    let lod = clamp(lod_in, 0.0, f32(mip_count - 1u));
+    let l0 = u32(floor(lod));
+    let l1 = min(l0 + 1u, mip_count - 1u);
+    let frac = lod - f32(l0);
+    let c0 = sample_tex_level_sw(tinfo, uv, l0, is_srgb);
+    if l0 == l1 || frac < 0.01 {
+        return c0;
+    }
+    return mix(c0, sample_tex_level_sw(tinfo, uv, l1, is_srgb), frac);
+}
+
+fn sample_tex_aniso(
+    tex_idx: i32,
+    uv: vec2<f32>,
+    hit: HitInfo,
+    rd: vec3<f32>,
+    cone_rad: f32,
+    is_srgb: bool,
+) -> vec3<f32> {
+    if tex_idx < 0 {
+        return vec3<f32>(1.0);
+    }
+    let tinfo = tex_meta[u32(tex_idx)];
+    if tinfo.width == 0u || tinfo.height == 0u {
+        return vec3<f32>(1.0);
+    }
+    let dim = f32(max(tinfo.width, tinfo.height));
+    let ndotv = max(abs(dot(hit.geo_normal, -rd)), 0.10);
+    let minor_w = hit.t * cone_rad * max(hit.uv_scale, 1e-4);
+    let major_w = minor_w / ndotv;
+    let base_lod = max(log2(max(minor_w * dim, 1.0)), 0.0);
+    if major_w / max(minor_w, 1e-6) < 1.55 {
+        return sample_tex_trilinear(tex_idx, uv, base_lod, is_srgb);
+    }
+    let t = hit.tangent.xyz;
+    let b = cross(hit.normal, t) * hit.tangent.w;
+    let view_proj = rd - hit.geo_normal * dot(rd, hit.geo_normal);
+    let vp_len = length(view_proj);
+    let aniso_uv = select(
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(dot(view_proj, t), dot(view_proj, b)) / max(vp_len, 1e-5),
+        vp_len > 1e-5,
+    );
+    let step_uv = aniso_uv * (major_w * 0.32);
+    let c0 = sample_tex_trilinear(tex_idx, uv - step_uv, base_lod, is_srgb);
+    let c1 = sample_tex_trilinear(tex_idx, uv + step_uv, base_lod, is_srgb);
+    return (c0 + c1) * 0.5;
+}
+"#;
+
+pub const WGSL_HW_TMU_SAMPLERS: &str = r#"
+@group(2) @binding(0) var tmu_textures: binding_array<texture_2d<f32>, 256>;
+@group(2) @binding(1) var tmu_sampler_repeat: sampler;
+@group(2) @binding(2) var tmu_sampler_clamp: sampler;
+
+fn resolve_vis_hit(gid: vec2<u32>, ro: vec3<f32>, rd: vec3<f32>) -> HitInfo {
+    var hit: HitInfo;
+    hit.t = 1e6;
+    hit.inst_idx = 0xFFFFFFFFu;
+    hit.tri_idx = 0u;
+    hit.mat_id = 0u;
+    hit.entity_id = 0u;
+    hit.front_face = true;
+    hit.tangent = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    hit.uv_scale = 1.0;
+    hit.edge_dist = 1e6;
+    hit.vertex_color = vec4<f32>(1.0);
+    hit.has_vcol = false;
+    let v = textureLoad(vis_tex, vec2<i32>(gid), 0);
+    if v.x == 0xFFFFFFFFu {
+        return hit;
+    }
+    let inst = instances[v.x];
+    let tri = triangles[v.y];
+    let bu = bitcast<f32>(v.z);
+    let bv = bitcast<f32>(v.w);
+    let bw = max(1.0 - bu - bv, 0.0);
+    let local_p = tri.v0.xyz * bw + tri.v1.xyz * bu + tri.v2.xyz * bv;
+    let world_p = (inst.model * vec4<f32>(local_p, 1.0)).xyz;
+    hit.t = max(dot(world_p - ro, rd), EPS);
+    hit.u = bu;
+    hit.v = bv;
+    hit.inst_idx = v.x;
+    hit.tri_idx = v.y;
+    hit.mat_id = inst.material_id;
+    hit.entity_id = inst.entity_id & 0x3FFFFFFFu;
+    return finalize_hit(hit, ro, rd);
+}
+
+fn srgb_to_lin_ch(c: f32) -> f32 {
+    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+}
+
+fn srgb_to_lin_rgb(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(srgb_to_lin_ch(c.x), srgb_to_lin_ch(c.y), srgb_to_lin_ch(c.z));
+}
+
+fn sample_tex_trilinear(tex_idx: i32, uv: vec2<f32>, lod_in: f32, is_srgb: bool) -> vec3<f32> {
+    if tex_idx < 0 {
+        return vec3<f32>(1.0);
+    }
+    let idx = u32(tex_idx);
+    let tinfo = tex_meta[idx];
+    if tinfo.width == 0u || tinfo.height == 0u {
+        return vec3<f32>(1.0);
+    }
+    let mip_count = max((tinfo.flags >> 8u) & 0xFFu, 1u);
+    let lod = clamp(lod_in, 0.0, f32(mip_count - 1u));
+    let repeat = (tinfo.flags & 1u) != 0u;
+    var rgb: vec3<f32>;
+    if idx < 256u {
+        if repeat {
+            rgb = textureSampleLevel(tmu_textures[idx], tmu_sampler_repeat, uv, lod).xyz;
+        } else {
+            rgb = textureSampleLevel(tmu_textures[idx], tmu_sampler_clamp, uv, lod).xyz;
+        }
+    } else {
+        rgb = vec3<f32>(1.0);
+    }
+    return select(rgb, srgb_to_lin_rgb(rgb), is_srgb);
+}
+
+fn sample_tex_aniso(
+    tex_idx: i32,
+    uv: vec2<f32>,
+    hit: HitInfo,
+    rd: vec3<f32>,
+    cone_rad: f32,
+    is_srgb: bool,
+) -> vec3<f32> {
+    if tex_idx < 0 {
+        return vec3<f32>(1.0);
+    }
+    let idx = u32(tex_idx);
+    let tinfo = tex_meta[idx];
+    if tinfo.width == 0u || tinfo.height == 0u {
+        return vec3<f32>(1.0);
+    }
+    let ndotv = max(abs(dot(hit.geo_normal, -rd)), 0.08);
+    let minor_w = max(hit.t * cone_rad * max(hit.uv_scale, 1e-4), 1e-5);
+    let major_w = min(minor_w / ndotv, minor_w * 16.0);
+    let t = hit.tangent.xyz;
+    let b = cross(hit.normal, t) * hit.tangent.w;
+    let view_proj = rd - hit.geo_normal * dot(rd, hit.geo_normal);
+    let vp_len = length(view_proj);
+    let aniso_uv = select(
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(dot(view_proj, t), dot(view_proj, b)) / max(vp_len, 1e-5),
+        vp_len > 1e-5,
+    );
+    let ddx = aniso_uv * major_w;
+    let ddy = vec2<f32>(-aniso_uv.y, aniso_uv.x) * minor_w;
+    let repeat = (tinfo.flags & 1u) != 0u;
+    var rgb: vec3<f32>;
+    if idx < 256u {
+        if repeat {
+            rgb = textureSampleGrad(tmu_textures[idx], tmu_sampler_repeat, uv, ddx, ddy).xyz;
+        } else {
+            rgb = textureSampleGrad(tmu_textures[idx], tmu_sampler_clamp, uv, ddx, ddy).xyz;
+        }
+    } else {
+        rgb = vec3<f32>(1.0);
+    }
+    return select(rgb, srgb_to_lin_rgb(rgb), is_srgb);
 }
 "#;

@@ -1,4 +1,5 @@
 pub mod hw_rt;
+pub mod tmu;
 
 use crate::engine3d::geometry::{
     apply_vertex_colors_to_blas, build_blas_sah, build_tlas_sah, bvh::transform_aabb, refit_blas,
@@ -79,6 +80,8 @@ pub struct GpuSceneBuffers {
     pub tex_data_buf: wgpu::Buffer,
     pub decal_buf: wgpu::Buffer,
     pub hw_rt: hw_rt::HwRtScene,
+    pub hw_tmu: tmu::HwTmuPool,
+    pub draw_spans: Vec<(u32, u32)>,
     pub tlas_node_count: u32,
     pub instance_count: u32,
     pub triangle_count: u32,
@@ -219,6 +222,8 @@ impl GpuSceneBuffers {
             tex_data_buf: create_growable_buf(device, "e3d_tex_data", 4096),
             decal_buf: create_growable_buf(device, "e3d_decals", 4096),
             hw_rt: hw_rt::HwRtScene::new(device),
+            hw_tmu: tmu::HwTmuPool::new(device),
+            draw_spans: Vec::new(),
             tlas_node_count: 0,
             instance_count: 0,
             triangle_count: 0,
@@ -303,27 +308,38 @@ impl GpuSceneBuffers {
                 for &ti in &scene.dirty_textures {
                     let tex = &scene.textures[ti];
                     let off_bytes = (self.tex_layout[ti].2 as u64) * 4;
-                    let (pyr, _) = build_mip_pyramid_u32(tex.width, tex.height, &tex.rgba);
-                    if pyr.len() == self.tex_layout[ti].3 as usize {
-                        queue.write_buffer(&self.tex_data_buf, off_bytes, bytemuck::cast_slice(&pyr));
+                    let (pyr, mip_count) = build_mip_pyramid_u32(tex.width, tex.height, &tex.rgba);
+                    if self.hw_tmu.enabled && ti < tmu::MAX_TMU_TEXTURES as usize {
+                        self.hw_tmu
+                            .sync_partial(queue, ti, tex.width, tex.height, &pyr, mip_count);
+                    }
+                    if !self.hw_tmu.enabled || scene.textures.len() > tmu::MAX_TMU_TEXTURES as usize {
+                        if pyr.len() == self.tex_layout[ti].3 as usize {
+                            queue.write_buffer(&self.tex_data_buf, off_bytes, bytemuck::cast_slice(&pyr));
+                        }
                     }
                 }
             } else {
                 let mut metas = Vec::with_capacity(scene.textures.len());
                 self.tex_layout.clear();
-                let est_px: usize = scene
-                    .textures
-                    .iter()
-                    .map(|t| ((t.width as usize) * (t.height as usize) * 4) / 3 + 16)
-                    .sum();
-                let mut pixels: Vec<u32> = Vec::with_capacity(est_px.max(1));
+                let need_sw_data =
+                    !self.hw_tmu.enabled || scene.textures.len() > tmu::MAX_TMU_TEXTURES as usize;
+                let mut pixels: Vec<u32> = Vec::new();
+                let mut tmu_pyramids: Vec<(Vec<u32>, u32)> = if self.hw_tmu.enabled {
+                    Vec::with_capacity(scene.textures.len())
+                } else {
+                    Vec::new()
+                };
                 for tex in &scene.textures {
                     let offset = pixels.len() as u32;
                     let (pyr, mip_count) = build_mip_pyramid_u32(tex.width, tex.height, &tex.rgba);
                     if !pyr.is_empty() {
                         let pyr_len = pyr.len() as u32;
-                        pixels.extend_from_slice(&pyr);
-                        let flags = (if tex.repeat { 1u32 } else { 0u32 }) | ((mip_count & 0xFF) << 8);
+                        if need_sw_data {
+                            pixels.extend_from_slice(&pyr);
+                        }
+                        let flags =
+                            (if tex.repeat { 1u32 } else { 0u32 }) | ((mip_count & 0xFF) << 8);
                         metas.push(GpuTextureMeta {
                             width: tex.width,
                             height: tex.height,
@@ -335,6 +351,13 @@ impl GpuSceneBuffers {
                         metas.push(GpuTextureMeta::default());
                         self.tex_layout.push((0, 0, offset, 0));
                     }
+                    if self.hw_tmu.enabled {
+                        tmu_pyramids.push((pyr, mip_count));
+                    }
+                }
+                if self.hw_tmu.enabled {
+                    self.hw_tmu
+                        .sync_all(device, queue, &scene.textures, &tmu_pyramids);
                 }
                 rebind |= upload_slice_inplace(
                     device,
@@ -343,13 +366,15 @@ impl GpuSceneBuffers {
                     "e3d_tex_meta",
                     &metas,
                 );
-                rebind |= upload_slice_inplace(
-                    device,
-                    queue,
-                    &mut self.tex_data_buf,
-                    "e3d_tex_data",
-                    &pixels,
-                );
+                if need_sw_data {
+                    rebind |= upload_slice_inplace(
+                        device,
+                        queue,
+                        &mut self.tex_data_buf,
+                        "e3d_tex_data",
+                        &pixels,
+                    );
+                }
             }
             self.uploaded_texture_rev = scene.texture_revision;
         }
@@ -463,6 +488,7 @@ impl GpuSceneBuffers {
         let mut instances = Vec::new();
         let mut inst_aabbs: Vec<Aabb> = Vec::new();
         let mut hw_inst_specs: Vec<(usize, [[f32; 4]; 4], u32, u8)> = Vec::new();
+        self.draw_spans.clear();
         for (entity, mi) in scene.components.meshes.iter() {
             if !mi.visible {
                 continue;
@@ -471,13 +497,13 @@ impl GpuSceneBuffers {
             else {
                 continue;
             };
-            if self
-                .blas_cache
-                .get(mi.mesh.0 as usize)
-                .is_none_or(|b| b.1.nodes.is_empty())
-            {
+            let Some((_, blas_ref)) = self.blas_cache.get(mi.mesh.0 as usize) else {
+                continue;
+            };
+            if blas_ref.nodes.is_empty() {
                 continue;
             }
+            let tri_count = blas_ref.triangles.len() as u32;
             let world = scene
                 .components
                 .worlds
@@ -511,6 +537,7 @@ impl GpuSceneBuffers {
                     _ => 0xFFu8,
                 };
                 hw_inst_specs.push((mi.mesh.0 as usize, model.cols, inst_idx, mask));
+                self.draw_spans.push((inst_idx, tri_count));
             }
             instances.push(GpuInstance {
                 inv_model: inv_model.cols,

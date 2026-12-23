@@ -19,38 +19,32 @@ fn estimate_filtered_variance(gid: vec2<u32>, w: u32, h: u32, hist_len: f32) -> 
     let idx = gid.y * w + gid.x;
     let mv = aov_motion_var[idx];
     let temp_var = max(mv.w - mv.z * mv.z, 0.0);
+    let xm = u32(max(i32(gid.x) - 1, 0));
+    let xp = min(gid.x + 1u, w - 1u);
+    let ym = u32(max(i32(gid.y) - 1, 0));
+    let yp = min(gid.y + 1u, h - 1u);
     if hist_len >= 4.0 {
-        var v_sum = 0.0;
-        var w_sum = 0.0;
-        for (var dy = -1; dy <= 1; dy += 1) {
-            for (var dx = -1; dx <= 1; dx += 1) {
-                let sx = u32(clamp(i32(gid.x) + dx, 0, i32(w) - 1));
-                let sy = u32(clamp(i32(gid.y) + dy, 0, i32(h) - 1));
-                let k = select(0.5, 1.0, dx == 0 && dy == 0);
-                let smv = aov_motion_var[sy * w + sx];
-                let sv = max(smv.w - smv.z * smv.z, 0.0);
-                v_sum += sv * k;
-                w_sum += k;
-            }
-        }
-        return v_sum / max(w_sum, 1e-4);
+        let v1 = aov_motion_var[gid.y * w + xm];
+        let v2 = aov_motion_var[gid.y * w + xp];
+        let v3 = aov_motion_var[ym * w + gid.x];
+        let v4 = aov_motion_var[yp * w + gid.x];
+        let s = temp_var
+            + 0.5 * (
+                max(v1.w - v1.z * v1.z, 0.0)
+                + max(v2.w - v2.z * v2.z, 0.0)
+                + max(v3.w - v3.z * v3.z, 0.0)
+                + max(v4.w - v4.z * v4.z, 0.0)
+            );
+        return s * (1.0 / 3.0);
     }
-    var m1 = 0.0;
-    var m2 = 0.0;
-    var cnt = 0.0;
-    for (var dy = -1; dy <= 1; dy += 1) {
-        for (var dx = -1; dx <= 1; dx += 1) {
-            let sx = u32(clamp(i32(gid.x) + dx, 0, i32(w) - 1));
-            let sy = u32(clamp(i32(gid.y) + dy, 0, i32(h) - 1));
-            let l = luma(src_rad[sy * w + sx].xyz);
-            m1 += l;
-            m2 += l * l;
-            cnt += 1.0;
-        }
-    }
-    let sp_mean = m1 / max(cnt, 1.0);
-    let sp_var = max(m2 / max(cnt, 1.0) - sp_mean * sp_mean, 0.0);
-    return max(sp_var, temp_var);
+    let l0 = luma(src_rad[idx].xyz);
+    let l1 = luma(src_rad[gid.y * w + xm].xyz);
+    let l2 = luma(src_rad[gid.y * w + xp].xyz);
+    let l3 = luma(src_rad[ym * w + gid.x].xyz);
+    let l4 = luma(src_rad[yp * w + gid.x].xyz);
+    let sp_mean = (l0 + l1 + l2 + l3 + l4) * 0.2;
+    let sp_m2 = (l0 * l0 + l1 * l1 + l2 * l2 + l3 * l3 + l4 * l4) * 0.2;
+    return max(max(sp_m2 - sp_mean * sp_mean, 0.0), temp_var);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -114,7 +108,12 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             let snd = aov_normal_depth[s_idx];
 
             let kw = kernel[abs(dx)] * kernel[abs(dy)];
-            let wn = pow(max(dot(center_n, snd.xyz), 0.0), phi_n);
+            let nd = max(dot(center_n, snd.xyz), 0.0);
+            let nd2 = nd * nd;
+            let nd4 = nd2 * nd2;
+            let nd8 = nd4 * nd4;
+            let nd16 = nd8 * nd8;
+            let wn = nd16 * nd16;
             let d_denom = max(center_d * phi_d * f32(step_size), 0.06 * f32(step_size));
             let dz = abs(center_d - snd.w) / d_denom;
             let wd = exp(-dz * dz);

@@ -1,0 +1,278 @@
+use crate::engine3d::Texture3D;
+use std::num::NonZeroU32;
+
+pub const MAX_TMU_TEXTURES: u32 = 256;
+
+pub struct HwTmuPool {
+    pub enabled: bool,
+    pub bgl: Option<wgpu::BindGroupLayout>,
+    pub bg: Option<wgpu::BindGroup>,
+    sampler_repeat: wgpu::Sampler,
+    sampler_clamp: wgpu::Sampler,
+    _dummy_tex: wgpu::Texture,
+    dummy_view: wgpu::TextureView,
+    textures: Vec<wgpu::Texture>,
+    views: Vec<wgpu::TextureView>,
+}
+
+fn create_dummy_texture(device: &wgpu::Device, queue: Option<&wgpu::Queue>) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("e3d_tmu_dummy"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    if let Some(q) = queue {
+        q.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255u8, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+fn upload_mip_chain(
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    pyr: &[u32],
+    mip_count: u32,
+) {
+    let mut cur_w = width.max(1);
+    let mut cur_h = height.max(1);
+    let mut off = 0usize;
+    for mip in 0..mip_count {
+        let count = (cur_w as usize) * (cur_h as usize);
+        if off + count > pyr.len() {
+            break;
+        }
+        let slice = &pyr[off..off + count];
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: tex,
+                mip_level: mip,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(slice),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(cur_w * 4),
+                rows_per_image: Some(cur_h),
+            },
+            wgpu::Extent3d {
+                width: cur_w,
+                height: cur_h,
+                depth_or_array_layers: 1,
+            },
+        );
+        off += count;
+        cur_w = (cur_w >> 1).max(1);
+        cur_h = (cur_h >> 1).max(1);
+    }
+}
+
+impl HwTmuPool {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let feats = device.features();
+        let limits = device.limits();
+        let enabled = feats.contains(wgpu::Features::TEXTURE_BINDING_ARRAY)
+            && feats.contains(
+                wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING,
+            )
+            && limits.max_sampled_textures_per_shader_stage >= MAX_TMU_TEXTURES;
+
+        let sampler_repeat = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("e3d_tmu_repeat"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        });
+        let sampler_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("e3d_tmu_clamp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        });
+        let (dummy_tex, dummy_view) = create_dummy_texture(device, None);
+
+        let bgl = if enabled {
+            Some(
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("e3d_tmu_bgl"),
+                    entries: &[
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 0,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: NonZeroU32::new(MAX_TMU_TEXTURES),
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 1,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 2,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ],
+                }),
+            )
+        } else {
+            None
+        };
+
+        let mut pool = Self {
+            enabled,
+            bgl,
+            bg: None,
+            sampler_repeat,
+            sampler_clamp,
+            _dummy_tex: dummy_tex,
+            dummy_view,
+            textures: Vec::new(),
+            views: Vec::new(),
+        };
+        if enabled {
+            pool.rebuild_bind_group(device);
+        }
+        pool
+    }
+
+    pub fn rebuild_bind_group(&mut self, device: &wgpu::Device) {
+        let Some(bgl) = &self.bgl else {
+            return;
+        };
+        let mut refs: Vec<&wgpu::TextureView> = Vec::with_capacity(MAX_TMU_TEXTURES as usize);
+        for v in self.views.iter().take(MAX_TMU_TEXTURES as usize) {
+            refs.push(v);
+        }
+        while refs.len() < MAX_TMU_TEXTURES as usize {
+            refs.push(&self.dummy_view);
+        }
+        self.bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("e3d_tmu_bg"),
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureViewArray(&refs),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler_repeat),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler_clamp),
+                },
+            ],
+        }));
+    }
+
+    pub fn sync_all(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene_textures: &[Texture3D],
+        pyramids: &[(Vec<u32>, u32)],
+    ) {
+        if !self.enabled {
+            return;
+        }
+        self.textures.clear();
+        self.views.clear();
+        let count = scene_textures.len().min(MAX_TMU_TEXTURES as usize);
+        self.textures.reserve(count);
+        self.views.reserve(count);
+
+        for i in 0..count {
+            let t = &scene_textures[i];
+            let (pyr, mip_count) = &pyramids[i];
+            if t.width == 0 || t.height == 0 || pyr.is_empty() {
+                let (dt, dv) = create_dummy_texture(device, Some(queue));
+                self.textures.push(dt);
+                self.views.push(dv);
+                continue;
+            }
+            let mips = (*mip_count).max(1);
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("e3d_tmu_tex"),
+                size: wgpu::Extent3d {
+                    width: t.width,
+                    height: t.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mips,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            upload_mip_chain(queue, &tex, t.width, t.height, pyr, mips);
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            self.textures.push(tex);
+            self.views.push(view);
+        }
+        self.rebuild_bind_group(device);
+    }
+
+    pub fn sync_partial(
+        &mut self,
+        queue: &wgpu::Queue,
+        idx: usize,
+        width: u32,
+        height: u32,
+        pyr: &[u32],
+        mip_count: u32,
+    ) {
+        if !self.enabled || idx >= self.textures.len() || pyr.is_empty() {
+            return;
+        }
+        upload_mip_chain(queue, &self.textures[idx], width, height, pyr, mip_count.max(1));
+    }
+}

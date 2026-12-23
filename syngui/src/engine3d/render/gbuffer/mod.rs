@@ -1,0 +1,277 @@
+use bytemuck::{Pod, Zeroable};
+use wgpu::util::DeviceExt;
+
+const WGSL_VIS_BUFFER: &str = r#"
+struct VisCamera {
+    cam_pos: vec4<f32>,
+    cam_right: vec4<f32>,
+    cam_up: vec4<f32>,
+    cam_forward: vec4<f32>,
+    proj_params: vec4<f32>,
+};
+
+struct Instance {
+    inv_model: mat4x4<f32>,
+    model: mat4x4<f32>,
+    prev_model: mat4x4<f32>,
+    blas_node_offset: u32,
+    blas_tri_offset: u32,
+    material_id: u32,
+    entity_id: u32,
+};
+
+@group(0) @binding(0) var<uniform> u_vis: VisCamera;
+@group(0) @binding(1) var<storage, read> instances: array<Instance>;
+@group(0) @binding(2) var<storage, read> rt_positions: array<vec4<f32>>;
+
+struct VsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) @interpolate(flat) inst_idx: u32,
+    @location(1) @interpolate(flat) tri_idx: u32,
+    @location(2) bary: vec2<f32>,
+};
+
+@vertex
+fn vs_vis(
+    @builtin(vertex_index) vid: u32,
+    @builtin(instance_index) iid: u32,
+) -> VsOut {
+    let inst = instances[iid];
+    let local_tri = vid / 3u;
+    let corner = vid - local_tri * 3u;
+    let global_tri = inst.blas_tri_offset + local_tri;
+    let local_p = rt_positions[global_tri * 3u + corner].xyz;
+    let world_p = (inst.model * vec4<f32>(local_p, 1.0)).xyz;
+    let rel = world_p - u_vis.cam_pos.xyz;
+
+    let vx = dot(rel, u_vis.cam_right.xyz);
+    let vy = dot(rel, u_vis.cam_up.xyz);
+    let vz = dot(rel, u_vis.cam_forward.xyz);
+
+    let half_w = u_vis.proj_params.x;
+    let half_h = u_vis.proj_params.y;
+    let near = u_vis.proj_params.z;
+    let far = u_vis.proj_params.w;
+
+    let clip_x = vx / half_w;
+    let clip_y = vy / half_h;
+    let clip_z = (vz - near) * (far / max(far - near, 1e-3));
+
+    var bary = vec2<f32>(0.0, 0.0);
+    if corner == 1u {
+        bary = vec2<f32>(1.0, 0.0);
+    } else if corner == 2u {
+        bary = vec2<f32>(0.0, 1.0);
+    }
+
+    var out: VsOut;
+    out.clip_pos = vec4<f32>(clip_x, clip_y, clip_z, vz);
+    out.inst_idx = iid;
+    out.tri_idx = global_tri;
+    out.bary = bary;
+    return out;
+}
+
+@fragment
+fn fs_vis(in: VsOut) -> @location(0) vec4<u32> {
+    let bu = clamp(in.bary.x, 0.0, 1.0);
+    let bv = clamp(in.bary.y, 0.0, 1.0);
+    return vec4<u32>(in.inst_idx, in.tri_idx, bitcast<u32>(bu), bitcast<u32>(bv));
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub struct VisCameraUniform {
+    pub cam_pos: [f32; 4],
+    pub cam_right: [f32; 4],
+    pub cam_up: [f32; 4],
+    pub cam_forward: [f32; 4],
+    pub proj_params: [f32; 4],
+}
+
+pub struct VisBufferPass {
+    cam_buf: wgpu::Buffer,
+    bgl: wgpu::BindGroupLayout,
+    bg: Option<wgpu::BindGroup>,
+    pipeline: wgpu::RenderPipeline,
+}
+
+impl VisBufferPass {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let cam_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("e3d_vis_cam"),
+            contents: bytemuck::bytes_of(&VisCameraUniform::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("e3d_vis_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("e3d_vis_shader"),
+            source: wgpu::ShaderSource::Wgsl(WGSL_VIS_BUFFER.into()),
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("e3d_vis_pl"),
+            bind_group_layouts: &[&bgl],
+            immediate_size: 0,
+        });
+
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("e3d_vis_pipe"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_vis"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_vis"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba32Uint,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        Self {
+            cam_buf,
+            bgl,
+            bg: None,
+            pipeline,
+        }
+    }
+
+    pub fn rebind(
+        &mut self,
+        device: &wgpu::Device,
+        inst_buf: &wgpu::Buffer,
+        rt_pos_buf: &wgpu::Buffer,
+    ) {
+        self.bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("e3d_vis_bg"),
+            layout: &self.bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.cam_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: inst_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: rt_pos_buf.as_entire_binding(),
+                },
+            ],
+        }));
+    }
+
+    pub fn encode(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        vis_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        cam: &VisCameraUniform,
+        draw_spans: &[(u32, u32)],
+    ) {
+        let Some(bg) = &self.bg else {
+            return;
+        };
+        queue.write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(cam));
+        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("e3d_vis_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: vis_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: u32::MAX as f64,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rpass.set_pipeline(&self.pipeline);
+        rpass.set_bind_group(0, bg, &[]);
+        for &(inst_idx, tri_count) in draw_spans {
+            if tri_count > 0 {
+                rpass.draw(0..(tri_count * 3), inst_idx..(inst_idx + 1));
+            }
+        }
+    }
+}

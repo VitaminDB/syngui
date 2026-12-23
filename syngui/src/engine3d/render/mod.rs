@@ -1,5 +1,6 @@
 pub mod decals;
 pub mod denoiser;
+pub mod gbuffer;
 pub mod gpu_scene;
 pub mod particles;
 pub mod pathtracer;

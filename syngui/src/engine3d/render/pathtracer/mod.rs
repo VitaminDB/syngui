@@ -4,6 +4,7 @@ use crate::engine3d::math::Vec3;
 use crate::engine3d::physics::fluid_grid::{GpuFluidConfig, GpuFluidSolver};
 use crate::engine3d::post::{GpuPostUniform, PostProcessConfig, ToneMapMode};
 use crate::engine3d::render::denoiser::{DenoiserConfig, GpuDenoiseUniform};
+use crate::engine3d::render::gbuffer::{VisBufferPass, VisCameraUniform};
 use crate::engine3d::render::gpu_scene::{GpuCameraUniform, GpuSceneBuffers, GpuVolumeHeader};
 use crate::engine3d::render::particles::{GpuParticleSystem, ParticleSpawn};
 use crate::engine3d::render::shaders;
@@ -102,6 +103,10 @@ struct FrameTargets {
     prev_aov_motion_var: wgpu::Buffer,
     output_tex: wgpu::Texture,
     output_view: wgpu::TextureView,
+    _vis_tex: wgpu::Texture,
+    vis_view: wgpu::TextureView,
+    _depth_tex: wgpu::Texture,
+    depth_view: wgpu::TextureView,
     pt_target_bg: wgpu::BindGroup,
     dn_bgs: Vec<wgpu::BindGroup>,
     particle_bg_accum: wgpu::BindGroup,
@@ -126,6 +131,7 @@ pub struct Engine3dRenderer {
     post_bgl: wgpu::BindGroupLayout,
     scene_bg: wgpu::BindGroup,
     pt_pipeline: wgpu::ComputePipeline,
+    vis_pass: VisBufferPass,
     dn_pipeline: wgpu::ComputePipeline,
     post_pipeline: wgpu::ComputePipeline,
     particles: GpuParticleSystem,
@@ -238,6 +244,16 @@ impl Engine3dRenderer {
                 ro_storage(4),
                 ro_storage(5),
                 ro_storage(6),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -271,14 +287,19 @@ impl Engine3dRenderer {
             ],
         });
 
-        let pt_src = shaders::build_pathtrace_shader(hw_rt);
+        let hw_tmu = scene_buffers.hw_tmu.enabled;
+        let pt_src = shaders::build_pathtrace_shader(hw_rt, hw_tmu);
         let pt_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("e3d_pathtrace"),
             source: wgpu::ShaderSource::Wgsl(pt_src.into()),
         });
+        let mut pt_bgls: Vec<&wgpu::BindGroupLayout> = vec![&scene_bgl, &pt_target_bgl];
+        if let Some(tmu_bgl) = &scene_buffers.hw_tmu.bgl {
+            pt_bgls.push(tmu_bgl);
+        }
         let pt_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("e3d_pt_pl"),
-            bind_group_layouts: &[&scene_bgl, &pt_target_bgl],
+            bind_group_layouts: &pt_bgls,
             immediate_size: 0,
         });
         let pt_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -289,6 +310,9 @@ impl Engine3dRenderer {
             compilation_options: Default::default(),
             cache: None,
         });
+
+        let mut vis_pass = VisBufferPass::new(device);
+        vis_pass.rebind(device, &scene_buffers.inst_buf, &scene_buffers.hw_rt.rt_pos_buf);
 
         let dn_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("e3d_denoise"),
@@ -342,6 +366,7 @@ impl Engine3dRenderer {
             post_bgl,
             scene_bg,
             pt_pipeline,
+            vis_pass,
             dn_pipeline,
             post_pipeline,
             particles,
@@ -480,6 +505,38 @@ impl Engine3dRenderer {
         });
         let output_view = output_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
+        let vis_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("e3d_vis_tex"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Uint,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let vis_view = vis_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("e3d_vis_depth"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
         let pt_target_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("e3d_pt_target_bg"),
             layout: &self.pt_target_bgl,
@@ -496,6 +553,10 @@ impl Engine3dRenderer {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: prev_aov_motion_var.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&vis_view),
                 },
             ],
         });
@@ -588,6 +649,10 @@ impl Engine3dRenderer {
             prev_aov_motion_var,
             output_tex,
             output_view,
+            _vis_tex: vis_tex,
+            vis_view,
+            _depth_tex: depth_tex,
+            depth_view,
             pt_target_bg,
             dn_bgs,
             particle_bg_accum,
@@ -615,6 +680,11 @@ impl Engine3dRenderer {
         if rebind {
             self.scene_bg =
                 create_scene_bg(&gpu.device, &self.scene_bgl, &self.cam_buf, &self.scene_buffers);
+            self.vis_pass.rebind(
+                &gpu.device,
+                &self.scene_buffers.inst_buf,
+                &self.scene_buffers.hw_rt.rt_pos_buf,
+            );
         }
         if rebind || self.uploaded_skin_rev != meshes.skin_revision {
             self.gpu_skin_blas.sync_and_dispatch(
@@ -695,6 +765,13 @@ impl Engine3dRenderer {
             .split_screen_x
             .map(|x| (x.clamp(0.02, 0.98) * 10000.0).round() as u32)
             .unwrap_or(0);
+        let use_vis_buf = self.scene_buffers.hw_rt.enabled
+            && is_realtime
+            && !is_diag
+            && self.split_screen_x.is_none()
+            && self.quality.spp_per_frame <= 1
+            && !self.scene_buffers.draw_spans.is_empty();
+        let vis_buf_bit = if use_vis_buf { 0x4000_0000u32 } else { 0u32 };
         let opaque_shadow_bit = if !self.scene_buffers.has_transmissive {
             0x8000_0000u32
         } else {
@@ -766,7 +843,7 @@ impl Engine3dRenderer {
                 self.scene_buffers.decal_count,
                 self.particles.active_high_water,
                 self.shading.as_u32(),
-                (split_fp & 0x7FFF_FFFF) | opaque_shadow_bit,
+                (split_fp & 0x3FFF_FFFF) | vis_buf_bit | opaque_shadow_bit,
             ],
             sky_zenith: [sky_zenith.x, sky_zenith.y, sky_zenith.z, 0.0],
             sky_horizon: [sky_horizon.x, sky_horizon.y, sky_horizon.z, 0.0],
@@ -779,6 +856,26 @@ impl Engine3dRenderer {
         let wg_y = t.height.div_ceil(8);
         let px_buf_sz = (t.width as u64) * (t.height as u64) * 16;
 
+        if use_vis_buf {
+            let aspect = t.width as f32 / (t.height.max(1) as f32);
+            let half_w = half_h * aspect * cur_squeeze;
+            let vis_cam = VisCameraUniform {
+                cam_pos: [cur_pos[0], cur_pos[1], cur_pos[2], 0.0],
+                cam_right: [right.x, right.y, right.z, 0.0],
+                cam_up: [up.x, up.y, up.z, 0.0],
+                cam_forward: [fwd.x, fwd.y, fwd.z, 0.0],
+                proj_params: [half_w, half_h, scene.camera.near.max(0.01), scene.camera.far.max(10.0)],
+            };
+            self.vis_pass.encode(
+                &gpu.queue,
+                encoder,
+                &t.vis_view,
+                &t.depth_view,
+                &vis_cam,
+                &self.scene_buffers.draw_spans,
+            );
+        }
+
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("e3d_pathtrace_pass"),
@@ -787,6 +884,9 @@ impl Engine3dRenderer {
             pass.set_pipeline(&self.pt_pipeline);
             pass.set_bind_group(0, &self.scene_bg, &[]);
             pass.set_bind_group(1, &t.pt_target_bg, &[]);
+            if let Some(tmu_bg) = &self.scene_buffers.hw_tmu.bg {
+                pass.set_bind_group(2, tmu_bg, &[]);
+            }
             pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
 

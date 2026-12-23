@@ -5,8 +5,8 @@ pub mod post;
 pub mod sky_vol;
 pub mod trace;
 
-pub fn build_pathtrace_shader(hw_rt: bool) -> String {
-    let mut s = String::with_capacity(32768);
+pub fn build_pathtrace_shader(hw_rt: bool, hw_tmu: bool) -> String {
+    let mut s = String::with_capacity(36864);
     if hw_rt {
         s.push_str(intersect::WGSL_HW_RT_PREAMBLE);
     }
@@ -18,6 +18,12 @@ pub fn build_pathtrace_shader(hw_rt: bool) -> String {
         s.push_str(intersect::WGSL_TRACE_DISPATCH_HW);
     } else {
         s.push_str(intersect::WGSL_TRACE_DISPATCH_SW);
+    }
+    s.push('\n');
+    if hw_tmu {
+        s.push_str(intersect::WGSL_HW_TMU_SAMPLERS);
+    } else {
+        s.push_str(intersect::WGSL_SW_TMU_SAMPLERS);
     }
     s.push('\n');
     s.push_str(sky_vol::WGSL_SKY_AND_VOLUME);
