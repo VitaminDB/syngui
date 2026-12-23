@@ -283,22 +283,29 @@ fn fill_small_boundary_holes(v_pos: &mut Vec<[f64; 3]>, tris: &mut Vec<Tri>, max
 fn find_matching_uv(
     tris: &[Tri],
     vert_tris: &[Vec<u32>],
-    v: u32,
-    _chart: u8,
+    src: u32,
+    dst: u32,
     ref_uv: [f32; 2],
 ) -> Option<[f32; 2]> {
     let mut best: Option<([f32; 2], f32)> = None;
-    for &ti in &vert_tris[v as usize] {
+    for &ti in &vert_tris[src as usize] {
         let t = &tris[ti as usize];
         if !t.alive {
             continue;
         }
+        let mut uv_s = None;
+        let mut uv_d = None;
         for k in 0..3 {
-            if t.v[k] == v {
-                let d2 = uv_dist_sq(t.uv[k], ref_uv);
-                if d2 < 0.0025 && best.map_or(true, |b| d2 < b.1) {
-                    best = Some((t.uv[k], d2));
-                }
+            if t.v[k] == src {
+                uv_s = Some(t.uv[k]);
+            } else if t.v[k] == dst {
+                uv_d = Some(t.uv[k]);
+            }
+        }
+        if let (Some(us), Some(ud)) = (uv_s, uv_d) {
+            let d2 = uv_dist_sq(us, ref_uv);
+            if d2 < 1e-4 && best.map_or(true, |b| d2 < b.1) {
+                best = Some((ud, d2));
             }
         }
     }
@@ -321,7 +328,7 @@ fn can_collapse_uv(
         }
         for k in 0..3 {
             if t.v[k] == src {
-                if find_matching_uv(tris, vert_tris, dst, t.chart, t.uv[k]).is_none() {
+                if find_matching_uv(tris, vert_tris, src, dst, t.uv[k]).is_none() {
                     return false;
                 }
             }
@@ -768,7 +775,7 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
                 }
                 for k in 0..3 {
                     if t.v[k] == src {
-                        let Some(uv_d) = find_matching_uv(&tris, &vert_tris, dst, t.chart, t.uv[k])
+                        let Some(uv_d) = find_matching_uv(&tris, &vert_tris, src, dst, t.uv[k])
                         else {
                             uv_ok = false;
                             break;
@@ -797,7 +804,7 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
                     for k in 0..3 {
                         if t.v[k] == dst {
                             let Some(uv_s) =
-                                find_matching_uv(&tris, &vert_tris, src, t.chart, t.uv[k])
+                                find_matching_uv(&tris, &vert_tris, dst, src, t.uv[k])
                             else {
                                 uv_ok = false;
                                 break;
