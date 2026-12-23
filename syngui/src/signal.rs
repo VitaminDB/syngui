@@ -600,14 +600,13 @@ thread_local! {
     static RAW_MOTION: std::cell::RefCell<Option<Box<dyn FnMut(f64, f64)>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Запереть указатель в главном окне и скрыть его (pointer-constraints: `Locked`, если
-/// нельзя — `Confined`). Пока заперт, сырые смещения мыши (relative-pointer, без
-/// ускорения) идут в [`on_raw_motion`]; кнопки и колесо — обычными событиями.
-/// `false` — вернуть как было. Снимается сама при потере окном фокуса.
 #[cfg(feature = "winit")]
 pub fn set_pointer_lock(on: bool) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     {
+        if POINTER_LOCKED.load(std::sync::atomic::Ordering::SeqCst) == on {
+            return Ok(());
+        }
         let window = primary_window().ok_or("окна ещё нет")?;
         let win = window.winit_window();
         use winit::window::CursorGrabMode;

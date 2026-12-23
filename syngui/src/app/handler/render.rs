@@ -23,11 +23,13 @@ pub(in crate::app) fn parse_theme_bg(ss: &crate::mss::StyleSheet) -> Option<crat
 
 impl AppHandler {
     pub(in crate::app) fn update_cursor(&mut self) {
+        if crate::signal::pointer_locked() {
+            return;
+        }
         let new_cursor = self.win.tree.cursor_request.unwrap_or(CursorIcon::Default);
         if new_cursor != self.win.current_cursor {
             self.win.current_cursor = new_cursor;
             self.win.custom_cursor_applied = None;
-            // Свой указатель ставится в about_to_wait (нужен цикл событий winit).
             if !matches!(new_cursor, CursorIcon::Custom(_)) {
                 if let Some(window) = &self.win.window {
                     window.set_cursor_icon(Self::map_cursor_icon(new_cursor));
