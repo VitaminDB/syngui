@@ -257,14 +257,15 @@ impl LineChartElement {
         let widths: Vec<f32> = domains
             .iter()
             .zip(&self.y_axes)
-            .map(|(&(min, max), axis)| {
-                axis::estimate_y_axis_width(
-                    axis,
-                    min,
-                    max,
-                    axis_font_size,
-                    self.text_measure.as_ref(),
-                )
+            .enumerate()
+            .map(|(i, (&(min, max), axis))| {
+                let measure = self.text_measure.as_ref();
+                if i == 0 {
+                    axis::estimate_y_axis_width(axis, min, max, axis_font_size, measure)
+                } else {
+                    let domain = (min, max);
+                    axis::right_axis_width(axis, domain, axis_font_size, title_font_size, measure)
+                }
             })
             .collect();
         let y_axis_w = widths[0];

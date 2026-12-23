@@ -207,6 +207,30 @@ pub fn render_right_axis(
         );
         list.push_text(&label, rect, color, colors.axis_font_size);
     }
+    if let Some(title) = &config.title {
+        let height = colors.title_font_size + 4.0;
+        let rect = Rect::new(
+            Point::new(x + 4.0, plot.origin.y - height),
+            Size::new(width - 4.0, height),
+        );
+        let color = config.color.unwrap_or(colors.title_color);
+        list.push_text(title, rect, color, colors.title_font_size);
+    }
+}
+
+/// Ширина правой оси: подписи делений и название, если оно длиннее.
+pub fn right_axis_width(
+    config: &AxisConfig,
+    domain: (f64, f64),
+    font_size: f32,
+    title_font_size: f32,
+    text_measure: Option<&Arc<dyn TextMeasure>>,
+) -> f32 {
+    let labels = estimate_y_axis_width(config, domain.0, domain.1, font_size, text_measure);
+    let title = config.title.as_ref().map_or(0.0, |title| {
+        estimate_text_width(title, title_font_size, text_measure) + 8.0
+    });
+    labels.max(title)
 }
 
 pub fn estimate_y_axis_width(
@@ -225,4 +249,17 @@ pub fn estimate_y_axis_width(
         .map(|(_, label)| estimate_text_width(label, font_size, text_measure))
         .fold(0.0, f32::max);
     (max_w + 8.0).max(30.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_title_widens_the_right_axis() {
+        let width = |axis: AxisConfig| right_axis_width(&axis, (0.0, 1.0), 11.0, 14.0, None);
+        let plain = width(AxisConfig::new());
+        assert!(width(AxisConfig::new().title("Удельный расход, м³/ч")) > plain);
+        assert_eq!(width(AxisConfig::new().title("%")), plain);
+    }
 }
