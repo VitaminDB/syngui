@@ -1,7 +1,7 @@
 //! `org.freedesktop.Notifications`: команды — в одном потоке, сигналы
 //! (щелчок, закрытие) — в другом, на одном соединении.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -20,9 +20,37 @@ struct Shown {
     on_open: OnOpen,
 }
 
-type Board = Arc<Mutex<HashMap<String, Shown>>>;
+/// Оболочка вправе прислать «закрыто» раньше «нажато» того же щелчка,
+/// поэтому обработчики недавно закрытых уведомлений ещё хранятся.
+#[derive(Default)]
+struct Notices {
+    shown: HashMap<String, Shown>,
+    closed: VecDeque<Shown>,
+}
 
-fn lock(board: &Board) -> MutexGuard<'_, HashMap<String, Shown>> {
+const REMEMBER_CLOSED: usize = 16;
+
+impl Notices {
+    fn close(&mut self, id: u32) {
+        let tag = self.shown.iter().find(|(_, shown)| shown.id == id);
+        let Some(tag) = tag.map(|(tag, _)| tag.clone()) else {
+            return;
+        };
+        self.closed.extend(self.shown.remove(&tag));
+        if self.closed.len() > REMEMBER_CLOSED {
+            self.closed.pop_front();
+        }
+    }
+
+    fn handler(&self, id: u32) -> Option<&OnOpen> {
+        let mut all = self.shown.values().chain(&self.closed);
+        all.find(|shown| shown.id == id).map(|shown| &shown.on_open)
+    }
+}
+
+type Board = Arc<Mutex<Notices>>;
+
+fn lock(board: &Board) -> MutexGuard<'_, Notices> {
     board.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -58,7 +86,7 @@ pub fn start(app: App) -> Option<Sender<Command>> {
         for command in queue {
             let done = match command {
                 Command::Show(notice, on_open) => show(&proxy, &app, &board, notice, on_open),
-                Command::Withdraw(tag) => match lock(&board).remove(&tag) {
+                Command::Withdraw(tag) => match lock(&board).shown.remove(&tag) {
                     Some(shown) => proxy.call("CloseNotification", &(shown.id,)),
                     None => Ok(()),
                 },
@@ -105,7 +133,7 @@ fn show(
     }
     let actions = ["default", app.open_label.as_str()];
     let mut board = lock(board);
-    let replaced = board.get(&notice.tag).map_or(0, |shown| shown.id);
+    let replaced = board.shown.get(&notice.tag).map_or(0, |shown| shown.id);
     let id: u32 = proxy.call(
         "Notify",
         &(
@@ -119,7 +147,7 @@ fn show(
             timeout,
         ),
     )?;
-    board.insert(notice.tag, Shown { id, on_open });
+    board.shown.insert(notice.tag, Shown { id, on_open });
     Ok(())
 }
 
@@ -133,13 +161,13 @@ fn listen(board: &Board, message: &zbus::Message) {
             let Ok((id, _)) = message.body().deserialize::<(u32, String)>() else {
                 return;
             };
-            if let Some(shown) = lock(board).values().find(|shown| shown.id == id) {
-                opened(&shown.on_open);
+            if let Some(on_open) = lock(board).handler(id) {
+                opened(on_open);
             }
         }
         "NotificationClosed" => {
             if let Ok((id, _)) = message.body().deserialize::<(u32, u32)>() {
-                lock(board).retain(|_, shown| shown.id != id);
+                lock(board).close(id);
             }
         }
         _ => {}
@@ -148,6 +176,23 @@ fn listen(board: &Board, message: &zbus::Message) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_is_accepted_even_after_the_notice_is_closed() {
+        let mut notices = Notices::default();
+        for id in 0..40u32 {
+            let on_open: OnOpen = Arc::new(|| {});
+            notices.shown.insert(id.to_string(), Shown { id, on_open });
+            assert!(notices.handler(id).is_some());
+            notices.close(id);
+            assert!(notices.shown.is_empty());
+            assert!(notices.handler(id).is_some());
+        }
+        assert!(notices.handler(0).is_none());
+        assert_eq!(notices.closed.len(), REMEMBER_CLOSED);
+    }
+
     #[test]
     fn data_does_not_become_markup() {
         assert_eq!(super::escaped("T1 < 5 & <b>"), "T1 &lt; 5 &amp; &lt;b&gt;");
