@@ -116,21 +116,14 @@ fn resolve_material(
     }
     if is_primary && m.tex_indices.z >= 0 {
         let rm = sample_tex_aniso(m.tex_indices.z, uv, hit, rd, cone_rad, false);
+        *out_ao = min(*out_ao, clamp(rm.x, 0.08, 1.0));
         m.roughness_ior_trans_abbe = vec4<f32>(
-            max(rm.x, 0.02),
+            clamp(rm.y, 0.02, 1.0),
             m.roughness_ior_trans_abbe.y,
             m.roughness_ior_trans_abbe.z,
             m.roughness_ior_trans_abbe.w,
         );
-        m.base_color_metallic = vec4<f32>(m.base_color_metallic.xyz, rm.y);
-        if m.clearcoat_params.x > 0.001 {
-            m.clearcoat_params = vec4<f32>(
-                rm.z,
-                m.clearcoat_params.y,
-                m.clearcoat_params.z,
-                m.clearcoat_params.w,
-            );
-        }
+        m.base_color_metallic = vec4<f32>(m.base_color_metallic.xyz, clamp(rm.z, 0.0, 1.0));
     }
     if is_primary && m.tex_indices2.x >= 0 {
         *out_ao = clamp(sample_tex_trilinear(m.tex_indices2.x, uv, base_lod, false).x, 0.08, 1.0);
@@ -896,10 +889,10 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let ty = clamp(y0 + offs[ti].y, 0, i32(height) - 1);
                     let pidx = u32(ty) * width + u32(tx);
                     let pnd = prev_aov_normal_depth[pidx];
-                    let norm_thr = select(0.80, 0.62, first_depth < 1.2);
+                    let norm_thr = select(0.84, 0.68, first_depth < 1.2);
                     let norm_ok = dot(pnd.xyz, first_normal) > norm_thr;
                     let depth_diff = abs(pnd.w - first_prev_depth) / max(first_prev_depth, 0.25);
-                    let depth_ok = depth_diff < 0.085;
+                    let depth_ok = depth_diff < 0.032;
                     let pc = prev_accum_radiance[pidx];
                     if norm_ok && depth_ok && pc.w > 0.5 {
                         let w = bws[ti];

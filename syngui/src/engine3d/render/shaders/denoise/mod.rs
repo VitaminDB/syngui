@@ -82,8 +82,8 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
         var nb_max = vec3<f32>(-1e6);
         var nb_sum = vec3<f32>(0.0);
         var nb_cnt = 0.0;
-        let d_tol = select(max(center_d * 0.08, 0.08), max(center_d * 0.045, 0.035), center_c.w < 4.0);
-        let n_tol = select(0.72, 0.32, center_c.w < 4.0);
+        let d_tol = select(max(center_d * 0.035, 0.035), max(center_d * 0.025, 0.025), center_c.w < 4.0);
+        let n_tol = select(0.76, 0.42, center_c.w < 4.0);
         for (var oy = -1; oy <= 1; oy += 1) {
             for (var ox = -1; ox <= 1; ox += 1) {
                 if ox == 0 && oy == 0 {
