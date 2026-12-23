@@ -87,48 +87,62 @@ pub fn compute_ticks(min: f64, max: f64, desired_count: usize) -> Vec<f64> {
 }
 
 pub fn data_extent(series: &[super::types::Series], visible: &[bool]) -> (f64, f64, f64, f64) {
-    let mut x_min = f64::INFINITY;
-    let mut x_max = f64::NEG_INFINITY;
-    let mut y_min = f64::INFINITY;
-    let mut y_max = f64::NEG_INFINITY;
-
-    for (i, s) in series.iter().enumerate() {
-        if i < visible.len() && !visible[i] {
-            continue;
-        }
-        for dp in &s.data {
-            x_min = x_min.min(dp.x);
-            x_max = x_max.max(dp.x);
-            y_min = y_min.min(dp.y);
-            y_max = y_max.max(dp.y);
-        }
-    }
-
-    if x_min > x_max {
-        return (0.0, 1.0, 0.0, 1.0);
-    }
-
-    let y_range = y_max - y_min;
-    if y_range.abs() < 1e-12 {
-        let pad = if y_min.abs() < 1e-12 {
-            1.0
-        } else {
-            y_min.abs() * 0.1
-        };
-        y_min -= pad;
-        y_max += pad;
-    } else {
-        let padding = y_range * 0.05;
-        y_min -= padding;
-        y_max += padding;
-    }
-
+    let shown = |i: usize| visible.get(i).copied().unwrap_or(true);
+    let points = series
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| shown(*i))
+        .flat_map(|(_, s)| &s.data);
+    let (mut x_min, mut x_max) = span(points.map(|p| p.x)).unwrap_or((0.0, 1.0));
+    let (y_min, y_max) = axis_extent(series, visible, None);
     if (x_max - x_min).abs() < 1e-12 {
         x_min -= 1.0;
         x_max += 1.0;
     }
-
     (x_min, x_max, y_min, y_max)
+}
+
+fn span(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
+    values
+        .filter(|v| v.is_finite())
+        .fold(None, |range, v| match range {
+            None => Some((v, v)),
+            Some((min, max)) => Some((v.min(min), v.max(max))),
+        })
+}
+
+/// Пределы Y с полями: по рядам одной оси или по всем (`None`).
+pub fn axis_extent(
+    series: &[super::types::Series],
+    visible: &[bool],
+    axis: Option<usize>,
+) -> (f64, f64) {
+    let values = series
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| {
+            visible.get(*i).copied().unwrap_or(true) && axis.is_none_or(|a| a == s.axis)
+        })
+        .flat_map(|(_, s)| s.data.iter().map(|p| p.y));
+    let Some((min, max)) = span(values) else {
+        return (0.0, 1.0);
+    };
+    let range = max - min;
+    let pad = if range.abs() >= 1e-12 {
+        range * 0.05
+    } else if min.abs() < 1e-12 {
+        1.0
+    } else {
+        min.abs() * 0.1
+    };
+    (min - pad, max + pad)
+}
+
+/// Непрерывные участки линии между разрывами.
+pub fn runs(points: &[(f32, f32)]) -> impl Iterator<Item = &[(f32, f32)]> {
+    points
+        .split(|(_, y)| !y.is_finite())
+        .filter(|run| !run.is_empty())
 }
 
 pub fn catmull_rom_to_bezier(
@@ -277,6 +291,17 @@ pub fn nearest_point_index(data: &[DataPoint], target_x: f64) -> Option<usize> {
     }
 }
 
+/// Ближайшая по X точка с данными; разрывы пропускаются.
+pub fn nearest_solid_index(data: &[DataPoint], target_x: f64) -> Option<usize> {
+    let start = nearest_point_index(data, target_x)?;
+    let distance = |i: &usize| (data[*i].x - target_x).abs();
+    let left = (0..=start).rev().find(|i| !data[*i].is_gap());
+    let right = (start..data.len()).find(|i| !data[*i].is_gap());
+    left.into_iter()
+        .chain(right)
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+}
+
 pub fn polar_to_cartesian(cx: f32, cy: f32, r: f32, angle_rad: f32) -> (f32, f32) {
     (cx + r * angle_rad.cos(), cy - r * angle_rad.sin())
 }
@@ -310,6 +335,31 @@ mod tests {
         assert!((scale.map(0.0) - 0.0).abs() < 1e-4);
         assert!((scale.map(50.0) - 250.0).abs() < 1e-4);
         assert!((scale.map(100.0) - 500.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn gaps_split_the_line_and_do_not_spoil_the_extent() {
+        let nan = f32::NAN;
+        let points = [(0.0, 1.0), (1.0, 2.0), (2.0, nan), (3.0, nan), (4.0, 5.0)];
+        let lengths: Vec<_> = runs(&points).map(<[_]>::len).collect();
+        assert_eq!(lengths, [2, 1]);
+
+        let series = [
+            super::super::types::Series::new("a").data([
+                DataPoint::new(0.0, 10.0),
+                DataPoint::gap(1.0),
+                DataPoint::gap(2.0),
+                DataPoint::new(5.0, 20.0),
+            ]),
+            super::super::types::Series::new("b")
+                .axis(1)
+                .data([(0.0, 0.0), (9.0, 1.0)]),
+        ];
+        assert_eq!(axis_extent(&series, &[true, true], Some(0)), (9.5, 20.5));
+        assert_eq!(axis_extent(&series, &[true, true], Some(1)), (-0.05, 1.05));
+        assert_eq!(data_extent(&series, &[true, false]).1, 5.0);
+        assert_eq!(nearest_solid_index(&series[0].data, 1.0), Some(0));
+        assert_eq!(nearest_solid_index(&series[0].data, 2.6), Some(3));
     }
 
     #[test]

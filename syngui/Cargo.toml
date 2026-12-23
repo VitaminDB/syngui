@@ -570,6 +570,11 @@ path = "probes/calendar_shot.rs"
 required-features = ["image"]
 
 [[example]]
+name = "chart_shot"
+path = "probes/chart_shot.rs"
+required-features = ["image"]
+
+[[example]]
 name = "text_fx_shot"
 path = "probes/text_fx_shot.rs"
 required-features = ["image"]

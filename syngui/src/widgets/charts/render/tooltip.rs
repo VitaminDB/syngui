@@ -4,8 +4,8 @@ use crate::widget::context::TextMeasure;
 
 use std::sync::Arc;
 
-use crate::widgets::charts::math::LinearScale;
-use crate::widgets::charts::types::Series;
+use crate::widgets::charts::math::nearest_point_index;
+use crate::widgets::charts::types::{AxisConfig, Series};
 
 use super::estimate_text_width;
 
@@ -36,62 +36,35 @@ pub fn render_tooltip(
     visibility: &[f32],
     hover_point: (usize, usize),
     shared: bool,
-    _x_scale: &LinearScale,
-    _y_scale: &LinearScale,
     opacity: f32,
     colors: &TooltipColors,
-    x_format: &Option<std::sync::Arc<dyn Fn(f64) -> String + Send + Sync>>,
-    y_format: &Option<std::sync::Arc<dyn Fn(f64) -> String + Send + Sync>>,
+    x_axis: &AxisConfig,
+    y_axes: &[AxisConfig],
     text_measure: Option<&Arc<dyn TextMeasure>>,
 ) {
     if opacity < 0.01 {
         return;
     }
 
-    let (_si, pi) = hover_point;
-
-    let mut lines: Vec<(String, Color)> = Vec::new();
-
-    if let Some(dp) = series.get(_si).and_then(|s| s.data.get(pi)) {
-        let x_label = if let Some(ref fmt) = x_format {
-            fmt(dp.x)
-        } else {
-            crate::widgets::charts::math::format_tick_value(dp.x)
-        };
-        lines.push((x_label, colors.text_color));
-    }
-
-    if shared {
-        for (i, s) in series.iter().enumerate() {
-            if i < visibility.len() && visibility[i] < 0.01 {
-                continue;
-            }
-            if let Some(dp) = s.data.get(pi) {
-                let y_label = if let Some(ref fmt) = y_format {
-                    fmt(dp.y)
-                } else {
-                    crate::widgets::charts::math::format_tick_value(dp.y)
-                };
-                let color = resolved_colors.get(i).copied().unwrap_or(Color::WHITE);
-                lines.push((format!("{}: {}", s.name, y_label), color));
-            }
-        }
-    } else {
-        if let Some(s) = series.get(_si) {
-            if let Some(dp) = s.data.get(pi) {
-                let y_label = if let Some(ref fmt) = y_format {
-                    fmt(dp.y)
-                } else {
-                    crate::widgets::charts::math::format_tick_value(dp.y)
-                };
-                let color = resolved_colors.get(_si).copied().unwrap_or(Color::WHITE);
-                lines.push((format!("{}: {}", s.name, y_label), color));
-            }
-        }
-    }
-
-    if lines.is_empty() {
+    let (hovered, index) = hover_point;
+    let Some(point) = series.get(hovered).and_then(|s| s.data.get(index)) else {
         return;
+    };
+    let mut lines = vec![(x_axis.value_label(point.x), colors.text_color)];
+    for (i, s) in series.iter().enumerate() {
+        let hidden = visibility.get(i).is_some_and(|v| *v < 0.01);
+        if hidden || (!shared && i != hovered) {
+            continue;
+        }
+        let Some(own) = nearest_point_index(&s.data, point.x).map(|n| s.data[n]) else {
+            continue;
+        };
+        let label = match y_axes.get(s.axis).or(y_axes.first()) {
+            Some(axis) if !own.is_gap() => axis.value_label(own.y),
+            _ => "—".to_string(),
+        };
+        let color = resolved_colors.get(i).copied().unwrap_or(Color::WHITE);
+        lines.push((format!("{}: {label}", s.name), color));
     }
 
     let line_height = colors.font_size + 4.0;
@@ -147,13 +120,6 @@ pub fn render_tooltip(
         };
         list.push_text(text, text_rect, text_color, colors.font_size);
         text_y += line_height;
-    }
-
-    if let Some(s) = series.get(_si) {
-        if let Some(dp) = s.data.get(pi) {
-            let crosshair_x = chart_bounds.origin.x + (chart_bounds.size.width * 0.0);
-            let _ = (dp, crosshair_x);
-        }
     }
 }
 

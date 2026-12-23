@@ -1,6 +1,9 @@
 use crate::core::{Color, Rect};
 use std::sync::Arc;
 
+use super::math::{compute_ticks, format_tick_value};
+use super::time_axis::{time_full_label, time_step, time_tick_label, time_ticks};
+
 #[derive(Debug, Clone, Copy)]
 pub struct DataPoint {
     pub x: f64,
@@ -10,6 +13,15 @@ pub struct DataPoint {
 impl DataPoint {
     pub fn new(x: f64, y: f64) -> Self {
         Self { x, y }
+    }
+
+    /// Разрыв: линия здесь прерывается, а не соединяет соседние точки.
+    pub fn gap(x: f64) -> Self {
+        Self { x, y: f64::NAN }
+    }
+
+    pub fn is_gap(&self) -> bool {
+        !self.y.is_finite()
     }
 }
 
@@ -157,6 +169,8 @@ pub struct Series {
     pub name: String,
     pub data: Vec<DataPoint>,
     pub style: SeriesStyle,
+    /// Номер оси Y: 0 — левая, дальше — оси из `LineChart::extra_y_axis`.
+    pub axis: usize,
 }
 
 impl Series {
@@ -165,7 +179,13 @@ impl Series {
             name: name.into(),
             data: Vec::new(),
             style: SeriesStyle::default(),
+            axis: 0,
         }
+    }
+
+    pub fn axis(mut self, axis: usize) -> Self {
+        self.axis = axis;
+        self
     }
 
     pub fn data(mut self, data: impl IntoIterator<Item = impl Into<DataPoint>>) -> Self {
@@ -237,6 +257,16 @@ impl Series {
     }
 }
 
+/// Шкала оси: обычные числа или время в секундах Unix.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AxisScale {
+    #[default]
+    Linear,
+    Time {
+        utc_offset: i32,
+    },
+}
+
 #[derive(Clone)]
 pub struct AxisConfig {
     pub title: Option<String>,
@@ -248,6 +278,8 @@ pub struct AxisConfig {
     pub show_axis_line: bool,
     pub show_labels: bool,
     pub inverse: bool,
+    pub scale: AxisScale,
+    pub color: Option<Color>,
 }
 
 impl Default for AxisConfig {
@@ -262,6 +294,8 @@ impl Default for AxisConfig {
             show_axis_line: true,
             show_labels: true,
             inverse: false,
+            scale: AxisScale::Linear,
+            color: None,
         }
     }
 }
@@ -326,6 +360,48 @@ impl AxisConfig {
         self
     }
 
+    /// Ось времени: значения — секунды Unix, `utc_offset` — смещение местного
+    /// времени в секундах. Деления встают на круглые местные часы и даты.
+    pub fn time(mut self, utc_offset: i32) -> Self {
+        self.scale = AxisScale::Time { utc_offset };
+        self
+    }
+
+    /// Цвет подписей и линии оси — чтобы связать её со своими рядами.
+    pub fn color(mut self, color: impl Into<Color>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
+
+    pub(crate) fn ticks(&self, min: f64, max: f64) -> Vec<(f64, String)> {
+        let ticks = match self.scale {
+            AxisScale::Linear => compute_ticks(min, max, self.tick_count),
+            AxisScale::Time { utc_offset } => time_ticks(min, max, self.tick_count, utc_offset),
+        };
+        let step = time_step(min, max, self.tick_count);
+        ticks
+            .into_iter()
+            .map(|tick| {
+                let label = match (&self.format_fn, self.scale) {
+                    (Some(format), _) => format(tick),
+                    (None, AxisScale::Linear) => format_tick_value(tick),
+                    (None, AxisScale::Time { utc_offset }) => {
+                        time_tick_label(tick, step, utc_offset)
+                    }
+                };
+                (tick, label)
+            })
+            .collect()
+    }
+
+    pub(crate) fn value_label(&self, value: f64) -> String {
+        match (&self.format_fn, self.scale) {
+            (Some(format), _) => format(value),
+            (None, AxisScale::Linear) => format_tick_value(value),
+            (None, AxisScale::Time { utc_offset }) => time_full_label(value, utc_offset),
+        }
+    }
+
     pub fn inverse(mut self, inv: bool) -> Self {
         self.inverse = inv;
         self
@@ -376,6 +452,9 @@ impl LegendConfig {
 pub struct TooltipConfig {
     pub enabled: bool,
     pub shared: bool,
+    /// Подсказка следует за указателем по всей ширине графика, а не только
+    /// рядом с точкой.
+    pub track: bool,
 }
 
 impl Default for TooltipConfig {
@@ -383,6 +462,7 @@ impl Default for TooltipConfig {
         Self {
             enabled: true,
             shared: true,
+            track: false,
         }
     }
 }
@@ -392,6 +472,15 @@ impl TooltipConfig {
         Self {
             enabled,
             shared: true,
+            track: false,
+        }
+    }
+
+    pub fn tracking() -> Self {
+        Self {
+            enabled: true,
+            shared: true,
+            track: true,
         }
     }
 
@@ -399,6 +488,7 @@ impl TooltipConfig {
         Self {
             enabled: false,
             shared: false,
+            track: false,
         }
     }
 }

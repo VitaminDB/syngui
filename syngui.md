@@ -1209,6 +1209,10 @@ HeatOverlay::new().points(vec![HeatPoint::new(lat, lng, 71.5)]).viewport(vp)
 
 ```rust
 LineChart::new().series(Series::new(..)).x_axis(AxisConfig::..).y_axis(..)
+// тренд: DataPoint::gap(x) рвёт линию, x — секунды Unix, вторая ось Y справа, окно ведёт хозяин
+LineChart::new().series(Series::new("P").axis(1).data(..)).x_axis(AxisConfig::new().time(18000).min(a).max(b))
+    .extra_y_axis(AxisConfig::new().color(c)).tooltip_config(TooltipConfig::tracking())
+    .zoom(true).on_view_change(|from, to| ..)
     .legend(LegendPosition::Top).tooltip(true).animate(true).zoom(true)
     .title("…").mark_lines(&[0.0]).size(600.0, 320.0).on_point_click(..)
 BarChart / PieChart / RadarChart / GaugeChart — аналогично.

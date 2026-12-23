@@ -5,7 +5,7 @@ use crate::widget::context::TextMeasure;
 
 use std::sync::Arc;
 
-use crate::widgets::charts::math::{compute_ticks, format_tick_value, LinearScale};
+use crate::widgets::charts::math::LinearScale;
 use crate::widgets::charts::types::{AxisConfig, ChartLayout};
 
 use super::estimate_text_width;
@@ -40,14 +40,14 @@ pub fn render_x_axis(
     scale: &LinearScale,
     colors: &AxisColors,
 ) {
-    let ticks = compute_ticks(scale.domain.0, scale.domain.1, config.tick_count);
+    let ticks = config.ticks(scale.domain.0, scale.domain.1);
     let plot = &layout.plot_rect;
 
     if config.show_grid {
         ctx.save();
         ctx.set_color(colors.grid_color);
         ctx.set_stroke_width(1.0);
-        for &tick_val in &ticks {
+        for &(tick_val, _) in &ticks {
             let x = scale.map(tick_val);
             if x >= 0.0 && x <= plot.size.width {
                 ctx.draw_line(x, 0.0, x, plot.size.height);
@@ -66,30 +66,19 @@ pub fn render_x_axis(
     }
 
     let label_y = plot.origin.y + plot.size.height + 4.0;
-    for &tick_val in ticks.iter().filter(|_| config.show_labels) {
-        let x = scale.map(tick_val);
+    for (tick_val, label) in ticks.iter().filter(|_| config.show_labels) {
+        let x = scale.map(*tick_val);
         let abs_x = plot.origin.x + x;
 
         if x < -10.0 || x > plot.size.width + 10.0 {
             continue;
         }
 
-        let label = if let Some(ref fmt) = config.format_fn {
-            fmt(tick_val)
-        } else {
-            format_tick_value(tick_val)
-        };
-
         let label_rect = Rect::new(
             Point::new(abs_x - 30.0, label_y),
             Size::new(60.0, colors.axis_font_size + 4.0),
         );
-        list.push_text_centered(
-            &label,
-            label_rect,
-            colors.label_color,
-            colors.axis_font_size,
-        );
+        list.push_text_centered(label, label_rect, colors.label_color, colors.axis_font_size);
     }
 
     if let Some(ref title) = config.title {
@@ -115,14 +104,14 @@ pub fn render_y_axis(
     scale: &LinearScale,
     colors: &AxisColors,
 ) {
-    let ticks = compute_ticks(scale.domain.0, scale.domain.1, config.tick_count);
+    let ticks = config.ticks(scale.domain.0, scale.domain.1);
     let plot = &layout.plot_rect;
 
     if config.show_grid {
         ctx.save();
         ctx.set_color(colors.grid_color);
         ctx.set_stroke_width(1.0);
-        for &tick_val in &ticks {
+        for &(tick_val, _) in &ticks {
             let y = scale.map(tick_val);
             if y >= 0.0 && y <= plot.size.height {
                 ctx.draw_line(0.0, y, plot.size.width, y);
@@ -136,23 +125,21 @@ pub fn render_y_axis(
             Point::new(plot.origin.x - 1.0, plot.origin.y),
             Size::new(1.0, plot.size.height),
         );
-        list.push_rect(line_rect, colors.axis_color, [0.0; 4]);
+        list.push_rect(
+            line_rect,
+            config.color.unwrap_or(colors.axis_color),
+            [0.0; 4],
+        );
     }
 
     let label_x = plot.origin.x - 4.0;
-    for &tick_val in ticks.iter().filter(|_| config.show_labels) {
-        let y = scale.map(tick_val);
+    for (tick_val, label) in ticks.iter().filter(|_| config.show_labels) {
+        let y = scale.map(*tick_val);
         let abs_y = plot.origin.y + y;
 
         if y < -10.0 || y > plot.size.height + 10.0 {
             continue;
         }
-
-        let label = if let Some(ref fmt) = config.format_fn {
-            fmt(tick_val)
-        } else {
-            format_tick_value(tick_val)
-        };
 
         let label_width = 50.0;
         let label_rect = Rect::new(
@@ -160,9 +147,9 @@ pub fn render_y_axis(
             Size::new(label_width, colors.axis_font_size + 2.0),
         );
         list.push_text_aligned(
-            &label,
+            label,
             label_rect,
-            colors.label_color,
+            config.color.unwrap_or(colors.label_color),
             colors.axis_font_size,
             crate::mss::TextAlign::RIGHT,
             crate::mss::TextDecoration::None,
@@ -187,6 +174,41 @@ pub fn render_y_axis(
     }
 }
 
+/// Дополнительная ось Y справа от графика; `x` — её линия на экране.
+pub fn render_right_axis(
+    list: &mut DisplayList,
+    layout: &ChartLayout,
+    config: &AxisConfig,
+    scale: &LinearScale,
+    colors: &AxisColors,
+    x: f32,
+    width: f32,
+) {
+    let plot = &layout.plot_rect;
+    let color = config.color.unwrap_or(colors.label_color);
+    if config.show_axis_line {
+        let line = Rect::new(
+            Point::new(x, plot.origin.y),
+            Size::new(1.0, plot.size.height),
+        );
+        list.push_rect(line, config.color.unwrap_or(colors.axis_color), [0.0; 4]);
+    }
+    if !config.show_labels {
+        return;
+    }
+    for (tick, label) in config.ticks(scale.domain.0, scale.domain.1) {
+        let y = scale.map(tick);
+        if y < 0.0 || y > plot.size.height {
+            continue;
+        }
+        let rect = Rect::new(
+            Point::new(x + 4.0, plot.origin.y + y - colors.axis_font_size * 0.5),
+            Size::new(width - 4.0, colors.axis_font_size + 2.0),
+        );
+        list.push_text(&label, rect, color, colors.axis_font_size);
+    }
+}
+
 pub fn estimate_y_axis_width(
     config: &AxisConfig,
     y_min: f64,
@@ -197,15 +219,10 @@ pub fn estimate_y_axis_width(
     if !config.show_labels {
         return 0.0;
     }
-    let ticks = compute_ticks(y_min, y_max, config.tick_count);
-    let mut max_w: f32 = 0.0;
-    for tick in &ticks {
-        let label = if let Some(ref fmt) = config.format_fn {
-            fmt(*tick)
-        } else {
-            format_tick_value(*tick)
-        };
-        max_w = max_w.max(estimate_text_width(&label, font_size, text_measure));
-    }
+    let max_w = config
+        .ticks(y_min, y_max)
+        .iter()
+        .map(|(_, label)| estimate_text_width(label, font_size, text_measure))
+        .fold(0.0, f32::max);
     (max_w + 8.0).max(30.0)
 }

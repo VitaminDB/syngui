@@ -12,6 +12,7 @@ pub struct LineChart {
     pub(super) series: Vec<Series>,
     pub(super) x_axis: AxisConfig,
     pub(super) y_axis: AxisConfig,
+    pub(super) extra_y_axes: Vec<AxisConfig>,
     pub(super) legend: LegendConfig,
     pub(super) tooltip: TooltipConfig,
     pub(super) animate: bool,
@@ -22,6 +23,7 @@ pub struct LineChart {
     pub(super) mark_lines: Vec<MarkLine>,
     pub(super) classes: Vec<String>,
     pub(super) on_point_click: Option<Arc<Mutex<dyn FnMut(usize, usize, &DataPoint) + Send>>>,
+    pub(super) on_view_change: Option<Arc<Mutex<dyn FnMut(f64, f64) + Send>>>,
 }
 
 impl LineChart {
@@ -30,6 +32,7 @@ impl LineChart {
             series: Vec::new(),
             x_axis: AxisConfig::default(),
             y_axis: AxisConfig::default(),
+            extra_y_axes: Vec::new(),
             legend: LegendConfig::default(),
             tooltip: TooltipConfig::default(),
             animate: true,
@@ -40,6 +43,7 @@ impl LineChart {
             mark_lines: Vec::new(),
             classes: Vec::new(),
             on_point_click: None,
+            on_view_change: None,
         }
     }
 
@@ -56,6 +60,20 @@ impl LineChart {
     pub fn y_axis(mut self, config: AxisConfig) -> Self {
         self.y_axis = config;
         self
+    }
+
+    /// Ещё одна ось Y справа. Ряд привязывается к ней через `Series::axis`:
+    /// первая добавленная ось — 1, следующая — 2.
+    pub fn extra_y_axis(mut self, config: AxisConfig) -> Self {
+        self.extra_y_axes.push(config);
+        self
+    }
+
+    pub(super) fn y_axes(&self) -> Vec<AxisConfig> {
+        std::iter::once(&self.y_axis)
+            .chain(&self.extra_y_axes)
+            .cloned()
+            .collect()
     }
 
     pub fn legend(mut self, position: LegendPosition) -> Self {
@@ -126,6 +144,15 @@ impl LineChart {
         f: impl FnMut(usize, usize, &DataPoint) + Send + 'static,
     ) -> Self {
         self.on_point_click = Some(Arc::new(Mutex::new(f)));
+        self
+    }
+}
+
+impl LineChart {
+    /// Колесо и перетаскивание меняют не сам график, а сообщают желаемые
+    /// пределы X. Хозяин задаёт их через `x_axis` и может догрузить данные.
+    pub fn on_view_change(mut self, f: impl FnMut(f64, f64) + Send + 'static) -> Self {
+        self.on_view_change = Some(Arc::new(Mutex::new(f)));
         self
     }
 }

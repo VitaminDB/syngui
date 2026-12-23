@@ -2,7 +2,7 @@ use crate::core::canvas::CanvasContext;
 use crate::core::{Color, Point, Rect, Size};
 use crate::render::DisplayList;
 
-use crate::widgets::charts::math::{catmull_rom_to_bezier, segment_dashed};
+use crate::widgets::charts::math::{catmull_rom_to_bezier, runs, segment_dashed};
 use crate::widgets::charts::types::{
     AreaFill, DataPoint, LineStyle, PointShape, SeriesStyle, VisualMapPiece,
 };
@@ -21,7 +21,25 @@ pub fn render_line_gpu(
     }
 
     let clipped = clip_points_by_progress(screen_points, appear_progress);
-    if clipped.len() < 2 {
+    for run in runs(&clipped) {
+        render_run_gpu(list, run, style, color, plot_origin, smooth);
+    }
+}
+
+/// Одинокая точка между разрывами рисуется кружком: линии у неё нет.
+fn render_run_gpu(
+    list: &mut DisplayList,
+    run: &[(f32, f32)],
+    style: &SeriesStyle,
+    color: Color,
+    plot_origin: Point,
+    smooth: bool,
+) {
+    if let [(x, y)] = run {
+        let radius = style.line_width;
+        let center = Point::new(plot_origin.x + x - radius, plot_origin.y + y - radius);
+        let rect = Rect::new(center, Size::new(radius * 2.0, radius * 2.0));
+        list.push_rect(rect, color, [radius; 4]);
         return;
     }
 
@@ -31,26 +49,26 @@ pub fn render_line_gpu(
             .collect()
     };
 
-    if smooth && clipped.len() >= 3 && clipped.len() < 80 {
-        let bezier_segments = catmull_rom_to_bezier(&clipped, 0.0);
+    if smooth && run.len() >= 3 && run.len() < 80 {
+        let bezier_segments = catmull_rom_to_bezier(run, 0.0);
         let flat = flatten_bezier_segments(&bezier_segments);
         let abs_pts = to_abs(&flat);
         list.push_line_strip(abs_pts, color, style.line_width);
     } else {
         match &style.line_style {
             LineStyle::Solid => {
-                let abs_pts = to_abs(&clipped);
+                let abs_pts = to_abs(run);
                 list.push_line_strip(abs_pts, color, style.line_width);
             }
             LineStyle::Dashed { dash, gap } => {
-                let segments = segment_dashed(&clipped, *dash, *gap);
+                let segments = segment_dashed(run, *dash, *gap);
                 for seg in &segments {
                     let abs_pts = to_abs(seg);
                     list.push_line_strip(abs_pts, color, style.line_width);
                 }
             }
             LineStyle::Dotted => {
-                let segments = segment_dashed(&clipped, 2.0, 4.0);
+                let segments = segment_dashed(run, 2.0, 4.0);
                 for seg in &segments {
                     let abs_pts = to_abs(seg);
                     list.push_line_strip(abs_pts, color, style.line_width);
@@ -86,10 +104,12 @@ pub fn render_line(
     ctx.set_color(color);
     ctx.set_stroke_width(style.line_width);
 
-    if style.smooth && points.len() >= 3 {
-        render_smooth_line(ctx, &points, &style.line_style);
-    } else {
-        render_straight_line(ctx, &points, &style.line_style);
+    for run in runs(&points).filter(|run| run.len() > 1) {
+        if style.smooth && run.len() >= 3 {
+            render_smooth_line(ctx, run, &style.line_style);
+        } else {
+            render_straight_line(ctx, run, &style.line_style);
+        }
     }
 
     ctx.restore();
@@ -275,7 +295,9 @@ pub fn render_area(
 
     ctx.save();
     ctx.set_color(color.with_alpha(fill.opacity));
-    ctx.fill_area_strip(&points, baseline_y);
+    for run in runs(&points).filter(|run| run.len() > 1) {
+        ctx.fill_area_strip(run, baseline_y);
+    }
     ctx.restore();
 }
 
@@ -297,6 +319,9 @@ pub fn render_points(
     let hover_size = base_size * 1.8;
 
     for (i, &(px, py)) in screen_points.iter().enumerate() {
+        if !py.is_finite() {
+            continue;
+        }
         if !screen_points.is_empty() {
             let first_x = screen_points[0].0;
             let last_x = screen_points.last().unwrap().0;

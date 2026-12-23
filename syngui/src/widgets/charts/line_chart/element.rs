@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::super::animation::ChartAnimationState;
-use super::super::math::{data_extent, nearest_point_index, LinearScale};
+use super::super::math::{axis_extent, data_extent, nearest_solid_index, LinearScale};
 use super::super::render::{axis, legend, series, tooltip};
 use super::super::types::*;
 
@@ -37,7 +37,7 @@ impl Widget for LineChart {
             id: ElementId::new(),
             series: self.series.clone(),
             x_axis: self.x_axis.clone(),
-            y_axis: self.y_axis.clone(),
+            y_axes: self.y_axes(),
             legend_config: self.legend.clone(),
             tooltip_config: self.tooltip,
             animate_enabled: self.animate,
@@ -45,18 +45,21 @@ impl Widget for LineChart {
             title: self.title.clone(),
             mark_lines: self.mark_lines.clone(),
             on_point_click: self.on_point_click.clone(),
+            on_view_change: self.on_view_change.clone(),
             width: self.width,
             height: self.height,
             bounds: Rect::zero(),
             layout: ChartLayout::default(),
             x_scale: LinearScale::new((0.0, 1.0), (0.0, 100.0)),
-            y_scale: LinearScale::new((0.0, 1.0), (100.0, 0.0)),
+            y_scales: vec![LinearScale::new((0.0, 1.0), (100.0, 0.0))],
+            right_widths: Vec::new(),
             resolved_colors: Vec::new(),
             screen_points: Vec::new(),
             mouse_pos: None,
             dragging: false,
             drag_start: None,
             drag_pan_start: (0.0, 0.0),
+            drag_view_start: (0.0, 0.0),
             anim,
             legend_rects: Vec::new(),
             classes: self.classes.clone(),
@@ -94,12 +97,21 @@ impl Widget for LineChart {
     }
 }
 
+fn zoomed((min, max): (f64, f64), zoom: f64, pan: f64) -> (f64, f64) {
+    if zoom == 1.0 && pan == 0.0 {
+        return (min, max);
+    }
+    let center = (min + max) * 0.5 + pan;
+    let half = (max - min) / zoom * 0.5;
+    (center - half, center + half)
+}
+
 struct LineChartElement {
     id: ElementId,
 
     series: Vec<Series>,
     x_axis: AxisConfig,
-    y_axis: AxisConfig,
+    y_axes: Vec<AxisConfig>,
     legend_config: LegendConfig,
     tooltip_config: TooltipConfig,
     animate_enabled: bool,
@@ -107,6 +119,7 @@ struct LineChartElement {
     title: Option<String>,
     mark_lines: Vec<MarkLine>,
     on_point_click: Option<Arc<Mutex<dyn FnMut(usize, usize, &DataPoint) + Send>>>,
+    on_view_change: Option<Arc<Mutex<dyn FnMut(f64, f64) + Send>>>,
 
     width: Option<Dimension>,
     height: Option<Dimension>,
@@ -114,7 +127,8 @@ struct LineChartElement {
 
     layout: ChartLayout,
     x_scale: LinearScale,
-    y_scale: LinearScale,
+    y_scales: Vec<LinearScale>,
+    right_widths: Vec<f32>,
     resolved_colors: Vec<Color>,
     screen_points: Vec<Vec<(f32, f32)>>,
 
@@ -122,6 +136,7 @@ struct LineChartElement {
     dragging: bool,
     drag_start: Option<Point>,
     drag_pan_start: (f64, f64),
+    drag_view_start: (f64, f64),
 
     anim: ChartAnimationState,
 
@@ -193,22 +208,44 @@ impl LineChartElement {
             .map(|i| self.anim.is_series_visible(i))
             .collect();
 
-        let (x_min, x_max, y_min, y_max) = data_extent(&self.series, &visible);
-
-        let (x_min, x_max, y_min, y_max) = self.apply_zoom_pan(x_min, x_max, y_min, y_max);
+        let (x_min, x_max, _, _) = data_extent(&self.series, &visible);
+        let extents: Vec<_> = (0..self.y_axes.len())
+            .map(|axis| {
+                let own = (self.y_axes.len() > 1).then_some(axis);
+                axis_extent(&self.series, &visible, own)
+            })
+            .collect();
+        let main_range = extents[0].1 - extents[0].0;
+        let zoom = f64::from(self.anim.zoom_level);
+        let pan = self.anim.pan_offset;
+        let (x_min, x_max) = zoomed((x_min, x_max), zoom, pan.0);
 
         let x_min = self.x_axis.min.unwrap_or(x_min);
         let x_max = self.x_axis.max.unwrap_or(x_max);
-        let y_min = self.y_axis.min.unwrap_or(y_min);
-        let y_max = self.y_axis.max.unwrap_or(y_max);
-
-        let y_axis_w = axis::estimate_y_axis_width(
-            &self.y_axis,
-            y_min,
-            y_max,
-            axis_font_size,
-            self.text_measure.as_ref(),
-        );
+        let domains: Vec<_> = extents
+            .iter()
+            .zip(&self.y_axes)
+            .map(|(&(min, max), axis)| {
+                let own_pan = pan.1 / main_range * (max - min);
+                let (min, max) = zoomed((min, max), zoom, own_pan);
+                (axis.min.unwrap_or(min), axis.max.unwrap_or(max))
+            })
+            .collect();
+        let widths: Vec<f32> = domains
+            .iter()
+            .zip(&self.y_axes)
+            .map(|(&(min, max), axis)| {
+                axis::estimate_y_axis_width(
+                    axis,
+                    min,
+                    max,
+                    axis_font_size,
+                    self.text_measure.as_ref(),
+                )
+            })
+            .collect();
+        let y_axis_w = widths[0];
+        let right_w: f32 = widths[1..].iter().sum();
 
         let (legend_top, legend_bottom) = match self.legend_config.position {
             LegendPosition::Top => (legend_h, 0.0),
@@ -221,7 +258,7 @@ impl LineChartElement {
 
         let plot_x = inner_x + y_axis_w;
         let plot_y = inner_y + title_h + legend_top;
-        let plot_w = (inner_w - y_axis_w - visual_map_w).max(0.0);
+        let plot_w = (inner_w - y_axis_w - right_w - visual_map_w).max(0.0);
         let plot_h = (inner_h - title_h - legend_top - legend_bottom - x_axis_h).max(0.0);
 
         self.layout = ChartLayout {
@@ -246,42 +283,36 @@ impl LineChartElement {
         };
 
         self.x_scale = LinearScale::new((x_min, x_max), (0.0, plot_w));
-        self.y_scale = if self.y_axis.inverse {
-            LinearScale::new((y_min, y_max), (0.0, plot_h))
-        } else {
-            LinearScale::new((y_min, y_max), (plot_h, 0.0))
-        };
+        self.y_scales = domains
+            .into_iter()
+            .zip(&self.y_axes)
+            .map(|(domain, axis)| {
+                let range = if axis.inverse {
+                    (0.0, plot_h)
+                } else {
+                    (plot_h, 0.0)
+                };
+                LinearScale::new(domain, range)
+            })
+            .collect();
+        self.right_widths = widths[1..].to_vec();
 
         self.compute_screen_points();
     }
 
-    fn apply_zoom_pan(
-        &self,
-        x_min: f64,
-        x_max: f64,
-        y_min: f64,
-        y_max: f64,
-    ) -> (f64, f64, f64, f64) {
-        if self.anim.zoom_level == 1.0 && self.anim.pan_offset == (0.0, 0.0) {
-            return (x_min, x_max, y_min, y_max);
+    /// Шкала оси Y; у ряда с несуществующей осью — левая.
+    fn y_scale(&self, axis: usize) -> &LinearScale {
+        self.y_scales.get(axis).unwrap_or(&self.y_scales[0])
+    }
+
+    fn change_view(&self, from: f64, to: f64) -> bool {
+        let Some(callback) = &self.on_view_change else {
+            return false;
+        };
+        if let Ok(mut f) = callback.lock() {
+            f(from, to);
         }
-
-        let x_range = x_max - x_min;
-        let y_range = y_max - y_min;
-        let zoom = self.anim.zoom_level as f64;
-
-        let zoomed_x_range = x_range / zoom;
-        let zoomed_y_range = y_range / zoom;
-
-        let x_center = (x_min + x_max) * 0.5 + self.anim.pan_offset.0;
-        let y_center = (y_min + y_max) * 0.5 + self.anim.pan_offset.1;
-
-        (
-            x_center - zoomed_x_range * 0.5,
-            x_center + zoomed_x_range * 0.5,
-            y_center - zoomed_y_range * 0.5,
-            y_center + zoomed_y_range * 0.5,
-        )
+        true
     }
 
     fn compute_screen_points(&mut self) {
@@ -289,11 +320,12 @@ impl LineChartElement {
             .series
             .iter()
             .map(|s| {
+                let y_scale = self.y_scale(s.axis);
                 s.data
                     .iter()
                     .map(|dp| {
                         let x = self.x_scale.map(dp.x);
-                        let y = self.y_scale.map(dp.y);
+                        let y = y_scale.map(dp.y);
                         (x, y)
                     })
                     .collect()
@@ -356,10 +388,10 @@ impl LineChartElement {
             if !self.anim.is_series_visible(si) {
                 continue;
             }
-            if let Some(pi) = nearest_point_index(&s.data, data_x) {
+            if let Some(pi) = nearest_solid_index(&s.data, data_x) {
                 let dp = &s.data[pi];
                 let sx = self.x_scale.map(dp.x);
-                let sy = self.y_scale.map(dp.y);
+                let sy = self.y_scale(s.axis).map(dp.y);
                 let dist = ((rel_x - sx) as f64).powi(2) + ((rel_y - sy) as f64).powi(2);
                 if let Some((_, _, best_dist)) = best {
                     if dist < best_dist {
@@ -371,7 +403,7 @@ impl LineChartElement {
             }
         }
 
-        best.filter(|(_, _, d)| *d < 900.0)
+        best.filter(|(_, _, d)| self.tooltip_config.track || *d < 900.0)
             .map(|(si, pi, _)| (si, pi))
     }
 }
@@ -381,7 +413,7 @@ impl Element for LineChartElement {
         if let Some(w) = widget.as_any().downcast_ref::<LineChart>() {
             self.series = w.series.clone();
             self.x_axis = w.x_axis.clone();
-            self.y_axis = w.y_axis.clone();
+            self.y_axes = w.y_axes();
             self.legend_config = w.legend.clone();
             self.tooltip_config = w.tooltip;
             self.animate_enabled = w.animate;
@@ -389,6 +421,7 @@ impl Element for LineChartElement {
             self.title = w.title.clone();
             self.mark_lines = w.mark_lines.clone();
             self.on_point_click = w.on_point_click.clone();
+            self.on_view_change = w.on_view_change.clone();
             self.width = w.width;
             self.height = w.height;
 
@@ -456,8 +489,8 @@ impl Element for LineChartElement {
                 list,
                 &mut ctx,
                 &self.layout,
-                &self.y_axis,
-                &self.y_scale,
+                &self.y_axes[0],
+                &self.y_scales[0],
                 &axis_colors,
             );
         }
@@ -480,15 +513,15 @@ impl Element for LineChartElement {
                 list,
                 &mut ctx,
                 &self.layout,
-                &self.y_axis,
-                &self.y_scale,
+                &self.y_axes[0],
+                &self.y_scales[0],
                 &axis_colors,
             );
 
             let has_visual_map = self.series.iter().any(|s| s.style.visual_map.is_some());
 
             for ml in &self.mark_lines {
-                let y = self.y_scale.map(ml.value);
+                let y = self.y_scales[0].map(ml.value);
                 if y >= 0.0 && y <= plot.size.height {
                     let ml_color = ml.color.unwrap_or(axis_colors.axis_color.with_alpha(0.5));
                     if ml.dashed {
@@ -546,13 +579,15 @@ impl Element for LineChartElement {
                 if let Some(ref fill) = s.style.area_fill {
                     if let Some(pts) = self.screen_points.get(i) {
                         let color = self.resolved_colors[i].with_alpha(opacity);
-                        let (d_min, d_max) = self.y_scale.domain;
-                        let baseline_y = if !self.y_axis.inverse && d_min < 0.0 && d_max > 0.0 {
-                            self.y_scale.map(0.0)
-                        } else if self.y_axis.inverse {
-                            self.y_scale.map(d_max)
+                        let y_scale = self.y_scale(s.axis);
+                        let inverse = self.y_axes.get(s.axis).is_some_and(|a| a.inverse);
+                        let (d_min, d_max) = y_scale.domain;
+                        let baseline_y = if !inverse && d_min < 0.0 && d_max > 0.0 {
+                            y_scale.map(0.0)
+                        } else if inverse {
+                            y_scale.map(d_max)
                         } else {
-                            self.y_scale.map(d_min)
+                            y_scale.map(d_min)
                         };
                         series::render_area(
                             &mut ctx,
@@ -640,6 +675,20 @@ impl Element for LineChartElement {
             );
         }
 
+        let mut right_x = plot.origin.x + plot.size.width;
+        for (i, width) in self.right_widths.iter().enumerate() {
+            axis::render_right_axis(
+                list,
+                &self.layout,
+                &self.y_axes[i + 1],
+                &self.y_scales[i + 1],
+                &axis_colors,
+                right_x,
+                *width,
+            );
+            right_x += width;
+        }
+
         if self.legend_config.position != LegendPosition::None && self.series.len() > 1 {
             let legend_font = self.mss_legend_font_size.unwrap_or(12.0);
             let label_color = self
@@ -707,12 +756,10 @@ impl Element for LineChartElement {
                         &self.anim.series_visibility,
                         hover,
                         self.tooltip_config.shared,
-                        &self.x_scale,
-                        &self.y_scale,
                         self.anim.tooltip_opacity,
                         &tc,
-                        &self.x_axis.format_fn,
-                        &self.y_axis.format_fn,
+                        &self.x_axis,
+                        &self.y_axes,
                         self.text_measure.as_ref(),
                     );
                 }
@@ -740,11 +787,17 @@ impl Element for LineChartElement {
                 if self.dragging {
                     if let Some(start) = self.drag_start {
                         let dx = pos.x - start.x;
+                        let (from, to) = self.drag_view_start;
+                        let share = f64::from(dx / self.layout.plot_rect.size.width.max(1.0));
+                        let shift = share * (to - from);
+                        if self.change_view(from - shift, to - shift) {
+                            return EventResult::Handled;
+                        }
                         let dy = pos.y - start.y;
                         let plot_w = self.layout.plot_rect.size.width;
                         let plot_h = self.layout.plot_rect.size.height;
                         let x_range = self.x_scale.domain.1 - self.x_scale.domain.0;
-                        let y_range = self.y_scale.domain.1 - self.y_scale.domain.0;
+                        let y_range = self.y_scales[0].domain.1 - self.y_scales[0].domain.0;
 
                         self.anim.pan_offset.0 =
                             self.drag_pan_start.0 - (dx as f64 / plot_w as f64) * x_range;
@@ -791,8 +844,8 @@ impl Element for LineChartElement {
                                 if let Ok(mut f) = cb.lock() {
                                     f(si, pi, dp);
                                 }
+                                return EventResult::Handled;
                             }
-                            return EventResult::Handled;
                         }
                     }
 
@@ -800,6 +853,7 @@ impl Element for LineChartElement {
                         self.dragging = true;
                         self.drag_start = Some(*position);
                         self.drag_pan_start = self.anim.pan_offset;
+                        self.drag_view_start = self.x_scale.domain;
                         ctx.set_cursor(CursorIcon::Grabbing);
                         return EventResult::Handled;
                     }
@@ -834,12 +888,20 @@ impl Element for LineChartElement {
                 let rel_x = position.x - self.layout.plot_rect.origin.x;
                 let rel_y = position.y - self.layout.plot_rect.origin.y;
                 let focal_x = self.x_scale.invert(rel_x);
-                let focal_y = self.y_scale.invert(rel_y);
+                let focal_y = self.y_scales[0].invert(rel_y);
 
                 let zoom_factor = if *delta > 0.0 { 1.15 } else { 1.0 / 1.15 };
+                let (from, to) = self.x_scale.domain;
+                let closer = 1.0 / f64::from(zoom_factor);
+                if self.change_view(
+                    focal_x - (focal_x - from) * closer,
+                    focal_x + (to - focal_x) * closer,
+                ) {
+                    return EventResult::Handled;
+                }
                 let view_center = (
                     (self.x_scale.domain.0 + self.x_scale.domain.1) / 2.0,
-                    (self.y_scale.domain.0 + self.y_scale.domain.1) / 2.0,
+                    (self.y_scales[0].domain.0 + self.y_scales[0].domain.1) / 2.0,
                 );
                 self.anim
                     .zoom_at(focal_x, focal_y, zoom_factor, view_center);
