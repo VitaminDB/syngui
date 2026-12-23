@@ -345,11 +345,16 @@ impl AppHandler {
                 self.update_safe_area();
 
                 if let (Some(gpu), Some(surface)) = (self.gpu.as_ref(), self.win.surface.as_mut()) {
-                    surface.surface_config.width = physical_size.width;
-                    surface.surface_config.height = physical_size.height;
-                    surface
-                        .surface
-                        .configure(&gpu.device, &surface.surface_config);
+                    if surface.surface_config.width != physical_size.width
+                        || surface.surface_config.height != physical_size.height
+                    {
+                        surface.surface_config.width = physical_size.width;
+                        surface.surface_config.height = physical_size.height;
+                        surface
+                            .surface
+                            .configure(&gpu.device, &surface.surface_config);
+                        crate::gpu::renderer::reset_suboptimal_reconfigure_budget();
+                    }
                 }
 
                 if let Some(renderer) = self.win.renderer.as_mut() {

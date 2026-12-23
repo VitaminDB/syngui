@@ -76,10 +76,9 @@ impl Renderer {
                 return RenderStats::default();
             }
         };
-        // Swapchain «субоптимален»: композитор сменил обратную связь dmabuf (окно во
-        // весь экран — форматы плана дисплея; обратно — форматы отрисовки). Без
-        // пересоздания Mesa оставляет прежние буферы — например UBWC, которых дисплей
-        // не берёт, и композитор рисует окно сам вместо вывода прямо на план.
+        if !surface_texture.suboptimal {
+            reset_suboptimal_reconfigure_budget();
+        }
         let surface_texture = if surface_texture.suboptimal && suboptimal_reconfigure_due() {
             drop(surface_texture);
             surface
@@ -726,15 +725,32 @@ impl Renderer {
     }
 }
 
-/// Пересоздавать «субоптимальный» swapchain не чаще раза в секунду: если
-/// драйвер считает его таким и после пересоздания, кадры не должны тратиться
-/// на бесконечную переконфигурацию.
+struct SuboptimalState {
+    last: Option<web_time::Instant>,
+    consecutive: u32,
+}
+
+static SUBOPTIMAL_STATE: std::sync::Mutex<SuboptimalState> = std::sync::Mutex::new(SuboptimalState {
+    last: None,
+    consecutive: 0,
+});
+
+pub(crate) fn reset_suboptimal_reconfigure_budget() {
+    let mut state = SUBOPTIMAL_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    state.consecutive = 0;
+}
+
 fn suboptimal_reconfigure_due() -> bool {
-    static LAST: std::sync::Mutex<Option<web_time::Instant>> = std::sync::Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let due = last.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
+    let mut state = SUBOPTIMAL_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if state.consecutive >= 2 {
+        return false;
+    }
+    let due = state
+        .last
+        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
     if due {
-        *last = Some(web_time::Instant::now());
+        state.last = Some(web_time::Instant::now());
+        state.consecutive += 1;
     }
     due
 }

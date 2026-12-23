@@ -876,9 +876,16 @@ impl AppBuilder {
             crate::async_runtime::set_main_thread_waker(move || {
                 let _ = waker_proxy.send_event(super::user_event::SynGuiUserEvent::MainThreadWake);
             });
-            event_loop
-                .run_app(&mut app_handler)
-                .expect("Event loop error");
+            if let Err(err) = event_loop.run_app(&mut app_handler) {
+                match err {
+                    winit::error::EventLoopError::ExitFailure(code) => {
+                        log::warn!("[syngui] event loop exited with code {code}");
+                    }
+                    other => {
+                        log::error!("[syngui] event loop error: {other}");
+                    }
+                }
+            }
         }
 
         #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -942,9 +949,16 @@ impl AppBuilder {
                 app_handler.single_instance = single_instance;
             }
 
-            event_loop
-                .run_app(&mut app_handler)
-                .expect("Event loop error");
+            if let Err(err) = event_loop.run_app(&mut app_handler) {
+                match err {
+                    winit::error::EventLoopError::ExitFailure(code) => {
+                        log::warn!("[syngui] event loop exited with code {code}");
+                    }
+                    other => {
+                        log::error!("[syngui] event loop error: {other}");
+                    }
+                }
+            }
         }
 
         #[cfg(target_arch = "wasm32")]

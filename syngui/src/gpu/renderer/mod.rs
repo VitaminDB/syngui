@@ -2,6 +2,8 @@ mod effects;
 mod pipelines;
 mod render;
 
+pub(crate) use render::reset_suboptimal_reconfigure_budget;
+
 use crate::core::sync::Mutex;
 use crate::gpu::image_cache::ImageGpuCache;
 use crate::gpu::image_store::ImageStore;

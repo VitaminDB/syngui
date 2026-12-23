@@ -38,11 +38,13 @@ impl AppHandler {
         }
     }
 
-    /// Свой указатель (`CursorIcon::Custom`): картинка новая или только что выбран — поставить.
     pub(in crate::app) fn apply_custom_cursor(
         &mut self,
         event_loop: &winit::event_loop::ActiveEventLoop,
     ) {
+        if crate::signal::pointer_locked() {
+            return;
+        }
         let CursorIcon::Custom(id) = self.win.current_cursor else {
             return;
         };
