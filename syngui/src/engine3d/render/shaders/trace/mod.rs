@@ -709,7 +709,9 @@ fn trace_realtime_pathtrace(
         }
     }
     if primary_wire > 0.01 {
-        radiance = mix(radiance, vec3<f32>(0.02, 0.04, 0.08), primary_wire * 0.82);
+        let luma = dot(radiance, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let wire_col = select(vec3<f32>(0.35, 0.78, 1.0), vec3<f32>(0.03, 0.06, 0.12), luma > 0.35);
+        radiance = mix(radiance, wire_col, primary_wire * 0.88);
     }
     return radiance;
 }
@@ -1005,7 +1007,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 apply_decals(&hit_p, &mat);
                 if shading_mode == 3u {
                     let px_d = hit.edge_dist / max(hit.t * cur_cone, 1e-5);
-                    primary_wire = 1.0 - smoothstep(0.55, 1.35, px_d);
+                    primary_wire = 1.0 - smoothstep(0.65, 1.55, px_d);
                 }
             }
             let wo = -rd;
@@ -1067,7 +1069,9 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
 
         if primary_wire > 0.01 {
-            radiance = mix(radiance, vec3<f32>(0.02, 0.04, 0.08), primary_wire * 0.82);
+            let luma = dot(radiance, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let wire_col = select(vec3<f32>(0.35, 0.78, 1.0), vec3<f32>(0.03, 0.06, 0.12), luma > 0.35);
+            radiance = mix(radiance, wire_col, primary_wire * 0.88);
         }
         let clamped = min(max(radiance, vec3<f32>(0.0)), vec3<f32>(32.0));
         sum_rad += clamped;

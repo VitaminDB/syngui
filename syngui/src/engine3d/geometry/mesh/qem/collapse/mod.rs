@@ -11,19 +11,19 @@ pub fn run_fast_manifold_precollapse(
     ext: f64,
     max_edge_frac: f32,
     protect_seams: bool,
-    allow_seam_collapse: bool,
+    _allow_seam_collapse: bool,
     cancel: Option<&AtomicBool>,
     progress: Option<&dyn Fn(f32)>,
 ) -> bool {
-    let pre_target = (target_tris * 3).max(80_000);
+    let pre_target = (target_tris * 5).max(160_000);
     let mut alive_tris = tris.iter().filter(|t| t.alive).count();
     if alive_tris <= pre_target {
         return false;
     }
     let start_alive = alive_tris;
-    let max_len = ext * (max_edge_frac.max(0.06) as f64);
-    let mut edge_thresh = (ext * 0.0018).min(max_len);
-    let mut cur_protect_seams = protect_seams;
+    let max_len = ext * (max_edge_frac.clamp(0.002, 0.008) as f64);
+    let mut edge_thresh = (ext * 0.0012).min(max_len);
+    let cur_protect_seams = protect_seams;
 
     let mut counts: Vec<u32> = Vec::new();
     let mut offsets: Vec<u32> = Vec::new();
@@ -191,6 +191,8 @@ pub fn run_fast_manifold_precollapse(
             let mut common = 0u32;
             neigh_v.clear();
             let mut v_uv_at_shared: Option<[f32; 2]> = None;
+            let mut v_has_seam = false;
+            let mut v_ref_uv: Option<[f32; 2]> = None;
             for &vti in v_ts {
                 let t = &tris[vti as usize];
                 if !t.alive {
@@ -199,9 +201,18 @@ pub fn run_fast_manifold_precollapse(
                 let has_u = t.v[0] == u || t.v[1] == u || t.v[2] == u;
                 for k in 0..3 {
                     let w = t.v[k];
-                    if w == v && has_u && v_uv_at_shared.is_none() {
-                        v_uv_at_shared = Some(t.uv[k]);
-                    } else if w != u && w != v && !neigh_v.contains(&w) {
+                    if w == v {
+                        if let Some(rv) = v_ref_uv {
+                            if uv_dist_sq(rv, t.uv[k]) > 1e-4 {
+                                v_has_seam = true;
+                            }
+                        } else {
+                            v_ref_uv = Some(t.uv[k]);
+                        }
+                        if has_u && v_uv_at_shared.is_none() {
+                            v_uv_at_shared = Some(t.uv[k]);
+                        }
+                    } else if w != u && !neigh_v.contains(&w) {
                         neigh_v.push(w);
                         if neigh_u.contains(&w) {
                             common += 1;
@@ -210,6 +221,9 @@ pub fn run_fast_manifold_precollapse(
                 }
             }
             if common != 2 {
+                continue;
+            }
+            if cur_protect_seams && v_has_seam {
                 continue;
             }
 
@@ -233,7 +247,7 @@ pub fn run_fast_manifold_precollapse(
                 let np2 = if t.v[2] == u { p_dst } else { p2 };
                 let new_n = cross3(sub3(np1, np0), sub3(np2, np0));
                 let new_l = len3(new_n);
-                if new_l < 1e-14 || dot3(old_n, new_n) < 0.35 * old_l * new_l {
+                if new_l < 1e-14 || dot3(old_n, new_n) < 0.85 * old_l * new_l {
                     norm_ok = false;
                     break;
                 }
@@ -255,7 +269,7 @@ pub fn run_fast_manifold_precollapse(
                     for k in 0..3 {
                         if t.v[k] == u {
                             t.v[k] = v;
-                            if !u_has_seam {
+                            if !u_has_seam && !v_has_seam {
                                 t.uv[k] = dst_uv;
                             }
                         }
@@ -282,17 +296,12 @@ pub fn run_fast_manifold_precollapse(
 
         if collapsed_this_pass < 64 {
             if edge_thresh >= max_len * 0.99 {
-                if cur_protect_seams && allow_seam_collapse && alive_tris > pre_target {
-                    cur_protect_seams = false;
-                    edge_thresh = (ext * 0.004).min(max_len);
-                } else {
-                    break;
-                }
+                break;
             } else {
-                edge_thresh = (edge_thresh * 2.0).min(max_len);
+                edge_thresh = (edge_thresh * 1.8).min(max_len);
             }
         } else if pass >= 1 {
-            edge_thresh = (edge_thresh * 1.5).min(max_len);
+            edge_thresh = (edge_thresh * 1.4).min(max_len);
         }
     }
     false
@@ -336,8 +345,10 @@ fn find_matching_uv(
         return best.map(|b| b.0);
     }
     if relaxed {
-        if let Some((ud, _)) = fallback {
-            return Some(ud);
+        if let Some((ud, d2)) = fallback {
+            if d2 < 0.0025 {
+                return Some(ud);
+            }
         }
         let mut nearest: Option<([f32; 2], f32)> = None;
         for &ti in &vert_tris[dst as usize] {
@@ -348,7 +359,7 @@ fn find_matching_uv(
             for k in 0..3 {
                 if t.v[k] == dst {
                     let d2 = uv_dist_sq(t.uv[k], ref_uv);
-                    if nearest.map_or(true, |b| d2 < b.1) {
+                    if d2 < 0.0025 && nearest.map_or(true, |b| d2 < b.1) {
                         nearest = Some((t.uv[k], d2));
                     }
                 }
@@ -533,14 +544,16 @@ fn evaluate_edge(
         0.5 * (pu[2] + pv[2]),
     ];
 
-    let seam_penalty = |is_strict: bool| if is_strict { 1.0 } else { 4.5 };
+    let d_e = len3(sub3(pv, pu));
+    let len_reg = (d_e * d_e) * (d_e * d_e) * 1e-4;
+    let seam_penalty = |is_strict: bool| if is_strict { 1.0 } else { 2.0 };
 
     let mut best_cost = f64::INFINITY;
     let mut best_mode = 0u8;
     let mut best_p = pv;
 
     if uv_u_to_v {
-        let c = q_sum.eval(pv) * seam_penalty(strict_u_to_v);
+        let c = (q_sum.eval(pv) + len_reg) * seam_penalty(strict_u_to_v);
         if c < best_cost {
             best_cost = c;
             best_mode = 1;
@@ -548,7 +561,7 @@ fn evaluate_edge(
         }
     }
     if uv_v_to_u {
-        let c = q_sum.eval(pu) * seam_penalty(strict_v_to_u);
+        let c = (q_sum.eval(pu) + len_reg) * seam_penalty(strict_v_to_u);
         if c < best_cost {
             best_cost = c;
             best_mode = 2;
@@ -557,7 +570,7 @@ fn evaluate_edge(
     }
     if uv_u_to_v && uv_v_to_u && (relaxed_uv || (strict_u_to_v && strict_v_to_u)) {
         let pen = seam_penalty(strict_u_to_v && strict_v_to_u);
-        let cm = q_sum.eval(pm) * pen;
+        let cm = (q_sum.eval(pm) + len_reg) * pen;
         if cm < best_cost {
             best_cost = cm;
             best_mode = 0;
@@ -565,9 +578,8 @@ fn evaluate_edge(
         }
         if !bu && !bv {
             if let Some(po) = q_sum.solve_optimal() {
-                let d_e = len3(sub3(pv, pu));
                 if len3(sub3(po, pm)) <= d_e * 1.15 {
-                    let co = q_sum.eval(po) * pen;
+                    let co = (q_sum.eval(po) + len_reg) * pen;
                     if co < best_cost {
                         best_cost = co;
                         best_mode = 0;
@@ -613,16 +625,16 @@ pub fn run_qem_collapse(
         let phases: &[(bool, f64, bool)] = if round == 0 {
             if opts.allow_seam_collapse {
                 if opts.protect_uv_seams {
-                    &[(false, 0.25, false), (true, 0.12, false), (true, 0.0, true)]
+                    &[(false, 0.30, true), (true, 0.22, true)]
                 } else {
-                    &[(true, 0.18, false), (true, 0.0, true)]
+                    &[(true, 0.25, true)]
                 }
             } else {
-                &[(false, 0.25, false), (false, 0.02, true)]
+                &[(false, 0.30, true)]
             }
         } else {
             let rel = opts.allow_seam_collapse || !opts.protect_uv_seams;
-            &[(rel, 0.12, false), (rel, 0.0, true)]
+            &[(rel, 0.22, true)]
         };
 
         let cancelled = run_qem_pass(
@@ -765,11 +777,11 @@ fn run_qem_pass(
                     let n = [perp[0] * inv, perp[1] * inv, perp[2] * inv];
                     let d = -dot3(n, pa);
                     let w = if cnt == 1 {
-                        elen * elen * 100.0
+                        elen * elen * 30.0
                     } else if is_seam != 0 {
-                        elen * elen * 8.0
+                        elen * elen * 1.5
                     } else {
-                        elen * elen * 4.0
+                        elen * elen * 1.0
                     };
                     let q = Quadric::from_plane(n[0], n[1], n[2], d, w);
                     quadrics[a as usize].add_assign(&q);
@@ -843,12 +855,8 @@ fn run_qem_pass(
             }
         }
 
-        let pinch_cap = if allow_pinch {
-            ((alive_tris.saturating_sub(target_tris)) / 8).clamp(512, 2_500)
-        } else {
-            usize::MAX
-        };
-        let max_pinch_len_sq = (ext * 0.08) * (ext * 0.08);
+        let pinch_cap = if allow_pinch { 2_500 } else { usize::MAX };
+        let max_pinch_len_sq = (ext * 0.007) * (ext * 0.007);
         let mut pinch_count = 0usize;
 
         while alive_tris > target_tris && pinch_count < pinch_cap {

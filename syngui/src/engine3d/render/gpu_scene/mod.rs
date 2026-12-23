@@ -363,6 +363,11 @@ impl GpuSceneBuffers {
                 for (i, mesh) in meshes.meshes.iter().enumerate() {
                     if self.blas_cache[i].0 != mesh.revision {
                         refit_blas(&mut self.blas_cache[i].1, mesh);
+                        let vcols = meshes
+                            .vertex_colors
+                            .get(i)
+                            .and_then(|c| c.as_deref());
+                        apply_vertex_colors_to_blas(&mut self.blas_cache[i].1, mesh, vcols);
                         self.blas_cache[i].0 = mesh.revision;
                         let blas = &self.blas_cache[i].1;
                         let (node_off, tri_off, _) = self.blas_offsets[i];

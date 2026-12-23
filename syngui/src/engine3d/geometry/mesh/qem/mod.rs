@@ -183,7 +183,7 @@ pub fn decimate_with_report(
     let (mut v_pos, mut tris) = clean::compact_alive_mesh(v_pos, tris);
 
     if target_tris < usize::MAX {
-        let max_pre_frac = opts.weld_dist_frac.max(0.06);
+        let max_pre_frac = opts.weld_dist_frac.clamp(0.002, 0.008);
         if collapse::run_fast_manifold_precollapse(
             &mut v_pos,
             &mut tris,
@@ -240,8 +240,8 @@ pub fn decimate_with_report(
         if opts.clean_non_manifold {
             clean::clean_non_manifold_edges(&mut v_pos, &mut tris, 2);
         }
-        if opts.keep_largest_component {
-            clean::filter_components(&v_pos, &mut tris, true, 0.0);
+        if opts.keep_largest_component || opts.remove_small_components {
+            clean::filter_components(&v_pos, &mut tris, false, 0.005);
         }
         if opts.fill_small_holes && opts.max_hole_edges >= 3 {
             let max_h = opts.max_hole_edges.max(128);
