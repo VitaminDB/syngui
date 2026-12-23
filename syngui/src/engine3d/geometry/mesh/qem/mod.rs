@@ -284,19 +284,19 @@ fn find_matching_uv(
     tris: &[Tri],
     vert_tris: &[Vec<u32>],
     v: u32,
-    chart: u8,
+    _chart: u8,
     ref_uv: [f32; 2],
 ) -> Option<[f32; 2]> {
     let mut best: Option<([f32; 2], f32)> = None;
     for &ti in &vert_tris[v as usize] {
         let t = &tris[ti as usize];
-        if !t.alive || t.chart != chart {
+        if !t.alive {
             continue;
         }
         for k in 0..3 {
             if t.v[k] == v {
                 let d2 = uv_dist_sq(t.uv[k], ref_uv);
-                if d2 < 0.025 && best.map_or(true, |b| d2 < b.1) {
+                if d2 < 0.0025 && best.map_or(true, |b| d2 < b.1) {
                     best = Some((t.uv[k], d2));
                 }
             }
@@ -599,7 +599,7 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
 
     if alive_tris > target_tris {
         let mut vert_tris: Vec<Vec<u32>> = vec![Vec::new(); nv];
-        let mut edge_tris: HashMap<(u32, u32), (u32, u8, u8)> =
+        let mut edge_tris: HashMap<(u32, u32), (u32, [f32; 2], [f32; 2], u8)> =
             HashMap::with_capacity(alive_tris * 3 / 2);
         let mut quadrics = vec![Quadric::default(); nv];
 
@@ -621,18 +621,24 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
             for k in 0..3 {
                 let a = t.v[k];
                 let b = t.v[(k + 1) % 3];
+                let uva = t.uv[k];
+                let uvb = t.uv[(k + 1) % 3];
                 vert_tris[a as usize].push(ti as u32);
-                let ek = if a < b { (a, b) } else { (b, a) };
-                let e = edge_tris.entry(ek).or_insert((0, t.chart, 0));
-                e.0 += 1;
-                if e.1 != t.chart {
-                    e.2 = 1;
+                let (ek, u0, u1) = if a < b {
+                    ((a, b), uva, uvb)
+                } else {
+                    ((b, a), uvb, uva)
+                };
+                let e = edge_tris.entry(ek).or_insert((0, u0, u1, 0));
+                if e.0 > 0 && (uv_dist_sq(e.1, u0) > 1e-4 || uv_dist_sq(e.2, u1) > 1e-4) {
+                    e.3 = 1;
                 }
+                e.0 += 1;
             }
         }
 
         let mut is_boundary = vec![false; nv];
-        for (&(a, b), &(cnt, _, is_seam)) in &edge_tris {
+        for (&(a, b), &(cnt, _, _, is_seam)) in &edge_tris {
             if cnt == 1 || is_seam != 0 {
                 if cnt == 1 {
                     is_boundary[a as usize] = true;
@@ -677,7 +683,7 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
 
         let mut vert_ver = vec![0u32; nv];
         let mut heap: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(edge_tris.len());
-        for (&(a, b), &(cnt, _, _)) in &edge_tris {
+        for (&(a, b), &(cnt, _, _, _)) in &edge_tris {
             if cnt > 2 {
                 continue;
             }
