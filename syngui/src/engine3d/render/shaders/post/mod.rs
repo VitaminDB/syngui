@@ -36,7 +36,11 @@ fn tonemap_agx(val: vec3<f32>) -> vec3<f32> {
     v = clamp((log2(v) - (-12.47393)) / (4.026069 - (-12.47393)), vec3<f32>(0.0), vec3<f32>(1.0));
     v = agx_default_contrast_approx(v);
     v = agx_mat_inv * v;
-    return clamp(pow(max(v, vec3<f32>(0.0)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
+    v = clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+    v = pow(v, vec3<f32>(1.28));
+    let luma_p = dot(v, vec3<f32>(0.2126, 0.7152, 0.0722));
+    v = clamp(mix(vec3<f32>(luma_p), v, 1.32), vec3<f32>(0.0), vec3<f32>(1.0));
+    return pow(v, vec3<f32>(2.2));
 }
 
 fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
@@ -123,7 +127,7 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sharp = clamp(col + (col - avg4) * 0.42, mn, mx);
     col = mix(col, sharp, 0.85);
 
-    let eff_exposure = select(exposure, exposure * 1.12, tonemap_mode != 2u);
+    let eff_exposure = select(exposure, exposure * 1.36, tonemap_mode != 2u);
     col *= eff_exposure;
 
     if vignette > 1e-4 {
@@ -144,13 +148,6 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
         out_rgb = tonemap_aces(col);
     } else {
         out_rgb = tonemap_agx(col);
-        let luma_tm = dot(out_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let shadow_w = clamp(1.0 - luma_tm * 2.4, 0.0, 1.0);
-        let hi_w = clamp((luma_tm - 0.35) * 1.5, 0.0, 1.0);
-        let graded = out_rgb
-            * mix(vec3<f32>(1.0), vec3<f32>(0.94, 0.98, 1.05), shadow_w * 0.45)
-            * mix(vec3<f32>(1.0), vec3<f32>(1.04, 1.01, 0.96), hi_w * 0.40);
-        out_rgb = clamp(mix(vec3<f32>(luma_tm), graded, 1.08), vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
     if u_post.params1.y > 0.0 {

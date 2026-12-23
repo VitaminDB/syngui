@@ -647,14 +647,14 @@ fn trace_realtime_pathtrace(
                         ao_hit.inst_idx == 0xFFFFFFFFu,
                     );
                 }
-                rt_sky_vis = mix(0.24, 1.0, ao_sum * 0.5);
+                rt_sky_vis = mix(0.08, 1.0, pow(ao_sum * 0.5, 1.25));
             }
             let ao_eff = ao * rt_sky_vis;
             let direct_raw = eval_direct_lights(hit_s, mat, wo, 1.0, side_mask, bounce == 0u, seed);
-            let direct = select(min(direct_raw, vec3<f32>(3.0)), min(direct_raw, vec3<f32>(10.0)), bounce == 0u);
+            let direct = select(min(direct_raw, vec3<f32>(3.0)), min(direct_raw, vec3<f32>(12.0)), bounce == 0u);
             radiance += throughput * direct * mix(0.76, 1.0, ao);
             if bounce == 0u && trans < 0.3 {
-                let ibl_w = mix(0.46, 0.64, spec_smooth);
+                let ibl_w = mix(0.26, 0.44, spec_smooth);
                 radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao_eff) * ibl_w;
             }
         }
@@ -715,17 +715,17 @@ fn trace_realtime_pathtrace(
                     }
                 }
             }
-            let shaft_col = eval_sun_radiance() * (shaft_acc * phase * 0.0018);
-            radiance += min(shaft_col, vec3<f32>(0.28));
+            let shaft_col = eval_sun_radiance() * (shaft_acc * phase * 0.00075);
+            radiance += min(shaft_col, vec3<f32>(0.11));
         }
     }
-    if *first_depth < 5e4 && *first_depth > 2.0 && u_cam.sky_params.w > 0.5 {
-        let fog_d = max(*first_depth - 2.0, 0.0);
-        let fog_f = (1.0 - exp(-fog_d * 0.0048)) * 0.62;
+    if *first_depth < 5e4 && *first_depth > 28.0 && u_cam.sky_params.w > 0.5 {
+        let fog_d = max(*first_depth - 28.0, 0.0);
+        let fog_f = (1.0 - exp(-fog_d * 0.00065)) * 0.22;
         let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
-        let sun_mie = pow(max(dot(rd_init, sun_dir), 0.0), 7.0);
-        let fog_col = u_cam.sky_horizon.xyz * 0.82
-            + eval_sun_radiance() * (sun_mie * 0.028);
+        let sun_mie = pow(max(dot(rd_init, sun_dir), 0.0), 8.0);
+        let fog_col = u_cam.sky_horizon.xyz * 0.55
+            + eval_sun_radiance() * (sun_mie * 0.014);
         radiance = mix(radiance, fog_col, fog_f);
     }
     if primary_wire > 0.01 {
