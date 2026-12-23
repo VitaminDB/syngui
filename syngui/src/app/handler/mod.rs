@@ -54,6 +54,8 @@ pub(super) struct AppHandler {
     /// frame-limit'а, либо Android-мост ввода ждёт следующего опроса.
     /// Потребляется в about_to_wait → ControlFlow::WaitUntil.
     pub(super) wakeup_after: Option<std::time::Duration>,
+    /// С какого момента эффекты ждут кадра (см. `run_stalled_effects`).
+    pub(super) effects_waiting: Option<Instant>,
     pub(super) modifiers: Modifiers,
     /// Shift по xkb (`ModifiersChanged`) и физически зажатые Shift (бит 0 —
     /// левый, 1 — правый). При переключении раскладки по Ctrl+Shift xkb
@@ -252,6 +254,7 @@ impl AppHandler {
             gpu: None,
             last_frame_time: Instant::now(),
             wakeup_after: None,
+            effects_waiting: None,
             modifiers: Modifiers::empty(),
             xkb_shift: false,
             held_shift: 0,
@@ -378,6 +381,30 @@ impl AppHandler {
         } else {
             self.pending_show = true;
         }
+    }
+
+    /// Эффекты выполняются в кадре, а свёрнутому или спрятанному окну
+    /// композитор кадров не даёт — без этого фоновая логика приложения
+    /// (уведомления, звук, запись состояния) стояла бы до показа окна.
+    pub(in crate::app) fn run_stalled_effects(&mut self) {
+        const FRAME_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
+        if !crate::signal::effects_pending() {
+            self.effects_waiting = None;
+            return;
+        }
+        let since = match self.effects_waiting {
+            Some(since) if since >= self.win.last_render_at => since,
+            _ => Instant::now(),
+        };
+        let waited = since.elapsed();
+        if self.win.window.is_none() || waited >= FRAME_LIMIT {
+            self.effects_waiting = None;
+            crate::signal::drain_and_run_effects();
+            return;
+        }
+        self.effects_waiting = Some(since);
+        let left = FRAME_LIMIT - waited;
+        self.wakeup_after = Some(self.wakeup_after.map_or(left, |d| d.min(left)));
     }
 
     pub(super) fn hide_main_window(&mut self) {

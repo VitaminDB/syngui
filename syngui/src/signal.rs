@@ -1042,6 +1042,11 @@ fn run_effect(effect_id: EffectId) {
     }
 }
 
+/// Есть ли эффекты, ждущие ближайшего кадра.
+pub(crate) fn effects_pending() -> bool {
+    RUNTIME.with(|rt| !rt.borrow().pending_effect_ids.is_empty())
+}
+
 pub fn drain_and_run_effects() {
     loop {
         let pending: Vec<EffectId> = RUNTIME.with(|rt| {

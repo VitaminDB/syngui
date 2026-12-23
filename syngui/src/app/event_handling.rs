@@ -146,6 +146,7 @@ impl winit::application::ApplicationHandler<SynGuiUserEvent> for AppHandler {
             this.process_window_requests(event_loop);
         });
         self.update();
+        self.run_stalled_effects();
         #[cfg(target_arch = "wasm32")]
         if let Some(window) = &self.win.window {
             crate::perf::redraw_from(file!(), line!());
