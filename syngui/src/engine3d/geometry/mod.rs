@@ -10,7 +10,7 @@ pub use bvh::{
     GpuInstance, GpuTriangle, Tlas,
 };
 pub use hull::{convex_hull_3d, ConvexHull3D};
-pub use mesh::{Mesh3D, MeshLibrary, Vertex3D};
+pub use mesh::{Mesh3D, MeshLibrary, MeshSkinData, Vertex3D};
 pub use primitives::{
     box_mesh, capsule, cylinder, icosphere, plane_grid, prism, torus, uv_sphere,
 };

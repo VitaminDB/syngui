@@ -1,3 +1,4 @@
+use crate::engine3d::animation::GpuSkinBlasPipeline;
 use crate::engine3d::geometry::MeshLibrary;
 use crate::engine3d::math::Vec3;
 use crate::engine3d::physics::fluid_grid::{GpuFluidConfig, GpuFluidSolver};
@@ -87,6 +88,8 @@ pub struct Engine3dRenderer {
     dn_pipeline: wgpu::ComputePipeline,
     post_pipeline: wgpu::ComputePipeline,
     particles: GpuParticleSystem,
+    gpu_skin_blas: GpuSkinBlasPipeline,
+    uploaded_skin_rev: u64,
     gpu_fluid: Option<GpuFluidSolver>,
     targets: Option<FrameTargets>,
     next_generation: u64,
@@ -100,6 +103,7 @@ impl Engine3dRenderer {
     pub fn new(device: &wgpu::Device, quality: RenderQuality) -> Self {
         let scene_buffers = GpuSceneBuffers::empty(device);
         let particles = GpuParticleSystem::new(device);
+        let gpu_skin_blas = GpuSkinBlasPipeline::new(device);
 
         let cam_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("e3d_cam"),
@@ -286,6 +290,8 @@ impl Engine3dRenderer {
             dn_pipeline,
             post_pipeline,
             particles,
+            gpu_skin_blas,
+            uploaded_skin_rev: 0,
             gpu_fluid: None,
             targets: None,
             next_generation: 1,
@@ -349,6 +355,8 @@ impl Engine3dRenderer {
         self.scene_buffers.uploaded_texture_rev = 0;
         self.scene_buffers.uploaded_decal_rev = 0;
         self.scene_buffers.blas_cache.clear();
+        self.gpu_skin_blas.invalidate();
+        self.uploaded_skin_rev = 0;
         self.gpu_fluid = None;
         self.accumulated_samples = 0;
     }
@@ -551,6 +559,17 @@ impl Engine3dRenderer {
         if rebind {
             self.scene_bg =
                 create_scene_bg(&gpu.device, &self.scene_bgl, &self.cam_buf, &self.scene_buffers);
+        }
+        if rebind || self.uploaded_skin_rev != meshes.skin_revision {
+            self.gpu_skin_blas.sync_and_dispatch(
+                &gpu.device,
+                &gpu.queue,
+                encoder,
+                &self.scene_buffers,
+                meshes,
+                rebind,
+            );
+            self.uploaded_skin_rev = meshes.skin_revision;
         }
         if scene_changed {
             self.accumulated_samples = 0;

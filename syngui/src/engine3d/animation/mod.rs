@@ -2,7 +2,9 @@ pub mod clip;
 pub mod gpu_skin;
 
 pub use clip::{AnimationClip, AnimationPlayer, BoneChannel, QuatKeyframe, VecKeyframe};
-pub use gpu_skin::{GpuSkinVertexIn, GpuSkinnedMesh, GpuSkinningPipeline, GPU_SKINNING_WGSL};
+pub use gpu_skin::{
+    GpuSkinBlasPipeline, GpuSkinVertexIn, GpuSkinnedMesh, GpuSkinningPipeline, GPU_SKINNING_WGSL,
+};
 
 use crate::engine3d::geometry::Mesh3D;
 use crate::engine3d::math::{DQuat, DVec3, Mat4, Vec3};

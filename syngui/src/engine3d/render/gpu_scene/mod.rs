@@ -3,7 +3,7 @@ use crate::engine3d::geometry::{
     GpuInstance, GpuTriangle, MeshLibrary,
 };
 use crate::engine3d::materials::{GpuMaterial, GpuTextureMeta};
-use crate::engine3d::math::{Aabb, DVec3, Mat4};
+use crate::engine3d::math::{Aabb, DVec3, Mat4, Vec3};
 use crate::engine3d::render::decals::GpuDecal;
 use crate::engine3d::scene::{LightKind, Scene3D};
 
@@ -224,6 +224,10 @@ impl GpuSceneBuffers {
         }
     }
 
+    pub fn blas_offset(&self, mesh_idx: usize) -> Option<(u32, u32, Aabb)> {
+        self.blas_offsets.get(mesh_idx).copied()
+    }
+
     pub fn sync_volume(
         &mut self,
         device: &wgpu::Device,
@@ -395,7 +399,13 @@ impl GpuSceneBuffers {
                     let blas = &self.blas_cache[i].1;
                     let node_off = all_blas_nodes.len() as u32;
                     let tri_off = all_tris.len() as u32;
-                    self.blas_offsets.push((node_off, tri_off, blas.bounds));
+                    let b = if mesh.skin.is_some() {
+                        let pad = Vec3::splat(0.45);
+                        Aabb::new(blas.bounds.min - pad, blas.bounds.max + pad)
+                    } else {
+                        blas.bounds
+                    };
+                    self.blas_offsets.push((node_off, tri_off, b));
                     all_blas_nodes.extend_from_slice(&blas.nodes);
                     all_tris.extend_from_slice(&blas.triangles);
                 }

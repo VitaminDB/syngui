@@ -1,3 +1,7 @@
+pub mod blas_refit;
+
+pub use blas_refit::GpuSkinBlasPipeline;
+
 use crate::engine3d::animation::SkinWeight;
 use crate::engine3d::geometry::{Mesh3D, Vertex3D};
 use crate::engine3d::math::Mat4;

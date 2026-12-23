@@ -1,7 +1,15 @@
 pub mod qem;
 
-use crate::engine3d::math::{Aabb, DVec3, Vec2, Vec3, Vec4};
+use crate::engine3d::animation::SkinWeight;
+use crate::engine3d::math::{Aabb, DVec3, Mat4, Vec2, Vec3, Vec4};
 use crate::engine3d::scene::graph::MeshHandle;
+
+#[derive(Clone, Debug)]
+pub struct MeshSkinData {
+    pub weights: Vec<SkinWeight>,
+    pub bone_matrices: Vec<Mat4>,
+    pub revision: u64,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -46,6 +54,7 @@ pub struct Mesh3D {
     pub indices: Vec<u32>,
     pub bounds: Aabb,
     pub revision: u64,
+    pub skin: Option<MeshSkinData>,
 }
 
 impl Mesh3D {
@@ -55,10 +64,20 @@ impl Mesh3D {
             indices,
             bounds: Aabb::EMPTY,
             revision: 1,
+            skin: None,
         };
         m.recompute_bounds();
         m.recompute_tangents();
         m
+    }
+
+    pub fn attach_skin(&mut self, weights: Vec<SkinWeight>, bone_count: usize) {
+        self.skin = Some(MeshSkinData {
+            weights,
+            bone_matrices: vec![Mat4::IDENTITY; bone_count.max(1)],
+            revision: 1,
+        });
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn recompute_bounds(&mut self) {
@@ -184,6 +203,7 @@ impl Mesh3D {
 pub struct MeshLibrary {
     pub meshes: Vec<Mesh3D>,
     pub revision: u64,
+    pub skin_revision: u64,
 }
 
 impl MeshLibrary {
@@ -193,9 +213,23 @@ impl MeshLibrary {
 
     pub fn add(&mut self, mesh: Mesh3D) -> MeshHandle {
         let id = self.meshes.len() as u32;
+        if mesh.skin.is_some() {
+            self.skin_revision = self.skin_revision.wrapping_add(1);
+        }
         self.meshes.push(mesh);
         self.revision = self.revision.wrapping_add(1);
         MeshHandle(id)
+    }
+
+    pub fn set_skin_matrices(&mut self, handle: MeshHandle, matrices: &[Mat4]) {
+        if let Some(m) = self.meshes.get_mut(handle.0 as usize) {
+            if let Some(sk) = &mut m.skin {
+                sk.bone_matrices.clear();
+                sk.bone_matrices.extend_from_slice(matrices);
+                sk.revision = sk.revision.wrapping_add(1);
+                self.skin_revision = self.skin_revision.wrapping_add(1);
+            }
+        }
     }
 
     pub fn get(&self, handle: MeshHandle) -> Option<&Mesh3D> {
