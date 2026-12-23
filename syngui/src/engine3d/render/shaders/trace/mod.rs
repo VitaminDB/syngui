@@ -1,9 +1,6 @@
 pub const WGSL_PATHTRACE_MAIN: &str = r#"
 fn srgb_to_lin_ch(c: f32) -> f32 {
-    if c <= 0.04045 {
-        return c * (1.0 / 12.92);
-    }
-    return pow((c + 0.055) * (1.0 / 1.055), 2.4);
+    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
 fn unpack_srgb_rgb(p: u32) -> vec3<f32> {
@@ -128,7 +125,7 @@ fn sample_tex_aniso(
     let major_w = minor_w / ndotv;
     let aniso_ratio = clamp(major_w / max(minor_w, 1e-6), 1.0, 4.0);
     let base_lod = max(log2(max(minor_w * dim, 1.0)), 0.0);
-    if aniso_ratio < 1.35 {
+    if aniso_ratio < 1.55 {
         return sample_tex_trilinear(tex_idx, uv, base_lod, is_srgb);
     }
     let t = hit.tangent.xyz;
@@ -140,12 +137,75 @@ fn sample_tex_aniso(
         vec2<f32>(dot(view_proj, t), dot(view_proj, b)) / max(vp_len, 1e-5),
         vp_len > 1e-5,
     );
-    let step_uv = aniso_uv * (major_w * 0.25);
-    let c0 = sample_tex_trilinear(tex_idx, uv - step_uv * 1.5, base_lod, is_srgb);
-    let c1 = sample_tex_trilinear(tex_idx, uv - step_uv * 0.5, base_lod, is_srgb);
-    let c2 = sample_tex_trilinear(tex_idx, uv + step_uv * 0.5, base_lod, is_srgb);
-    let c3 = sample_tex_trilinear(tex_idx, uv + step_uv * 1.5, base_lod, is_srgb);
-    return (c0 + c1 + c2 + c3) * 0.25;
+    let step_uv = aniso_uv * (major_w * 0.32);
+    let c0 = sample_tex_trilinear(tex_idx, uv - step_uv, base_lod, is_srgb);
+    let c1 = sample_tex_trilinear(tex_idx, uv + step_uv, base_lod, is_srgb);
+    return (c0 + c1) * 0.5;
+}
+
+fn world_hash3(p: vec3<i32>) -> f32 {
+    let h = pcg_hash(bitcast<u32>(p.x * 374761393 + p.y * 668265263 + p.z * 2147483647));
+    return f32(h & 1023u) * (1.0 / 1023.0);
+}
+
+fn world_noise3(p: vec3<f32>) -> f32 {
+    let fi = floor(p);
+    let ip = vec3<i32>(fi);
+    let f = p - fi;
+    let u = f * f * (vec3<f32>(3.0) - 2.0 * f);
+    let n000 = world_hash3(ip);
+    let n100 = world_hash3(ip + vec3<i32>(1, 0, 0));
+    let n010 = world_hash3(ip + vec3<i32>(0, 1, 0));
+    let n110 = world_hash3(ip + vec3<i32>(1, 1, 0));
+    let n001 = world_hash3(ip + vec3<i32>(0, 0, 1));
+    let n101 = world_hash3(ip + vec3<i32>(1, 0, 1));
+    let n011 = world_hash3(ip + vec3<i32>(0, 1, 1));
+    let n111 = world_hash3(ip + vec3<i32>(1, 1, 1));
+    let x00 = mix(n000, n100, u.x);
+    let x10 = mix(n010, n110, u.x);
+    let x01 = mix(n001, n101, u.x);
+    let x11 = mix(n011, n111, u.x);
+    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
+
+fn apply_world_macro_detail(hit: HitInfo, mat_in: Material) -> Material {
+    var m = mat_in;
+    if m.tex_indices.x < 0 {
+        return m;
+    }
+    let tinfo = tex_meta[u32(m.tex_indices.x)];
+    if (tinfo.flags & 1u) == 0u {
+        return m;
+    }
+    let n_lo = world_noise3(hit.pos * 0.16);
+    let n_hi = world_noise3(hit.pos * 0.62 + vec3<f32>(11.3, 5.7, 23.1));
+    let macro_v = n_lo * 0.65 + n_hi * 0.35;
+    let tint = mix(vec3<f32>(0.90, 0.89, 0.87), vec3<f32>(1.10, 1.07, 1.03), macro_v);
+    let is_wall = abs(hit.geo_normal.y) < 0.45;
+    let base_grime = select(1.0, mix(0.76, 1.0, smoothstep(0.0, 0.85, hit.pos.y)), is_wall);
+    m.base_color_metallic = vec4<f32>(
+        m.base_color_metallic.xyz * tint * base_grime,
+        m.base_color_metallic.w,
+    );
+    var r = m.roughness_ior_trans_abbe.x;
+    let is_floor = hit.geo_normal.y > 0.75;
+    if is_floor && r < 0.48 {
+        let puddle = smoothstep(0.56, 0.74, n_lo);
+        r = mix(r, 0.045, puddle * 0.85);
+        m.base_color_metallic = vec4<f32>(
+            m.base_color_metallic.xyz * mix(1.0, 0.62, puddle),
+            m.base_color_metallic.w,
+        );
+    } else {
+        r = clamp(r + (macro_v - 0.5) * 0.22, 0.05, 0.98);
+    }
+    m.roughness_ior_trans_abbe = vec4<f32>(
+        r,
+        m.roughness_ior_trans_abbe.y,
+        m.roughness_ior_trans_abbe.z,
+        m.roughness_ior_trans_abbe.w,
+    );
+    return m;
 }
 
 fn parallax_uv(hit: HitInfo, mat: Material, wo: vec3<f32>, lod: f32) -> vec2<f32> {
@@ -218,6 +278,9 @@ fn resolve_material(
             is_primary,
         );
         m.emission_strength = vec4<f32>(m.emission_strength.xyz * e, m.emission_strength.w);
+    }
+    if is_primary {
+        m = apply_world_macro_detail(hit, m);
     }
     return m;
 }
@@ -348,7 +411,7 @@ fn trace_shadow_transmittance(ro_init: vec3<f32>, rd: vec3<f32>, t_max: f32, sid
     var ro = ro_init;
     var rem = t_max;
     var tr = vec3<f32>(1.0);
-    for (var step = 0; step < 6; step += 1) {
+    for (var step = 0; step < 3; step += 1) {
         let hit = trace_scene(ro, rd, rem, 1.0, false, side_mask);
         if hit.inst_idx == 0xFFFFFFFFu {
             return tr;
@@ -673,12 +736,15 @@ fn trace_realtime_pathtrace(
 
         if trans < 0.9 {
             let direct = eval_direct_lights(hit_s, mat, wo, 1.0, side_mask, seed);
-            radiance += throughput * direct * mix(0.65, 1.0, ao);
+            radiance += throughput * direct * mix(0.68, 1.0, ao);
+            if bounce == 0u && trans < 0.3 {
+                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * 0.30;
+            }
         }
 
         if bounce + 1u >= max_bounces {
             if trans < 0.5 {
-                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * 0.65;
+                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * 0.92;
             }
             break;
         }
@@ -707,6 +773,16 @@ fn trace_realtime_pathtrace(
             }
             throughput /= p_survive;
         }
+    }
+    if *first_depth < 5e4 && *first_depth > 2.0 && u_cam.sky_params.w > 0.5 {
+        let fog_d = max(*first_depth - 2.0, 0.0);
+        let fog_f = (1.0 - exp(-fog_d * 0.0046)) * 0.68;
+        let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
+        let horiz_rd = normalize(vec3<f32>(rd_init.x, max(rd_init.y, 0.06), rd_init.z));
+        let sun_mie = pow(max(dot(rd_init, sun_dir), 0.0), 7.0);
+        let fog_col = eval_physical_sky(horiz_rd, false) * 0.82
+            + eval_sun_radiance() * (sun_mie * 0.022);
+        radiance = mix(radiance, fog_col, fog_f);
     }
     if primary_wire > 0.01 {
         let luma = dot(radiance, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -930,6 +1006,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         let ndc_y = 1.0 - ((f32(gid.y) + jy) / f32(height)) * 2.0;
 
         var rd = normalize(c_fwd + c_right * (ndc_x * half_w) + c_up * (ndc_y * half_h));
+        let rd_init = rd;
         var ro = c_pos;
 
         if aperture_r > 1e-5 {
@@ -1068,7 +1145,17 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
 
-        if primary_wire > 0.01 {
+        if first_depth < 5e4 && first_depth > 2.0 && u_cam.sky_params.w > 0.5 {
+            let fog_d = max(first_depth - 2.0, 0.0);
+            let fog_f = (1.0 - exp(-fog_d * 0.0046)) * 0.68;
+            let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
+            let horiz_rd = normalize(vec3<f32>(rd_init.x, max(rd_init.y, 0.06), rd_init.z));
+            let sun_mie = pow(max(dot(rd_init, sun_dir), 0.0), 7.0);
+            let fog_col = eval_physical_sky(horiz_rd, false) * 0.82
+                + eval_sun_radiance() * (sun_mie * 0.022);
+            radiance = mix(radiance, fog_col, fog_f);
+        }
+    if primary_wire > 0.01 {
             let luma = dot(radiance, vec3<f32>(0.2126, 0.7152, 0.0722));
             let wire_col = select(vec3<f32>(0.35, 0.78, 1.0), vec3<f32>(0.03, 0.06, 0.12), luma > 0.35);
             radiance = mix(radiance, wire_col, primary_wire * 0.88);

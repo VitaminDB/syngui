@@ -18,6 +18,9 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod file_picker;
+pub use file_picker::{pick_file, pick_save_file, FileFilter};
+
 #[cfg(target_os = "android")]
 pub(crate) mod android;
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
