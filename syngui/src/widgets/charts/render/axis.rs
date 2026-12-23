@@ -256,6 +256,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ticks_are_not_finer_than_min_step() {
+        let values = |axis: AxisConfig, max: f64| -> Vec<f64> {
+            axis.ticks(0.0, max).into_iter().map(|t| t.0).collect()
+        };
+        assert!(values(AxisConfig::new(), 1.0).contains(&0.2));
+        assert_eq!(values(AxisConfig::new().min_step(1.0), 1.0), [0.0, 1.0]);
+        let wide = values(AxisConfig::new().min_step(1.0), 100.0);
+        assert_eq!(wide, values(AxisConfig::new(), 100.0));
+    }
+
+    #[test]
     fn long_title_widens_the_right_axis() {
         let width = |axis: AxisConfig| right_axis_width(&axis, (0.0, 1.0), 11.0, 14.0, None);
         let plain = width(AxisConfig::new());

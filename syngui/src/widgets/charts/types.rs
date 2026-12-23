@@ -280,6 +280,7 @@ pub struct AxisConfig {
     pub inverse: bool,
     pub scale: AxisScale,
     pub color: Option<Color>,
+    pub min_step: Option<f64>,
 }
 
 impl Default for AxisConfig {
@@ -296,6 +297,7 @@ impl Default for AxisConfig {
             inverse: false,
             scale: AxisScale::Linear,
             color: None,
+            min_step: None,
         }
     }
 }
@@ -311,6 +313,13 @@ impl std::fmt::Debug for AxisConfig {
             .field("show_labels", &self.show_labels)
             .finish()
     }
+}
+
+fn multiples(min: f64, max: f64, step: f64) -> Vec<f64> {
+    let last = (max / step).ceil() as i64;
+    ((min / step).floor() as i64..=last)
+        .map(|n| n as f64 * step)
+        .collect()
 }
 
 impl AxisConfig {
@@ -360,6 +369,13 @@ impl AxisConfig {
         self
     }
 
+    /// Наименьший шаг делений: у целых значений и значений с известной
+    /// точностью подписи не повторяются при сильном увеличении.
+    pub fn min_step(mut self, step: f64) -> Self {
+        self.min_step = (step > 0.0).then_some(step);
+        self
+    }
+
     /// Ось времени: значения — секунды Unix, `utc_offset` — смещение местного
     /// времени в секундах. Деления встают на круглые местные часы и даты.
     pub fn time(mut self, utc_offset: i32) -> Self {
@@ -375,7 +391,15 @@ impl AxisConfig {
 
     pub(crate) fn ticks(&self, min: f64, max: f64) -> Vec<(f64, String)> {
         let ticks = match self.scale {
-            AxisScale::Linear => compute_ticks(min, max, self.tick_count),
+            AxisScale::Linear => {
+                let ticks = compute_ticks(min, max, self.tick_count);
+                match (self.min_step, ticks.as_slice()) {
+                    (Some(least), [a, b, ..]) if b - a < least * (1.0 - 1e-9) => {
+                        multiples(min, max, least)
+                    }
+                    _ => ticks,
+                }
+            }
             AxisScale::Time { utc_offset } => time_ticks(min, max, self.tick_count, utc_offset),
         };
         let step = time_step(min, max, self.tick_count);
