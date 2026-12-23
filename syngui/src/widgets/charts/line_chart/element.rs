@@ -67,6 +67,7 @@ impl Widget for LineChart {
             mss: MssFields::new(),
             mss_grid_color: None,
             mss_axis_color: None,
+            mss_series: Vec::new(),
             mss_axis_font_size: None,
             mss_title_font_size: None,
             mss_legend_font_size: None,
@@ -148,6 +149,8 @@ struct LineChartElement {
 
     mss_grid_color: Option<Color>,
     mss_axis_color: Option<Color>,
+    /// Цвета серий из темы: `series-1`…`series-12` по порядку.
+    mss_series: Vec<Option<Color>>,
     mss_axis_font_size: Option<f32>,
     mss_title_font_size: Option<f32>,
     mss_legend_font_size: Option<f32>,
@@ -160,13 +163,33 @@ struct LineChartElement {
     text_measure: Option<Arc<dyn TextMeasure>>,
 }
 
+const SERIES_PROPERTIES: [&str; 12] = [
+    "series-1",
+    "series-2",
+    "series-3",
+    "series-4",
+    "series-5",
+    "series-6",
+    "series-7",
+    "series-8",
+    "series-9",
+    "series-10",
+    "series-11",
+    "series-12",
+];
+
 impl LineChartElement {
     fn resolve_colors(&mut self) {
         self.resolved_colors = self
             .series
             .iter()
             .enumerate()
-            .map(|(i, s)| s.style.color.unwrap_or_else(|| palette_color(i)))
+            .map(|(i, s)| {
+                s.style
+                    .color
+                    .or_else(|| self.mss_series.get(i).copied().flatten())
+                    .unwrap_or_else(|| palette_color(i))
+            })
             .collect();
     }
 
@@ -992,6 +1015,15 @@ impl Element for LineChartElement {
         }
         if let Some(c) = style.get("axis-color").and_then(|v| v.as_color()) {
             self.mss_axis_color = Some(crate::animation::transition::mss_color_to_core(c));
+        }
+        let series: Vec<Option<Color>> = SERIES_PROPERTIES
+            .iter()
+            .map(|name| style.get(name).and_then(|v| v.as_color()))
+            .map(|c| c.map(crate::animation::transition::mss_color_to_core))
+            .collect();
+        if series != self.mss_series {
+            self.mss_series = series;
+            self.resolve_colors();
         }
         if let Some(v) = style.get("axis-font-size").and_then(|v| v.as_px()) {
             self.mss_axis_font_size = Some(v);

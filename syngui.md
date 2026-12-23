@@ -1225,7 +1225,8 @@ SunburstChart::new().levels(4).total(bytes as f64)
     .on_hover(|id: Option<u64>| ..).on_click(|id| ..).on_center_click(|| ..)
     .on_secondary_click(|id: Option<u64>, at: Point| ..)  // MSS: color, center-color, label-font-size
 ```
-Цвета/сетка/шрифты — через MSS: `grid-color`, `axis-color`, `axis-font-size`,
+Цвета/сетка/шрифты — через MSS: `series-1`…`series-12` (цвета серий `LineChart`),
+`grid-color`, `axis-color`, `axis-font-size`,
 `legend-font-size`, `label-color`, `tooltip-background`, `point-size` и т.д.
 
 ### 7.8. Обратная связь и оверлеи
