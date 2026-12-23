@@ -82,11 +82,16 @@ fn parallax_uv(hit: HitInfo, mat: Material, wo: vec3<f32>, lod: f32) -> vec2<f32
     if h_tex < 0 || h_scale <= 1e-5 || hit.t > 35.0 {
         return hit.uv;
     }
+    let tinfo = tex_meta[u32(h_tex)];
+    if (tinfo.flags & 1u) == 0u {
+        return hit.uv;
+    }
     let t = hit.tangent.xyz;
     let b = cross(hit.normal, t) * hit.tangent.w;
-    let v_ts = vec3<f32>(dot(wo, t), dot(wo, b), max(dot(wo, hit.normal), 0.2));
+    let ndotv = clamp(dot(wo, hit.normal), 0.0, 1.0);
+    let v_ts = vec3<f32>(dot(wo, t), dot(wo, b), ndotv + 0.42);
     let h_val = sample_tex_trilinear(h_tex, hit.uv, lod, false).x - 0.5;
-    let fade = clamp(1.0 - hit.t / 35.0, 0.0, 1.0);
+    let fade = clamp(1.0 - hit.t / 35.0, 0.0, 1.0) * smoothstep(0.05, 0.35, ndotv);
     let delta = (v_ts.xy / v_ts.z) * (h_val * h_scale * fade);
     return hit.uv - delta;
 }
