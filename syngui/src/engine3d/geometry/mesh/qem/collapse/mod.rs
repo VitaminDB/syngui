@@ -1,7 +1,302 @@
+use super::clean;
 use super::math::{cross3, dot3, len3, sub3, uv_dist_sq, HeapEntry, Quadric, Tri};
 use super::DecimateOptions;
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrd};
+
+pub fn run_fast_manifold_precollapse(
+    v_pos: &mut Vec<[f64; 3]>,
+    tris: &mut Vec<Tri>,
+    target_tris: usize,
+    ext: f64,
+    max_edge_frac: f32,
+    protect_seams: bool,
+    allow_seam_collapse: bool,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&dyn Fn(f32)>,
+) -> bool {
+    let pre_target = (target_tris * 3).max(80_000);
+    let mut alive_tris = tris.iter().filter(|t| t.alive).count();
+    if alive_tris <= pre_target {
+        return false;
+    }
+    let start_alive = alive_tris;
+    let max_len = ext * (max_edge_frac.max(0.06) as f64);
+    let mut edge_thresh = (ext * 0.0018).min(max_len);
+    let mut cur_protect_seams = protect_seams;
+
+    let mut counts: Vec<u32> = Vec::new();
+    let mut offsets: Vec<u32> = Vec::new();
+    let mut csr_tris = Vec::<u32>::new();
+    let mut locked: Vec<bool> = Vec::new();
+    let mut is_boundary: Vec<bool> = Vec::new();
+    let mut neigh_u = Vec::<u32>::with_capacity(16);
+    let mut neigh_v = Vec::<u32>::with_capacity(16);
+
+    for pass in 0..24 {
+        if alive_tris <= pre_target {
+            break;
+        }
+        if let Some(c) = cancel {
+            if c.load(AtomicOrd::Relaxed) {
+                return true;
+            }
+        }
+        if tris.len() > 200_000 && alive_tris * 2 < tris.len() {
+            let (np, nt) = clean::compact_alive_mesh(std::mem::take(v_pos), std::mem::take(tris));
+            *v_pos = np;
+            *tris = nt;
+        }
+        let nv = v_pos.len();
+        counts.resize(nv, 0);
+        counts.fill(0);
+        offsets.resize(nv + 1, 0);
+        locked.resize(nv, false);
+        is_boundary.resize(nv, false);
+        for t in tris.iter() {
+            if !t.alive {
+                continue;
+            }
+            counts[t.v[0] as usize] += 1;
+            counts[t.v[1] as usize] += 1;
+            counts[t.v[2] as usize] += 1;
+        }
+        let mut sum = 0u32;
+        for i in 0..nv {
+            offsets[i] = sum;
+            sum += counts[i];
+        }
+        offsets[nv] = sum;
+        csr_tris.resize(sum as usize, 0);
+        counts.copy_from_slice(&offsets[..nv]);
+        for (ti, t) in tris.iter().enumerate() {
+            if !t.alive {
+                continue;
+            }
+            for &vid in &t.v {
+                let pos = counts[vid as usize] as usize;
+                csr_tris[pos] = ti as u32;
+                counts[vid as usize] += 1;
+            }
+        }
+
+        is_boundary.fill(false);
+        for u in 0..nv {
+            let ts = &csr_tris[offsets[u] as usize..offsets[u + 1] as usize];
+            if ts.is_empty() {
+                continue;
+            }
+            neigh_u.clear();
+            let mut non_paired = false;
+            for &ti in ts {
+                let t = &tris[ti as usize];
+                for &w in &t.v {
+                    if w != u as u32 {
+                        neigh_u.push(w);
+                    }
+                }
+            }
+            neigh_u.sort_unstable();
+            let mut i = 0;
+            while i < neigh_u.len() {
+                let w = neigh_u[i];
+                let mut j = i + 1;
+                while j < neigh_u.len() && neigh_u[j] == w {
+                    j += 1;
+                }
+                if j - i != 2 {
+                    non_paired = true;
+                    break;
+                }
+                i = j;
+            }
+            if non_paired {
+                is_boundary[u] = true;
+            }
+        }
+
+        locked.fill(false);
+        let thresh_sq = edge_thresh * edge_thresh;
+        let mut collapsed_this_pass = 0usize;
+        let nt = tris.len();
+
+        for ti in 0..nt {
+            if alive_tris <= pre_target {
+                break;
+            }
+            if !tris[ti].alive {
+                continue;
+            }
+            let tv = tris[ti].v;
+            let mut best_pair: Option<(u32, u32)> = None;
+            let mut best_d2 = thresh_sq;
+            for k in 0..3 {
+                let u = tv[k];
+                let v = tv[(k + 1) % 3];
+                if locked[u as usize] || locked[v as usize] {
+                    continue;
+                }
+                if is_boundary[u as usize] || is_boundary[v as usize] {
+                    continue;
+                }
+                let d = sub3(v_pos[v as usize], v_pos[u as usize]);
+                let d2 = dot3(d, d);
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_pair = Some((u, v));
+                }
+            }
+            let Some((u, v)) = best_pair else {
+                continue;
+            };
+
+            let u_ts = &csr_tris[offsets[u as usize] as usize..offsets[u as usize + 1] as usize];
+            let v_ts = &csr_tris[offsets[v as usize] as usize..offsets[v as usize + 1] as usize];
+
+            let mut shared = 0u32;
+            neigh_u.clear();
+            let mut u_has_seam = false;
+            let mut u_ref_uv: Option<[f32; 2]> = None;
+            for &uti in u_ts {
+                let t = &tris[uti as usize];
+                if !t.alive {
+                    continue;
+                }
+                let has_v = t.v[0] == v || t.v[1] == v || t.v[2] == v;
+                if has_v {
+                    shared += 1;
+                }
+                for k in 0..3 {
+                    let w = t.v[k];
+                    if w == u {
+                        if let Some(ru) = u_ref_uv {
+                            if uv_dist_sq(ru, t.uv[k]) > 1e-4 {
+                                u_has_seam = true;
+                            }
+                        } else {
+                            u_ref_uv = Some(t.uv[k]);
+                        }
+                    } else if w != v && !neigh_u.contains(&w) {
+                        neigh_u.push(w);
+                    }
+                }
+            }
+            if shared != 2 {
+                continue;
+            }
+            if cur_protect_seams && u_has_seam {
+                continue;
+            }
+
+            let mut common = 0u32;
+            neigh_v.clear();
+            let mut v_uv_at_shared: Option<[f32; 2]> = None;
+            for &vti in v_ts {
+                let t = &tris[vti as usize];
+                if !t.alive {
+                    continue;
+                }
+                let has_u = t.v[0] == u || t.v[1] == u || t.v[2] == u;
+                for k in 0..3 {
+                    let w = t.v[k];
+                    if w == v && has_u && v_uv_at_shared.is_none() {
+                        v_uv_at_shared = Some(t.uv[k]);
+                    } else if w != u && w != v && !neigh_v.contains(&w) {
+                        neigh_v.push(w);
+                        if neigh_u.contains(&w) {
+                            common += 1;
+                        }
+                    }
+                }
+            }
+            if common != 2 {
+                continue;
+            }
+
+            let p_dst = v_pos[v as usize];
+            let mut norm_ok = true;
+            for &uti in u_ts {
+                let t = &tris[uti as usize];
+                if !t.alive || t.v[0] == v || t.v[1] == v || t.v[2] == v {
+                    continue;
+                }
+                let p0 = v_pos[t.v[0] as usize];
+                let p1 = v_pos[t.v[1] as usize];
+                let p2 = v_pos[t.v[2] as usize];
+                let old_n = cross3(sub3(p1, p0), sub3(p2, p0));
+                let old_l = len3(old_n);
+                if old_l < 1e-14 {
+                    continue;
+                }
+                let np0 = if t.v[0] == u { p_dst } else { p0 };
+                let np1 = if t.v[1] == u { p_dst } else { p1 };
+                let np2 = if t.v[2] == u { p_dst } else { p2 };
+                let new_n = cross3(sub3(np1, np0), sub3(np2, np0));
+                let new_l = len3(new_n);
+                if new_l < 1e-14 || dot3(old_n, new_n) < 0.35 * old_l * new_l {
+                    norm_ok = false;
+                    break;
+                }
+            }
+            if !norm_ok {
+                continue;
+            }
+
+            let dst_uv = v_uv_at_shared.or(u_ref_uv).unwrap_or([0.0, 0.0]);
+            for &uti in u_ts {
+                let t = &mut tris[uti as usize];
+                if !t.alive {
+                    continue;
+                }
+                if t.v[0] == v || t.v[1] == v || t.v[2] == v {
+                    t.alive = false;
+                    alive_tris -= 1;
+                } else {
+                    for k in 0..3 {
+                        if t.v[k] == u {
+                            t.v[k] = v;
+                            if !u_has_seam {
+                                t.uv[k] = dst_uv;
+                            }
+                        }
+                    }
+                }
+            }
+
+            locked[u as usize] = true;
+            locked[v as usize] = true;
+            for &w in &neigh_u {
+                locked[w as usize] = true;
+            }
+            for &w in &neigh_v {
+                locked[w as usize] = true;
+            }
+            collapsed_this_pass += 1;
+        }
+
+        if let Some(cb) = progress {
+            let frac = (start_alive.saturating_sub(alive_tris) as f32)
+                / (start_alive.saturating_sub(pre_target).max(1) as f32);
+            cb(0.18 + 0.32 * frac.clamp(0.0, 1.0));
+        }
+
+        if collapsed_this_pass < 64 {
+            if edge_thresh >= max_len * 0.99 {
+                if cur_protect_seams && allow_seam_collapse && alive_tris > pre_target {
+                    cur_protect_seams = false;
+                    edge_thresh = (ext * 0.004).min(max_len);
+                } else {
+                    break;
+                }
+            } else {
+                edge_thresh = (edge_thresh * 2.0).min(max_len);
+            }
+        } else if pass >= 1 {
+            edge_thresh = (edge_thresh * 1.5).min(max_len);
+        }
+    }
+    false
+}
 
 fn find_matching_uv(
     tris: &[Tri],
@@ -83,7 +378,8 @@ fn can_collapse_uv(
             continue;
         }
         for k in 0..3 {
-            if t.v[k] == src && find_matching_uv(tris, vert_tris, src, dst, t.uv[k], false).is_none() {
+            if t.v[k] == src && find_matching_uv(tris, vert_tris, src, dst, t.uv[k], false).is_none()
+            {
                 return false;
             }
         }
@@ -91,13 +387,14 @@ fn can_collapse_uv(
     true
 }
 
-fn link_and_manifold_ok(
+fn link_and_manifold_status(
     tris: &[Tri],
     vert_tris: &[Vec<u32>],
     is_boundary: &[bool],
     u: u32,
     v: u32,
-) -> bool {
+    allow_pinch: bool,
+) -> u8 {
     let mut shared_tris = 0u32;
     let mut neigh_u: Vec<u32> = Vec::with_capacity(16);
     for &ti in &vert_tris[u as usize] {
@@ -116,10 +413,10 @@ fn link_and_manifold_ok(
         }
     }
     if shared_tris == 0 || shared_tris > 2 {
-        return false;
+        return 0;
     }
     if shared_tris == 2 && is_boundary[u as usize] && is_boundary[v as usize] {
-        return false;
+        return 0;
     }
 
     let mut common = 0u32;
@@ -138,9 +435,16 @@ fn link_and_manifold_ok(
             }
         }
     }
-    common == shared_tris
+    if common == shared_tris {
+        1
+    } else if allow_pinch && common > shared_tris {
+        2
+    } else {
+        0
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn normals_ok_after_collapse(
     v_pos: &[[f64; 3]],
     tris: &[Tri],
@@ -251,8 +555,9 @@ fn evaluate_edge(
             best_p = pu;
         }
     }
-    if uv_u_to_v && uv_v_to_u && (strict_u_to_v && strict_v_to_u) {
-        let cm = q_sum.eval(pm);
+    if uv_u_to_v && uv_v_to_u && (relaxed_uv || (strict_u_to_v && strict_v_to_u)) {
+        let pen = seam_penalty(strict_u_to_v && strict_v_to_u);
+        let cm = q_sum.eval(pm) * pen;
         if cm < best_cost {
             best_cost = cm;
             best_mode = 0;
@@ -262,7 +567,7 @@ fn evaluate_edge(
             if let Some(po) = q_sum.solve_optimal() {
                 let d_e = len3(sub3(pv, pu));
                 if len3(sub3(po, pm)) <= d_e * 1.15 {
-                    let co = q_sum.eval(po);
+                    let co = q_sum.eval(po) * pen;
                     if co < best_cost {
                         best_cost = co;
                         best_mode = 0;
@@ -288,16 +593,92 @@ fn evaluate_edge(
 }
 
 pub fn run_qem_collapse(
-    v_pos: &mut [[f64; 3]],
-    tris: &mut [Tri],
+    v_pos: &mut Vec<[f64; 3]>,
+    tris: &mut Vec<Tri>,
     target_tris: usize,
+    ext: f64,
     opts: &DecimateOptions,
     cancel: Option<&AtomicBool>,
     progress: Option<&dyn Fn(f32)>,
 ) -> bool {
+    let initial_alive = tris.iter().filter(|t| t.alive).count();
+    if initial_alive <= target_tris {
+        return false;
+    }
+    for round in 0..8 {
+        let alive_now = tris.iter().filter(|t| t.alive).count();
+        if alive_now <= target_tris {
+            break;
+        }
+        let phases: &[(bool, f64, bool)] = if round == 0 {
+            if opts.allow_seam_collapse {
+                if opts.protect_uv_seams {
+                    &[(false, 0.25, false), (true, 0.12, false), (true, 0.0, true)]
+                } else {
+                    &[(true, 0.18, false), (true, 0.0, true)]
+                }
+            } else {
+                &[(false, 0.25, false), (false, 0.02, true)]
+            }
+        } else {
+            let rel = opts.allow_seam_collapse || !opts.protect_uv_seams;
+            &[(rel, 0.12, false), (rel, 0.0, true)]
+        };
+
+        let cancelled = run_qem_pass(
+            v_pos,
+            tris,
+            target_tris,
+            initial_alive,
+            ext,
+            opts,
+            phases,
+            cancel,
+            progress,
+        );
+        if cancelled {
+            return true;
+        }
+        let after_alive = tris.iter().filter(|t| t.alive).count();
+        if after_alive <= target_tris {
+            break;
+        }
+        if opts.clean_non_manifold {
+            clean::clean_non_manifold_edges(v_pos, tris, 1);
+        } else {
+            clean::remove_duplicate_faces(tris);
+        }
+        if opts.remove_small_components || opts.keep_largest_component {
+            clean::filter_components(v_pos, tris, false, 0.005);
+        }
+        if opts.fill_small_holes && opts.max_hole_edges >= 3 {
+            let max_h = opts.max_hole_edges.max(64);
+            clean::fill_small_boundary_holes(v_pos, tris, max_h);
+        }
+        let (np, nt) = clean::compact_alive_mesh(std::mem::take(v_pos), std::mem::take(tris));
+        *v_pos = np;
+        *tris = nt;
+        if tris.len() >= alive_now {
+            break;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_qem_pass(
+    v_pos: &mut [[f64; 3]],
+    tris: &mut [Tri],
+    target_tris: usize,
+    initial_alive: usize,
+    ext: f64,
+    opts: &DecimateOptions,
+    phases: &[(bool, f64, bool)],
+    cancel: Option<&AtomicBool>,
+    progress: Option<&dyn Fn(f32)>,
+) -> bool {
     let nv = v_pos.len();
-    let start_alive = tris.iter().filter(|t| t.alive).count();
-    let mut alive_tris = start_alive;
+    let mut alive_tris = tris.iter().filter(|t| t.alive).count();
     if alive_tris <= target_tris {
         return false;
     }
@@ -339,7 +720,9 @@ pub fn run_qem_collapse(
             };
             let e = edge_tris.entry(ek).or_insert((0, u0, u1, 0, fnrm, 0));
             if e.0 > 0 {
-                if opts.protect_uv_seams && (uv_dist_sq(e.1, u0) > 1e-4 || uv_dist_sq(e.2, u1) > 1e-4) {
+                if opts.protect_uv_seams
+                    && (uv_dist_sq(e.1, u0) > 1e-4 || uv_dist_sq(e.2, u1) > 1e-4)
+                {
                     e.3 = 1;
                 }
                 if opts.preserve_sharp_edges && dot3(e.4, fnrm) < 0.72 {
@@ -397,25 +780,14 @@ pub fn run_qem_collapse(
     }
 
     let mut vert_ver = vec![0u32; nv];
-    let total_to_remove = start_alive.saturating_sub(target_tris).max(1) as f32;
+    let total_to_remove = initial_alive.saturating_sub(target_tris).max(1) as f32;
     let mut step_counter = 0usize;
     let mut neigh_buf: Vec<u32> = Vec::with_capacity(32);
 
-    let phases: &[bool] = if opts.allow_seam_collapse {
-        if opts.protect_uv_seams {
-            &[false, true]
-        } else {
-            &[true]
-        }
-    } else {
-        &[false]
-    };
-
-    for (phase_i, &relaxed) in phases.iter().enumerate() {
+    for (phase_i, &(relaxed, min_cos, allow_pinch)) in phases.iter().enumerate() {
         if alive_tris <= target_tris {
             break;
         }
-        let min_cos = if relaxed { 0.12 } else { 0.25 };
         let mut heap: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(alive_tris);
         if phase_i == 0 {
             for (&(a, b), &(cnt, _, _, _, _, _)) in &edge_tris {
@@ -471,7 +843,15 @@ pub fn run_qem_collapse(
             }
         }
 
-        while alive_tris > target_tris {
+        let pinch_cap = if allow_pinch {
+            ((alive_tris.saturating_sub(target_tris)) / 8).clamp(512, 2_500)
+        } else {
+            usize::MAX
+        };
+        let max_pinch_len_sq = (ext * 0.08) * (ext * 0.08);
+        let mut pinch_count = 0usize;
+
+        while alive_tris > target_tris && pinch_count < pinch_cap {
             step_counter += 1;
             if step_counter & 1023 == 0 {
                 if let Some(c) = cancel {
@@ -480,8 +860,8 @@ pub fn run_qem_collapse(
                     }
                 }
                 if let Some(cb) = progress {
-                    let removed = start_alive.saturating_sub(alive_tris) as f32;
-                    cb(0.25 + 0.68 * (removed / total_to_remove).clamp(0.0, 1.0));
+                    let removed = initial_alive.saturating_sub(alive_tris) as f32;
+                    cb(0.50 + 0.44 * (removed / total_to_remove).clamp(0.0, 1.0));
                 }
             }
             let Some(top) = heap.pop() else {
@@ -490,42 +870,86 @@ pub fn run_qem_collapse(
             if vert_ver[top.u as usize] != top.ver_u || vert_ver[top.v as usize] != top.ver_v {
                 continue;
             }
-            if !link_and_manifold_ok(tris, &vert_tris, &is_boundary, top.u, top.v) {
-                continue;
-            }
-
-            let (src, dst, t_param) = match top.mode {
-                1 => (top.u, top.v, 1.0f64),
-                2 => (top.v, top.u, 1.0f64),
-                _ => {
-                    let pu = v_pos[top.u as usize];
-                    let pv = v_pos[top.v as usize];
-                    let d = sub3(pv, pu);
-                    let dl2 = dot3(d, d);
-                    let tp = if dl2 > 1e-18 {
-                        (dot3(sub3(top.p_new, pu), d) / dl2).clamp(0.0, 1.0)
-                    } else {
-                        0.5
-                    };
-                    (top.u, top.v, tp)
-                }
-            };
-
-            let move_src = true;
-            let move_dst = top.mode == 0;
-            if !normals_ok_after_collapse(
-                v_pos,
+            let link_st = link_and_manifold_status(
                 tris,
                 &vert_tris,
-                src,
-                dst,
-                top.p_new,
-                move_src,
-                move_dst,
-                min_cos,
-            ) {
+                &is_boundary,
+                top.u,
+                top.v,
+                allow_pinch,
+            );
+            if link_st == 0 {
                 continue;
             }
+
+            let pu = v_pos[top.u as usize];
+            let pv = v_pos[top.v as usize];
+            if link_st == 2 {
+                let d_uv = sub3(pv, pu);
+                if dot3(d_uv, d_uv) > max_pinch_len_sq {
+                    continue;
+                }
+            }
+            let pm = [
+                0.5 * (pu[0] + pv[0]),
+                0.5 * (pu[1] + pv[1]),
+                0.5 * (pu[2] + pv[2]),
+            ];
+            let bu = is_boundary[top.u as usize];
+            let bv = is_boundary[top.v as usize];
+
+            let mut chosen: Option<(u32, u32, f64, [f64; 3], bool)> = None;
+            let candidates: [(u8, [f64; 3]); 4] = [
+                (top.mode, top.p_new),
+                (1, pv),
+                (2, pu),
+                (0, pm),
+            ];
+            for (ci, &(mode_c, p_c)) in candidates.iter().enumerate() {
+                if ci > 0 && mode_c == top.mode {
+                    continue;
+                }
+                if mode_c == 1 && bu && !bv {
+                    continue;
+                }
+                if mode_c == 2 && bv && !bu {
+                    continue;
+                }
+                if mode_c == 0 && (bu != bv) {
+                    continue;
+                }
+                let (s_c, d_c, tp_c, move_d_c) = match mode_c {
+                    1 => (top.u, top.v, 1.0f64, false),
+                    2 => (top.v, top.u, 1.0f64, false),
+                    _ => {
+                        let d = sub3(pv, pu);
+                        let dl2 = dot3(d, d);
+                        let tp = if dl2 > 1e-18 {
+                            (dot3(sub3(p_c, pu), d) / dl2).clamp(0.0, 1.0)
+                        } else {
+                            0.5
+                        };
+                        (top.u, top.v, tp, true)
+                    }
+                };
+                if normals_ok_after_collapse(
+                    v_pos,
+                    tris,
+                    &vert_tris,
+                    s_c,
+                    d_c,
+                    p_c,
+                    true,
+                    move_d_c,
+                    min_cos,
+                ) {
+                    chosen = Some((s_c, d_c, tp_c, p_c, move_d_c));
+                    break;
+                }
+            }
+            let Some((src, dst, t_param, p_new_final, move_dst)) = chosen else {
+                continue;
+            };
 
             if !relaxed {
                 if move_dst {
@@ -551,7 +975,8 @@ pub fn run_qem_collapse(
                 }
                 for k in 0..3 {
                     if t.v[k] == src {
-                        let Some(uv_d) = find_matching_uv(tris, &vert_tris, src, dst, t.uv[k], relaxed)
+                        let Some(uv_d) =
+                            find_matching_uv(tris, &vert_tris, src, dst, t.uv[k], relaxed)
                         else {
                             uv_ok = false;
                             break;
@@ -628,12 +1053,15 @@ pub fn run_qem_collapse(
             }
 
             vert_tris[dst as usize].retain(|&ti| tris[ti as usize].alive);
-            v_pos[dst as usize] = top.p_new;
+            v_pos[dst as usize] = p_new_final;
             let q_src = quadrics[src as usize];
             quadrics[dst as usize].add_assign(&q_src);
             is_boundary[dst as usize] = is_boundary[dst as usize] || is_boundary[src as usize];
             vert_ver[src as usize] = u32::MAX;
             vert_ver[dst as usize] = vert_ver[dst as usize].wrapping_add(1);
+            if link_st == 2 {
+                pinch_count += 1;
+            }
 
             neigh_buf.clear();
             for &ti in &vert_tris[dst as usize] {

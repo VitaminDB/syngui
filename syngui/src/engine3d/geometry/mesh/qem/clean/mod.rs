@@ -11,6 +11,15 @@ fn find_root(p: &mut [u32], mut x: u32) -> u32 {
     x
 }
 
+#[inline]
+fn edge_key_u64(a: u32, b: u32) -> u64 {
+    if a < b {
+        ((a as u64) << 32) | (b as u64)
+    } else {
+        ((b as u64) << 32) | (a as u64)
+    }
+}
+
 pub fn compute_stage_stats(mesh: &Mesh3D) -> DecimateStageStats {
     let vertices = mesh.vertices.len();
     let triangles = mesh.indices.len() / 3;
@@ -49,7 +58,7 @@ pub fn compute_stage_stats(mesh: &Mesh3D) -> DecimateStageStats {
     }
 
     let mut parent: Vec<u32> = (0..nw).collect();
-    let mut edge_counts: HashMap<(u32, u32), u32> = HashMap::with_capacity(triangles * 3 / 2);
+    let mut edges: Vec<u64> = Vec::with_capacity(triangles * 3);
     for tri in mesh.indices.chunks_exact(3) {
         let a = v_w[tri[0] as usize];
         let b = v_w[tri[1] as usize];
@@ -62,11 +71,11 @@ pub fn compute_stage_stats(mesh: &Mesh3D) -> DecimateStageStats {
         let r2 = find_root(&mut parent, c);
         parent[r1 as usize] = r0;
         parent[r2 as usize] = r0;
-        for (u, v) in [(a, b), (b, c), (c, a)] {
-            let ek = if u < v { (u, v) } else { (v, u) };
-            *edge_counts.entry(ek).or_insert(0) += 1;
-        }
+        edges.push(edge_key_u64(a, b));
+        edges.push(edge_key_u64(b, c));
+        edges.push(edge_key_u64(c, a));
     }
+    edges.sort_unstable();
 
     let mut roots = HashSet::new();
     for tri in mesh.indices.chunks_exact(3) {
@@ -74,12 +83,20 @@ pub fn compute_stage_stats(mesh: &Mesh3D) -> DecimateStageStats {
     }
     let mut open_edges = 0usize;
     let mut non_manifold_edges = 0usize;
-    for &cnt in edge_counts.values() {
+    let mut i = 0;
+    while i < edges.len() {
+        let k = edges[i];
+        let mut j = i + 1;
+        while j < edges.len() && edges[j] == k {
+            j += 1;
+        }
+        let cnt = j - i;
         if cnt == 1 {
             open_edges += 1;
         } else if cnt > 2 {
             non_manifold_edges += 1;
         }
+        i = j;
     }
     let smsh_bytes = 24
         + vertices * std::mem::size_of::<Vertex3D>()
@@ -99,7 +116,7 @@ pub fn compute_stage_stats(mesh: &Mesh3D) -> DecimateStageStats {
     }
 }
 
-pub fn weld_positions_per_loop_uv(mesh: &Mesh3D, weld_dist_frac: f32) -> (Vec<[f64; 3]>, Vec<Tri>) {
+pub fn weld_positions_per_loop_uv(mesh: &Mesh3D, weld_dist_frac: f32) -> (Vec<[f64; 3]>, Vec<Tri>, f64) {
     let in_tris = mesh.indices.len() / 3;
     let mut bmin = [f64::INFINITY; 3];
     let mut bmax = [f64::NEG_INFINITY; 3];
@@ -118,11 +135,10 @@ pub fn weld_positions_per_loop_uv(mesh: &Mesh3D, weld_dist_frac: f32) -> (Vec<[f
     let (v_pos, v_remap): (Vec<[f64; 3]>, Vec<u32>) = if weld_dist_frac > 0.0 {
         let eps = ext * (weld_dist_frac as f64).clamp(1e-7, 0.05);
         let inv_eps = 1.0 / eps;
-        let mut weld_map: HashMap<(i64, i64, i64), u32> =
-            HashMap::with_capacity((mesh.vertices.len() / 2).min(4_000_000));
+        let cap = (mesh.vertices.len() / 2).min(4_000_000);
+        let mut weld_map: HashMap<(i64, i64, i64), u32> = HashMap::with_capacity(cap);
         let mut v_remap = vec![0u32; mesh.vertices.len()];
-        let mut v_sum: Vec<([f64; 3], u32)> =
-            Vec::with_capacity((mesh.vertices.len() / 2).min(4_000_000));
+        let mut v_sum: Vec<([f64; 3], u32)> = Vec::with_capacity(cap);
 
         for (vi, v) in mesh.vertices.iter().enumerate() {
             let p = [v.position[0] as f64, v.position[1] as f64, v.position[2] as f64];
@@ -161,8 +177,7 @@ pub fn weld_positions_per_loop_uv(mesh: &Mesh3D, weld_dist_frac: f32) -> (Vec<[f
         (pos, remap)
     };
 
-    let mut seen_faces: HashSet<[u32; 3]> = HashSet::with_capacity(in_tris.min(2_000_000));
-    let mut tris: Vec<Tri> = Vec::with_capacity(in_tris.min(2_000_000) + 512);
+    let mut tris: Vec<Tri> = Vec::with_capacity(in_tris);
     for tri in mesh.indices.chunks_exact(3) {
         let i0 = tri[0] as usize;
         let i1 = tri[1] as usize;
@@ -171,19 +186,6 @@ pub fn weld_positions_per_loop_uv(mesh: &Mesh3D, weld_dist_frac: f32) -> (Vec<[f
         let b = v_remap[i1];
         let c = v_remap[i2];
         if a == b || b == c || a == c {
-            continue;
-        }
-        let mut sorted = [a, b, c];
-        if sorted[0] > sorted[1] {
-            sorted.swap(0, 1);
-        }
-        if sorted[1] > sorted[2] {
-            sorted.swap(1, 2);
-        }
-        if sorted[0] > sorted[1] {
-            sorted.swap(0, 1);
-        }
-        if !seen_faces.insert(sorted) {
             continue;
         }
         let uv = [mesh.vertices[i0].uv, mesh.vertices[i1].uv, mesh.vertices[i2].uv];
@@ -195,45 +197,296 @@ pub fn weld_positions_per_loop_uv(mesh: &Mesh3D, weld_dist_frac: f32) -> (Vec<[f
             alive: true,
         });
     }
-    (v_pos, tris)
+    (v_pos, tris, ext)
 }
 
-pub fn clean_non_manifold_edges(v_pos: &[[f64; 3]], tris: &mut [Tri], passes: usize) {
+pub fn remove_duplicate_faces(tris: &mut [Tri]) {
+    let alive_n = tris.iter().filter(|t| t.alive).count();
+    let mut keys: Vec<([u32; 3], u32, bool)> = Vec::with_capacity(alive_n);
+    for (ti, t) in tris.iter().enumerate() {
+        if !t.alive {
+            continue;
+        }
+        let mut s = t.v;
+        let mut parity = false;
+        if s[0] > s[1] {
+            s.swap(0, 1);
+            parity = !parity;
+        }
+        if s[1] > s[2] {
+            s.swap(1, 2);
+            parity = !parity;
+        }
+        if s[0] > s[1] {
+            s.swap(0, 1);
+            parity = !parity;
+        }
+        keys.push((s, ti as u32, parity));
+    }
+    keys.sort_unstable_by_key(|k| k.0);
+    let mut i = 0;
+    while i < keys.len() {
+        let k = keys[i].0;
+        let mut j = i + 1;
+        while j < keys.len() && keys[j].0 == k {
+            j += 1;
+        }
+        if j - i >= 2 {
+            let mut pos_list: Vec<u32> = Vec::new();
+            let mut neg_list: Vec<u32> = Vec::new();
+            for &(_, ti, par) in &keys[i..j] {
+                if par {
+                    neg_list.push(ti);
+                } else {
+                    pos_list.push(ti);
+                }
+            }
+            let pairs = pos_list.len().min(neg_list.len());
+            for m in 0..pairs {
+                tris[pos_list[m] as usize].alive = false;
+                tris[neg_list[m] as usize].alive = false;
+            }
+            for &ti in pos_list.iter().skip(pairs + 1) {
+                tris[ti as usize].alive = false;
+            }
+            for &ti in neg_list.iter().skip(pairs + 1) {
+                tris[ti as usize].alive = false;
+            }
+        }
+        i = j;
+    }
+}
+
+pub fn split_non_manifold_fans(
+    v_pos: &mut Vec<[f64; 3]>,
+    tris: &mut [Tri],
+    split_pinch_verts: bool,
+) -> bool {
+    remove_duplicate_faces(tris);
+    let nv = v_pos.len();
+    let mut edges: Vec<(u64, u32)> = Vec::with_capacity(tris.len() * 3);
+    for (ti, t) in tris.iter().enumerate() {
+        if !t.alive {
+            continue;
+        }
+        edges.push((edge_key_u64(t.v[0], t.v[1]), ti as u32));
+        edges.push((edge_key_u64(t.v[1], t.v[2]), ti as u32));
+        edges.push((edge_key_u64(t.v[2], t.v[0]), ti as u32));
+    }
+    edges.sort_unstable_by_key(|e| e.0);
+
+    let mut nm_vert = vec![split_pinch_verts; nv];
+    let mut nm_edge_set: HashSet<u64> = HashSet::new();
+    let mut i = 0;
+    while i < edges.len() {
+        let k = edges[i].0;
+        let mut j = i + 1;
+        while j < edges.len() && edges[j].0 == k {
+            j += 1;
+        }
+        if j - i > 2 {
+            nm_edge_set.insert(k);
+            let a = (k >> 32) as usize;
+            let b = (k & 0xFFFF_FFFF) as usize;
+            nm_vert[a] = true;
+            nm_vert[b] = true;
+        }
+        i = j;
+    }
+    if nm_edge_set.is_empty() && !split_pinch_verts {
+        return false;
+    }
+
+    let mut v_tris: HashMap<u32, Vec<u32>> = HashMap::with_capacity(if split_pinch_verts {
+        nv
+    } else {
+        nm_edge_set.len() * 2
+    });
+    for (ti, t) in tris.iter().enumerate() {
+        if !t.alive {
+            continue;
+        }
+        for &vid in &t.v {
+            if nm_vert[vid as usize] {
+                v_tris.entry(vid).or_default().push(ti as u32);
+            }
+        }
+    }
+
+    let mut adj: Vec<Vec<usize>> = Vec::new();
+    let mut visited: Vec<bool> = Vec::new();
+    let mut queue: Vec<usize> = Vec::new();
+    let mut split_any = false;
+
+    for (vid, inc) in v_tris {
+        let m = inc.len();
+        if m <= 2 {
+            continue;
+        }
+        adj.clear();
+        adj.resize_with(m, Vec::new);
+        let mut spoke_map: HashMap<u32, Vec<usize>> = HashMap::with_capacity(m * 2);
+        for (li, &ti) in inc.iter().enumerate() {
+            let t = &tris[ti as usize];
+            for &w in &t.v {
+                if w != vid {
+                    let ek = edge_key_u64(vid, w);
+                    if !nm_edge_set.contains(&ek) {
+                        spoke_map.entry(w).or_default().push(li);
+                    }
+                }
+            }
+        }
+        for list in spoke_map.values() {
+            if list.len() == 2 {
+                adj[list[0]].push(list[1]);
+                adj[list[1]].push(list[0]);
+            }
+        }
+
+        visited.clear();
+        visited.resize(m, false);
+        let mut fan_idx = 0usize;
+        for start in 0..m {
+            if visited[start] {
+                continue;
+            }
+            queue.clear();
+            queue.push(start);
+            visited[start] = true;
+            let mut head = 0;
+            while head < queue.len() {
+                let cur = queue[head];
+                head += 1;
+                for &nx in &adj[cur] {
+                    if !visited[nx] {
+                        visited[nx] = true;
+                        queue.push(nx);
+                    }
+                }
+            }
+            if fan_idx > 0 {
+                split_any = true;
+                let mut fnrm = [0.0f64; 3];
+                for &li in &queue {
+                    let t = &tris[inc[li] as usize];
+                    let p0 = v_pos[t.v[0] as usize];
+                    let p1 = v_pos[t.v[1] as usize];
+                    let p2 = v_pos[t.v[2] as usize];
+                    let c = cross3(sub3(p1, p0), sub3(p2, p0));
+                    fnrm[0] += c[0];
+                    fnrm[1] += c[1];
+                    fnrm[2] += c[2];
+                }
+                let fl = len3(fnrm);
+                let mut np = v_pos[vid as usize];
+                if fl > 1e-14 {
+                    let eps = 3e-5;
+                    np[0] += (fnrm[0] / fl) * eps;
+                    np[1] += (fnrm[1] / fl) * eps;
+                    np[2] += (fnrm[2] / fl) * eps;
+                }
+                let new_vid = v_pos.len() as u32;
+                v_pos.push(np);
+                for &li in &queue {
+                    let t = &mut tris[inc[li] as usize];
+                    for k in 0..3 {
+                        if t.v[k] == vid {
+                            t.v[k] = new_vid;
+                        }
+                    }
+                }
+            }
+            fan_idx += 1;
+        }
+    }
+    !nm_edge_set.is_empty() || split_any
+}
+
+pub fn clean_non_manifold_edges(v_pos: &mut Vec<[f64; 3]>, tris: &mut [Tri], passes: usize) {
+    let split_pinch = tris.len() <= 300_000;
+    let had_nm = split_non_manifold_fans(v_pos, tris, split_pinch);
+    if !had_nm {
+        return;
+    }
+    remove_duplicate_faces(tris);
+    let mut edges: Vec<(u64, u32)> = Vec::new();
+    let mut run: Vec<(u32, f64)> = Vec::with_capacity(16);
+
     for _ in 0..passes {
-        let mut edge_faces: HashMap<(u32, u32), Vec<(usize, f64)>> =
-            HashMap::with_capacity(tris.len());
+        edges.clear();
         for (ti, t) in tris.iter().enumerate() {
             if !t.alive {
                 continue;
             }
-            let p0 = v_pos[t.v[0] as usize];
-            let p1 = v_pos[t.v[1] as usize];
-            let p2 = v_pos[t.v[2] as usize];
-            let area2 = len3(cross3(sub3(p1, p0), sub3(p2, p0)));
-            for k in 0..3 {
-                let a = t.v[k];
-                let b = t.v[(k + 1) % 3];
-                let ek = if a < b { (a, b) } else { (b, a) };
-                edge_faces.entry(ek).or_default().push((ti, area2));
-            }
+            edges.push((edge_key_u64(t.v[0], t.v[1]), ti as u32));
+            edges.push((edge_key_u64(t.v[1], t.v[2]), ti as u32));
+            edges.push((edge_key_u64(t.v[2], t.v[0]), ti as u32));
         }
+        edges.sort_unstable_by_key(|e| e.0);
+
         let mut removed = 0usize;
-        for faces in edge_faces.values_mut() {
-            if faces.len() <= 2 {
-                continue;
+        let mut i = 0;
+        while i < edges.len() {
+            let k = edges[i].0;
+            let mut j = i + 1;
+            while j < edges.len() && edges[j].0 == k {
+                j += 1;
             }
-            faces.sort_by(|a, b| b.1.total_cmp(&a.1));
-            for &(ti, _) in faces.iter().skip(2) {
-                if tris[ti].alive {
-                    tris[ti].alive = false;
-                    removed += 1;
+            if j - i > 2 {
+                run.clear();
+                for &(_, ti) in &edges[i..j] {
+                    let t = &tris[ti as usize];
+                    if !t.alive {
+                        continue;
+                    }
+                    let p0 = v_pos[t.v[0] as usize];
+                    let p1 = v_pos[t.v[1] as usize];
+                    let p2 = v_pos[t.v[2] as usize];
+                    let area2 = len3(cross3(sub3(p1, p0), sub3(p2, p0)));
+                    run.push((ti, area2));
+                }
+                if run.len() > 2 {
+                    run.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    for &(ti, _) in run.iter().skip(2) {
+                        if tris[ti as usize].alive {
+                            tris[ti as usize].alive = false;
+                            removed += 1;
+                        }
+                    }
                 }
             }
+            i = j;
         }
         if removed == 0 {
             break;
         }
     }
+}
+
+pub fn compact_alive_mesh(v_pos: Vec<[f64; 3]>, tris: Vec<Tri>) -> (Vec<[f64; 3]>, Vec<Tri>) {
+    let mut remap = vec![u32::MAX; v_pos.len()];
+    let mut new_pos = Vec::with_capacity(v_pos.len() / 2);
+    let mut new_tris = Vec::with_capacity(tris.len());
+    for mut t in tris {
+        if !t.alive {
+            continue;
+        }
+        for k in 0..3 {
+            let old = t.v[k] as usize;
+            let nid = if remap[old] != u32::MAX {
+                remap[old]
+            } else {
+                let id = new_pos.len() as u32;
+                remap[old] = id;
+                new_pos.push(v_pos[old]);
+                id
+            };
+            t.v[k] = nid;
+        }
+        new_tris.push(t);
+    }
+    (new_pos, new_tris)
 }
 
 pub fn filter_components(
@@ -377,37 +630,51 @@ pub fn strip_bottom_shadow_skirt(
 }
 
 pub fn fill_small_boundary_holes(v_pos: &mut Vec<[f64; 3]>, tris: &mut Vec<Tri>, max_loop_len: usize) {
-    let mut directed: HashMap<(u32, u32), (u8, [f32; 2], [f32; 2])> = HashMap::new();
-    let mut edge_counts: HashMap<(u32, u32), u32> = HashMap::new();
-    for t in tris.iter() {
+    let mut edges: Vec<(u64, u32, u8)> = Vec::with_capacity(tris.len() * 3);
+    for (ti, t) in tris.iter().enumerate() {
         if !t.alive {
             continue;
         }
         for k in 0..3 {
             let a = t.v[k];
             let b = t.v[(k + 1) % 3];
-            directed.insert((a, b), (t.chart, t.uv[k], t.uv[(k + 1) % 3]));
-            let ek = if a < b { (a, b) } else { (b, a) };
-            *edge_counts.entry(ek).or_insert(0) += 1;
+            edges.push((edge_key_u64(a, b), ti as u32, k as u8));
         }
     }
+    edges.sort_unstable_by_key(|e| e.0);
 
     let mut next_map: HashMap<u32, Vec<(u32, u8, [f32; 2], [f32; 2])>> = HashMap::new();
-    for (&(a, b), &(chart, uva, uvb)) in &directed {
-        let ek = if a < b { (a, b) } else { (b, a) };
-        if edge_counts.get(&ek).copied().unwrap_or(0) == 1 {
-            next_map.entry(b).or_default().push((a, chart, uvb, uva));
+    let mut i = 0;
+    while i < edges.len() {
+        let k = edges[i].0;
+        let mut j = i + 1;
+        while j < edges.len() && edges[j].0 == k {
+            j += 1;
         }
+        if j - i == 1 {
+            let ti = edges[i].1 as usize;
+            let slot = edges[i].2 as usize;
+            let t = &tris[ti];
+            let a = t.v[slot];
+            let b = t.v[(slot + 1) % 3];
+            let uva = t.uv[slot];
+            let uvb = t.uv[(slot + 1) % 3];
+            next_map.entry(b).or_default().push((a, t.chart, uvb, uva));
+        }
+        i = j;
+    }
+    if next_map.is_empty() {
+        return;
     }
 
-    let mut visited_edges: HashMap<(u32, u32), bool> = HashMap::new();
+    let mut visited_edges: HashSet<(u32, u32)> = HashSet::new();
     let keys: Vec<u32> = next_map.keys().copied().collect();
     for start in keys {
         let Some(outs) = next_map.get(&start) else {
             continue;
         };
         for &(first_next, first_chart, first_uv0, first_uv1) in outs {
-            if visited_edges.contains_key(&(start, first_next)) {
+            if visited_edges.contains(&(start, first_next)) {
                 continue;
             }
             let mut loop_v = vec![start, first_next];
@@ -415,7 +682,7 @@ pub fn fill_small_boundary_holes(v_pos: &mut Vec<[f64; 3]>, tris: &mut Vec<Tri>,
             let mut cur = first_next;
             let mut prev = start;
             let mut closed = false;
-            visited_edges.insert((start, first_next), true);
+            visited_edges.insert((start, first_next));
 
             for _ in 0..max_loop_len {
                 if cur == start {
@@ -427,12 +694,12 @@ pub fn fill_small_boundary_holes(v_pos: &mut Vec<[f64; 3]>, tris: &mut Vec<Tri>,
                 };
                 let pick = cands
                     .iter()
-                    .find(|&&(nx, _, _, _)| nx != prev && !visited_edges.contains_key(&(cur, nx)))
+                    .find(|&&(nx, _, _, _)| nx != prev && !visited_edges.contains(&(cur, nx)))
                     .or_else(|| cands.iter().find(|&&(nx, _, _, _)| nx == start));
                 let Some(&(nx, _, _, uv_nx)) = pick else {
                     break;
                 };
-                visited_edges.insert((cur, nx), true);
+                visited_edges.insert((cur, nx));
                 prev = cur;
                 cur = nx;
                 if cur == start {
@@ -457,22 +724,22 @@ pub fn fill_small_boundary_holes(v_pos: &mut Vec<[f64; 3]>, tris: &mut Vec<Tri>,
                 let mut c_pos = [0.0f64; 3];
                 let mut c_uv = [0.0f32; 2];
                 let inv = 1.0 / loop_v.len() as f64;
-                for i in 0..loop_v.len() {
-                    let p = v_pos[loop_v[i] as usize];
+                for m in 0..loop_v.len() {
+                    let p = v_pos[loop_v[m] as usize];
                     c_pos[0] += p[0] * inv;
                     c_pos[1] += p[1] * inv;
                     c_pos[2] += p[2] * inv;
-                    c_uv[0] += loop_uv[i][0] * inv as f32;
-                    c_uv[1] += loop_uv[i][1] * inv as f32;
+                    c_uv[0] += loop_uv[m][0] * inv as f32;
+                    c_uv[1] += loop_uv[m][1] * inv as f32;
                 }
                 let cid = v_pos.len() as u32;
                 v_pos.push(c_pos);
                 let n = loop_v.len();
-                for i in 0..n {
-                    let j = (i + 1) % n;
+                for m in 0..n {
+                    let next_m = (m + 1) % n;
                     tris.push(Tri {
-                        v: [loop_v[i], loop_v[j], cid],
-                        uv: [loop_uv[i], loop_uv[j], c_uv],
+                        v: [loop_v[m], loop_v[next_m], cid],
+                        uv: [loop_uv[m], loop_uv[next_m], c_uv],
                         chart: first_chart,
                         alive: true,
                     });

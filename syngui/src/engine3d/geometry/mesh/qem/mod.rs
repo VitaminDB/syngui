@@ -36,7 +36,7 @@ impl Default for DecimateOptions {
             preserve_sharp_edges: true,
             clean_non_manifold: true,
             fill_small_holes: true,
-            max_hole_edges: 32,
+            max_hole_edges: 64,
             keep_largest_component: true,
             remove_small_components: false,
             min_component_ratio: 0.015,
@@ -75,7 +75,7 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
         preserve_sharp_edges: false,
         clean_non_manifold: true,
         fill_small_holes: true,
-        max_hole_edges: 32,
+        max_hole_edges: 64,
         keep_largest_component: false,
         remove_small_components: false,
         min_component_ratio: 0.0,
@@ -130,16 +130,18 @@ pub fn decimate_with_report(
             connected_components: 0,
             open_edges: 0,
             non_manifold_edges: 0,
-            smsh_bytes: 24 + mesh.vertices.len() * std::mem::size_of::<Vertex3D>() + mesh.indices.len() * 4,
+            smsh_bytes: 24
+                + mesh.vertices.len() * std::mem::size_of::<Vertex3D>()
+                + mesh.indices.len() * 4,
             vram_geo_blas_bytes: mesh.vertices.len() * std::mem::size_of::<Vertex3D>()
                 + mesh.indices.len() * 4
                 + in_tris * 240,
         }
     };
 
-    let eff_weld = if opts.weld_vertices {
-        if opts.weld_dist_frac > 0.0 {
-            opts.weld_dist_frac
+    let initial_weld = if opts.weld_vertices {
+        if target_tris == usize::MAX {
+            opts.weld_dist_frac.max(1e-5)
         } else {
             1e-5
         }
@@ -147,11 +149,14 @@ pub fn decimate_with_report(
         0.0
     };
 
-    let (mut v_pos, mut tris) = clean::weld_positions_per_loop_uv(mesh, eff_weld);
+    let (mut v_pos, mut tris, ext) = clean::weld_positions_per_loop_uv(mesh, initial_weld);
     if let Some(cb) = progress {
-        cb(0.10);
+        cb(0.08);
     }
 
+    if opts.clean_non_manifold {
+        clean::clean_non_manifold_edges(&mut v_pos, &mut tris, 2);
+    }
     if opts.remove_contact_shadow_plate {
         clean::strip_bottom_shadow_skirt(
             &v_pos,
@@ -168,41 +173,84 @@ pub fn decimate_with_report(
             opts.min_component_ratio,
         );
     }
-    if opts.clean_non_manifold {
-        clean::clean_non_manifold_edges(&v_pos, &mut tris, 2);
-    }
     if opts.fill_small_holes && opts.max_hole_edges >= 3 {
         clean::fill_small_boundary_holes(&mut v_pos, &mut tris, opts.max_hole_edges);
     }
     if let Some(cb) = progress {
-        cb(0.22);
+        cb(0.16);
     }
 
-    let cancelled = collapse::run_qem_collapse(
-        &mut v_pos,
-        &mut tris,
-        target_tris,
-        opts,
-        cancel,
-        progress,
-    );
-    if cancelled {
-        return (
-            mesh.clone(),
-            DecimateReport {
-                before,
-                after: before,
-                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
-                cancelled: true,
-            },
-        );
-    }
+    let (mut v_pos, mut tris) = clean::compact_alive_mesh(v_pos, tris);
 
-    if opts.clean_non_manifold {
-        clean::clean_non_manifold_edges(&v_pos, &mut tris, 1);
-    }
-    if opts.fill_small_holes && opts.max_hole_edges >= 3 {
-        clean::fill_small_boundary_holes(&mut v_pos, &mut tris, opts.max_hole_edges);
+    if target_tris < usize::MAX {
+        let max_pre_frac = opts.weld_dist_frac.max(0.06);
+        if collapse::run_fast_manifold_precollapse(
+            &mut v_pos,
+            &mut tris,
+            target_tris,
+            ext,
+            max_pre_frac,
+            opts.protect_uv_seams,
+            opts.allow_seam_collapse,
+            cancel,
+            progress,
+        ) {
+            return (
+                mesh.clone(),
+                DecimateReport {
+                    before,
+                    after: before,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    cancelled: true,
+                },
+            );
+        }
+
+        let (mut v_pos_c, mut tris_c) = clean::compact_alive_mesh(v_pos, tris);
+        if opts.clean_non_manifold {
+            clean::clean_non_manifold_edges(&mut v_pos_c, &mut tris_c, 1);
+        }
+        if opts.fill_small_holes && opts.max_hole_edges >= 3 {
+            clean::fill_small_boundary_holes(&mut v_pos_c, &mut tris_c, opts.max_hole_edges);
+        }
+
+        if collapse::run_qem_collapse(
+            &mut v_pos_c,
+            &mut tris_c,
+            target_tris,
+            ext,
+            opts,
+            cancel,
+            progress,
+        ) {
+            return (
+                mesh.clone(),
+                DecimateReport {
+                    before,
+                    after: before,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    cancelled: true,
+                },
+            );
+        }
+
+        v_pos = v_pos_c;
+        tris = tris_c;
+
+        if opts.clean_non_manifold {
+            clean::clean_non_manifold_edges(&mut v_pos, &mut tris, 2);
+        }
+        if opts.keep_largest_component {
+            clean::filter_components(&v_pos, &mut tris, true, 0.0);
+        }
+        if opts.fill_small_holes && opts.max_hole_edges >= 3 {
+            let max_h = opts.max_hole_edges.max(128);
+            clean::fill_small_boundary_holes(&mut v_pos, &mut tris, max_h);
+            clean::fill_small_boundary_holes(&mut v_pos, &mut tris, max_h);
+        }
+        if opts.clean_non_manifold {
+            clean::clean_non_manifold_edges(&mut v_pos, &mut tris, 2);
+        }
     }
 
     let alive_est = tris.iter().filter(|t| t.alive).count();
