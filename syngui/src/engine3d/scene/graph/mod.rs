@@ -150,7 +150,7 @@ impl Scene3D {
     }
 
     pub fn add_decal(&mut self, decal: Decal3D) {
-        const MAX_DECALS: usize = 256;
+        const MAX_DECALS: usize = 512;
         if self.decals.len() >= MAX_DECALS {
             self.decals.remove(0);
         }
