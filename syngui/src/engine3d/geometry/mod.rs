@@ -6,8 +6,8 @@ pub mod surface;
 pub mod tet;
 
 pub use bvh::{
-    apply_vertex_colors_to_blas, build_blas_sah, build_cwbvh8, build_tlas_sah, refit_blas, Blas,
-    Cwbvh8Node, GpuBvhNode, GpuInstance, GpuTriangle, Tlas,
+    apply_vertex_colors_to_blas, build_blas_flat, build_blas_sah, build_cwbvh8, build_tlas_sah,
+    refit_blas, Blas, Cwbvh8Node, GpuBvhNode, GpuInstance, GpuTriangle, Tlas,
 };
 pub use hull::{convex_hull_3d, ConvexHull3D};
 pub use mesh::{

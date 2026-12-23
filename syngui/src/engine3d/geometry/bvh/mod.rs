@@ -71,6 +71,71 @@ pub struct Tlas {
     pub bounds: Aabb,
 }
 
+fn pack_gpu_triangle(mesh: &Mesh3D, t: usize) -> (GpuTriangle, Aabb, Vec3) {
+    let i0 = mesh.indices[t * 3] as usize;
+    let i1 = mesh.indices[t * 3 + 1] as usize;
+    let i2 = mesh.indices[t * 3 + 2] as usize;
+    let v0 = mesh.vertices[i0];
+    let v1 = mesh.vertices[i1];
+    let v2 = mesh.vertices[i2];
+    let p0 = v0.pos();
+    let p1 = v1.pos();
+    let p2 = v2.pos();
+    let mut b = Aabb::EMPTY;
+    b.grow_point(p0);
+    b.grow_point(p1);
+    b.grow_point(p2);
+    let centroid = (p0 + p1 + p2) * (1.0 / 3.0);
+    let world_area = (p1 - p0).cross(p2 - p0).length().max(1e-10);
+    let du1 = v1.uv[0] - v0.uv[0];
+    let dv1 = v1.uv[1] - v0.uv[1];
+    let du2 = v2.uv[0] - v0.uv[0];
+    let dv2 = v2.uv[1] - v0.uv[1];
+    let uv_area = (du1 * dv2 - du2 * dv1).abs();
+    let uv_world_scale = (uv_area / world_area).sqrt();
+    let tri = GpuTriangle {
+        v0: [p0.x, p0.y, p0.z, 0.0],
+        v1: [p1.x, p1.y, p1.z, 0.0],
+        v2: [p2.x, p2.y, p2.z, 0.0],
+        n0: [v0.normal[0], v0.normal[1], v0.normal[2], 0.0],
+        n1: [v1.normal[0], v1.normal[1], v1.normal[2], 0.0],
+        n2: [v2.normal[0], v2.normal[1], v2.normal[2], 0.0],
+        t0: v0.tangent,
+        t1: v1.tangent,
+        t2: v2.tangent,
+        uv0_uv1: [v0.uv[0], v0.uv[1], v1.uv[0], v1.uv[1]],
+        uv2_mat: [v2.uv[0], v2.uv[1], uv_world_scale, 0.0],
+    };
+    (tri, b, centroid)
+}
+
+pub fn build_blas_flat(mesh: &Mesh3D) -> Blas {
+    let tri_count = mesh.indices.len() / 3;
+    if tri_count == 0 {
+        return Blas::default();
+    }
+    let mut triangles = Vec::with_capacity(tri_count);
+    let mut bounds = Aabb::EMPTY;
+    for t in 0..tri_count {
+        let (tri, b, _) = pack_gpu_triangle(mesh, t);
+        bounds.grow_point(b.min);
+        bounds.grow_point(b.max);
+        triangles.push(tri);
+    }
+    let root = GpuBvhNode {
+        aabb_min: bounds.min.to_array(),
+        left_or_first: 0,
+        aabb_max: bounds.max.to_array(),
+        prim_count: tri_count as u32,
+    };
+    Blas {
+        nodes: vec![root],
+        triangles,
+        prim_indices: (0..tri_count as u32).collect(),
+        bounds,
+    }
+}
+
 pub fn build_blas_sah(mesh: &Mesh3D) -> Blas {
     let tri_count = mesh.indices.len() / 3;
     if tri_count == 0 {
@@ -83,41 +148,10 @@ pub fn build_blas_sah(mesh: &Mesh3D) -> Blas {
     let mut prim_indices: Vec<u32> = (0..tri_count as u32).collect();
 
     for t in 0..tri_count {
-        let i0 = mesh.indices[t * 3] as usize;
-        let i1 = mesh.indices[t * 3 + 1] as usize;
-        let i2 = mesh.indices[t * 3 + 2] as usize;
-        let v0 = mesh.vertices[i0];
-        let v1 = mesh.vertices[i1];
-        let v2 = mesh.vertices[i2];
-        let p0 = v0.pos();
-        let p1 = v1.pos();
-        let p2 = v2.pos();
-        let mut b = Aabb::EMPTY;
-        b.grow_point(p0);
-        b.grow_point(p1);
-        b.grow_point(p2);
+        let (tri, b, c) = pack_gpu_triangle(mesh, t);
         tri_aabbs.push(b);
-        centroids.push((p0 + p1 + p2) * (1.0 / 3.0));
-        let world_area = (p1 - p0).cross(p2 - p0).length().max(1e-10);
-        let du1 = v1.uv[0] - v0.uv[0];
-        let dv1 = v1.uv[1] - v0.uv[1];
-        let du2 = v2.uv[0] - v0.uv[0];
-        let dv2 = v2.uv[1] - v0.uv[1];
-        let uv_area = (du1 * dv2 - du2 * dv1).abs();
-        let uv_world_scale = (uv_area / world_area).sqrt();
-        triangles.push(GpuTriangle {
-            v0: [p0.x, p0.y, p0.z, 0.0],
-            v1: [p1.x, p1.y, p1.z, 0.0],
-            v2: [p2.x, p2.y, p2.z, 0.0],
-            n0: [v0.normal[0], v0.normal[1], v0.normal[2], 0.0],
-            n1: [v1.normal[0], v1.normal[1], v1.normal[2], 0.0],
-            n2: [v2.normal[0], v2.normal[1], v2.normal[2], 0.0],
-            t0: v0.tangent,
-            t1: v1.tangent,
-            t2: v2.tangent,
-            uv0_uv1: [v0.uv[0], v0.uv[1], v1.uv[0], v1.uv[1]],
-            uv2_mat: [v2.uv[0], v2.uv[1], uv_world_scale, 0.0],
-        });
+        centroids.push(c);
+        triangles.push(tri);
     }
 
     let mut nodes = Vec::with_capacity(tri_count * 2);

@@ -2,8 +2,8 @@ pub mod hw_rt;
 pub mod tmu;
 
 use crate::engine3d::geometry::{
-    apply_vertex_colors_to_blas, build_blas_sah, build_tlas_sah, bvh::transform_aabb, refit_blas,
-    Blas, GpuBvhNode, GpuInstance, GpuTriangle, MeshLibrary,
+    apply_vertex_colors_to_blas, build_blas_flat, build_blas_sah, build_tlas_sah,
+    bvh::transform_aabb, refit_blas, Blas, GpuBvhNode, GpuInstance, GpuTriangle, MeshLibrary,
 };
 use crate::engine3d::materials::{GpuMaterial, GpuTextureMeta};
 use crate::engine3d::math::{Aabb, DVec3, Mat4, Vec3};
@@ -436,6 +436,11 @@ impl GpuSceneBuffers {
                         if can_refit_one {
                             refit_blas(&mut self.blas_cache[i].1, mesh);
                             self.blas_cache[i].0 = mesh.revision;
+                        } else if self.hw_rt.enabled
+                            && mesh.skin.is_none()
+                            && mesh.indices.len() / 3 > 250_000
+                        {
+                            self.blas_cache[i] = (mesh.revision, build_blas_flat(mesh));
                         } else {
                             self.blas_cache[i] = (mesh.revision, build_blas_sah(mesh));
                         }

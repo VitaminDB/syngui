@@ -146,12 +146,14 @@ impl HwRtScene {
         }
         let bytes = bytemuck::cast_slice(&verts);
         let needed = bytes.len() as u64;
+        let max_bind = (device.limits().max_storage_buffer_binding_size as u64) & !15;
+        let clamped = needed.min(max_bind);
         let mut rebind = false;
-        if self.rt_pos_buf.size() < needed {
-            self.rt_pos_buf = create_rt_pos_buf(device, needed, true);
+        if self.rt_pos_buf.size() < clamped {
+            self.rt_pos_buf = create_rt_pos_buf(device, clamped, true);
             rebind = true;
         }
-        queue.write_buffer(&self.rt_pos_buf, 0, bytes);
+        queue.write_buffer(&self.rt_pos_buf, 0, &bytes[..clamped as usize]);
 
         self.blases.clear();
         self.blases.reserve(meshes.meshes.len());
