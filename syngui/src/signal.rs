@@ -600,6 +600,9 @@ pub fn monitor_refresh_millihertz() -> Option<u32> {
 static POINTER_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(feature = "winit")]
+static POINTER_LOCK_STALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "winit")]
 thread_local! {
     static RAW_MOTION: std::cell::RefCell<Option<Box<dyn FnMut(f64, f64)>>> = const { std::cell::RefCell::new(None) };
 }
@@ -608,22 +611,33 @@ thread_local! {
 pub fn set_pointer_lock(on: bool) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     {
-        if POINTER_LOCKED.load(std::sync::atomic::Ordering::SeqCst) == on {
-            return Ok(());
-        }
+        use std::sync::atomic::Ordering;
+        use winit::window::CursorGrabMode;
         let window = primary_window().ok_or("окна ещё нет")?;
         let win = window.winit_window();
-        use winit::window::CursorGrabMode;
         if on {
+            let was_locked = POINTER_LOCKED.load(Ordering::SeqCst);
+            let stale = POINTER_LOCK_STALE.swap(false, Ordering::SeqCst);
+            if was_locked && !stale {
+                win.set_cursor_visible(false);
+                return Ok(());
+            }
+            if was_locked || stale {
+                let _ = win.set_cursor_grab(CursorGrabMode::None);
+            }
             win.set_cursor_grab(CursorGrabMode::Locked)
                 .or_else(|_| win.set_cursor_grab(CursorGrabMode::Confined))
                 .map_err(|e| format!("захват указателя: {e}"))?;
             win.set_cursor_visible(false);
+            POINTER_LOCKED.store(true, Ordering::SeqCst);
         } else {
+            POINTER_LOCK_STALE.store(false, Ordering::SeqCst);
+            if !POINTER_LOCKED.swap(false, Ordering::SeqCst) {
+                return Ok(());
+            }
             let _ = win.set_cursor_grab(CursorGrabMode::None);
             win.set_cursor_visible(true);
         }
-        POINTER_LOCKED.store(on, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
     #[cfg(target_os = "android")]
@@ -633,7 +647,42 @@ pub fn set_pointer_lock(on: bool) -> Result<(), String> {
     }
 }
 
-/// Указатель заперт ([`set_pointer_lock`]).
+#[cfg(feature = "winit")]
+pub(crate) fn mark_pointer_lock_stale() {
+    use std::sync::atomic::Ordering;
+    if POINTER_LOCKED.load(Ordering::SeqCst) {
+        POINTER_LOCK_STALE.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(feature = "winit")]
+pub(crate) fn sync_pointer_lock_on_enter() {
+    #[cfg(not(target_os = "android"))]
+    {
+        use std::sync::atomic::Ordering;
+        if !POINTER_LOCKED.load(Ordering::SeqCst) {
+            return;
+        }
+        POINTER_LOCK_STALE.store(false, Ordering::SeqCst);
+        if let Some(window) = primary_window() {
+            window.winit_window().set_cursor_visible(false);
+        }
+    }
+}
+
+#[cfg(feature = "winit")]
+pub(crate) fn reapply_pointer_lock() {
+    #[cfg(not(target_os = "android"))]
+    {
+        use std::sync::atomic::Ordering;
+        if !POINTER_LOCKED.load(Ordering::SeqCst) {
+            return;
+        }
+        POINTER_LOCK_STALE.store(true, Ordering::SeqCst);
+        let _ = set_pointer_lock(true);
+    }
+}
+
 #[cfg(feature = "winit")]
 pub fn pointer_locked() -> bool {
     POINTER_LOCKED.load(std::sync::atomic::Ordering::SeqCst)

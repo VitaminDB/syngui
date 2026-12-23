@@ -545,6 +545,27 @@ impl Element for Viewport3DElement {
             .map(|s| s.interactive_camera)
             .unwrap_or(false);
         match event {
+            Event::DoubleClick {
+                position, button, ..
+            } => {
+                if !interactive && self.bounds.contains(*position) {
+                    self.has_last_pointer = true;
+                    self.last_pointer = *position;
+                    self.press_pointer = *position;
+                    self.press_button = Some(*button);
+                    self.drag_distance = 0.0;
+                    let mut cb = self.state.lock().ok().and_then(|mut s| s.on_mouse_button.take());
+                    if let Some(ref mut f) = cb {
+                        f(*button, true);
+                    }
+                    if let Ok(mut s) = self.state.lock() {
+                        if s.on_mouse_button.is_none() {
+                            s.on_mouse_button = cb;
+                        }
+                    }
+                    return EventResult::Handled;
+                }
+            }
             Event::MouseDown {
                 position, button, ..
             } => {

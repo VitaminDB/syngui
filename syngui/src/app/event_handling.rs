@@ -386,16 +386,24 @@ impl AppHandler {
                     self.win.a11y_dirty = true;
                 }
 
+                if self.win.is_main() && crate::signal::pointer_locked() {
+                    crate::signal::reapply_pointer_lock();
+                }
+
                 if let Some(window) = &self.win.window {
                     crate::perf::redraw_from(file!(), line!());
                     window.request_redraw();
                 }
             }
             winit::event::WindowEvent::Focused(focused) => {
-                // захват ввода (игры, ВМ) — только пока окно в фокусе
-                // (захват — у главного окна)
-                if !focused && self.win.is_main() {
-                    crate::signal::release_input_capture();
+                if self.win.is_main() {
+                    if focused {
+                        if crate::signal::pointer_locked() {
+                            crate::signal::reapply_pointer_lock();
+                        }
+                    } else {
+                        crate::signal::release_input_capture();
+                    }
                 }
                 // отпускания клавиш вне окна не придут — досылаем KeyUp нажатых (Alt после Alt+Tab и т. п.)
                 if !focused && !self.held_keys.is_empty() {
@@ -457,8 +465,15 @@ impl AppHandler {
                     window.request_redraw();
                 }
             }
+            winit::event::WindowEvent::CursorEntered { .. } => {
+                if self.win.is_main() && crate::signal::pointer_locked() {
+                    crate::signal::sync_pointer_lock_on_enter();
+                }
+            }
             winit::event::WindowEvent::CursorLeft { .. } => {
-                // Перенос файлов ушёл за окно — дальше его ведёт композитор.
+                if self.win.is_main() && crate::signal::pointer_locked() {
+                    crate::signal::mark_pointer_lock_stale();
+                }
                 #[cfg(feature = "wayland-dnd")]
                 if self.win.os_drag || self.try_os_drag() {
                     return;

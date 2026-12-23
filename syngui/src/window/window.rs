@@ -264,8 +264,10 @@ impl Window {
         self.inner.scale_factor()
     }
 
-    /// Форма указателя; `None` — скрыть его.
     pub fn set_cursor_icon(&self, icon: Option<winit::window::CursorIcon>) {
+        if crate::signal::pointer_locked() {
+            return;
+        }
         match icon {
             Some(icon) => {
                 self.inner.set_cursor(winit::window::Cursor::Icon(icon));
