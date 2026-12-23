@@ -2215,6 +2215,28 @@ impl ElementTree {
         )
     }
 
+    /// Размер содержимого без обрезки обёрткой: `Reactive` не бывает шире
+    /// места, которое ему дали, а поле больше окна и показывают целиком.
+    fn unclamped_size(&self, id: ElementId, measured: Size) -> Size {
+        let Some(node) = self.elements.get(&id) else {
+            return measured;
+        };
+        if !matches!(node.hint_cache, LayoutHint::Loose) {
+            return measured;
+        }
+        let mut whole = Size::zero();
+        for child in &node.children {
+            let own = self.cache_get(child).map_or(Size::zero(), |c| c.size);
+            let own = self.unclamped_size(*child, own);
+            whole.width = whole.width.max(own.width);
+            whole.height += own.height;
+        }
+        Size::new(
+            whole.width.max(measured.width),
+            whole.height.max(measured.height),
+        )
+    }
+
     pub(super) fn measure_pan_zoom(
         &mut self,
         children: &[ElementId],
@@ -2243,7 +2265,8 @@ impl ElementTree {
 
         let mut content = Size::zero();
         for &cid in children {
-            let cs = self.measure_recursive(cid, child_constraints);
+            let measured = self.measure_recursive(cid, child_constraints);
+            let cs = self.unclamped_size(cid, measured);
             content.width = content.width.max(cs.width);
             content.height = content.height.max(cs.height);
         }

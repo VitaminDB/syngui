@@ -2,9 +2,12 @@ use super::*;
 use crate::core::sync::Mutex;
 use crate::core::{Color, Point, Rect, UndoHistory};
 use crate::input::{set_current_modifiers, Event, Key, Modifiers, MouseButton};
+use crate::layout::CrossAxisAlignment;
 use crate::signal::{use_signal, RwSignal};
 use crate::testing::{click_at, TestHarness};
-use crate::widgets::containers::{PanZoomViewport, Reactive};
+use crate::widget::styled::WidgetExt;
+use crate::widget::Text;
+use crate::widgets::containers::{Column, DecoratedBox, Flex, PanZoomViewport, Reactive};
 
 const CELL: f32 = 10.0;
 const SIZE: DiagramCell = DiagramCell::new(80, 60);
@@ -511,5 +514,57 @@ fn colors_come_from_the_rule_and_follow_the_theme() {
             None,
         ];
         assert_eq!(seen.lock().unwrap().last(), Some(&expected));
+    }
+}
+
+/// Поле в узкой колонке: родитель меряет его и без ограничения ширины, а
+/// вписать нужно в то окно, которое в итоге досталось.
+#[test]
+fn fit_uses_the_final_size_of_the_viewport() {
+    for (width, height) in [(400.0, 700.0), (1200.0, 500.0)] {
+        let (pan, zoom) = (use_signal(Point::zero()), use_signal(1.0f32));
+        let fit = use_signal(true);
+        let field = move || {
+            PanZoomViewport::new()
+                .pan(pan)
+                .zoom(zoom)
+                .fit(fit)
+                .fit_padding(0.0)
+                .child(Reactive::new(|| {
+                    let diagram = Diagram::new(SIZE, vec![node(1, 0, 0)], Vec::new());
+                    vec![Box::new(diagram) as Box<dyn Widget>]
+                }))
+        };
+        let grow = |child: Box<dyn Widget>| {
+            let mut holder = DecoratedBox::styled().clip(true);
+            holder.child = Some(child);
+            holder.class("grow frame")
+        };
+        let app = Column::new()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .child(DecoratedBox::new().class("grow").child(move || {
+                let inner = Flex::column()
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .child(grow(Box::new(field())))
+                    .child(DecoratedBox::new().child(|| DecoratedBox::new()));
+                Column::new()
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .child(DecoratedBox::new().class("grow").child(inner))
+                    .child(Text::new("подпись"))
+            }));
+        let mut harness = TestHarness::new(Box::new(app));
+        let styles =
+            harness.apply_mss(".grow { flex-grow: 1; } .frame { border: 1 solid #000000; }");
+        for _ in 0..3 {
+            harness.frame(Some(&styles), width, height);
+        }
+        let shown = zoom.get_untracked() * SIZE.x as f32 * CELL;
+        assert!(shown <= width + 0.5, "ширина {shown} в окне {width}");
+        let both = (width / 800.0).min(height / 600.0);
+        assert!(
+            (zoom.get_untracked() - both).abs() < 0.08,
+            "{}",
+            zoom.get_untracked()
+        );
     }
 }

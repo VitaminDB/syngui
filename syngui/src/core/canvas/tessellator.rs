@@ -414,7 +414,13 @@ pub fn tessellate_fill_polygon_concave(points: &[Point], color: Color, output: &
             let a = points[i_prev];
             let b = points[i_curr];
             let c = points[i_next];
-            if cross_turn(a, b, c) * ws <= 0.0 {
+            let turn = cross_turn(a, b, c) * ws;
+            if turn == 0.0 {
+                idx.remove(i);
+                clipped = true;
+                break;
+            }
+            if turn < 0.0 {
                 continue;
             }
             let mut contains = false;
@@ -769,6 +775,32 @@ mod tests {
             !covered(0.5, 2.0),
             "выемка не должна заливаться — это ear-clipping, а не веер"
         );
+    }
+
+    /// Повтор точки и точка на прямой площади не добавляют и не отнимают.
+    #[test]
+    fn concave_fill_survives_repeated_and_collinear_points() {
+        let wing = [
+            Point::new(0.0, 0.0),
+            Point::new(4.0, 2.0),
+            Point::new(4.0, 2.0),
+            Point::new(0.0, 4.0),
+            Point::new(0.0, 2.0),
+        ];
+        let mut out = TessOutput::new();
+        tessellate_fill_polygon_concave(&wing, Color::WHITE, &mut out);
+        let area: f32 = out
+            .indices
+            .chunks_exact(3)
+            .map(|t| {
+                let p = |i: u32| {
+                    let [x, y] = out.vertices[i as usize].position;
+                    Point::new(x, y)
+                };
+                cross_turn(p(t[0]), p(t[1]), p(t[2])).abs() / 2.0
+            })
+            .sum();
+        assert_eq!(area, 8.0);
     }
 
     #[test]
