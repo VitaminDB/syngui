@@ -3,7 +3,7 @@
 ///
 /// Хранит состояния целиком, поэтому отмена возвращает документ точно к
 /// прежнему виду, какой бы сложной ни была правка.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UndoHistory<T> {
     past: Vec<T>,
     now: T,
