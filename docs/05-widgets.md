@@ -372,6 +372,48 @@ Canvas::new(|ctx: &mut CanvasContext, elapsed: Duration| {
 .animated(true)                       // Continuous redraw
 ```
 
+Текст и пунктир: `ctx.fill_text("45 %", x, y, w, h, CanvasText::new(12.0).weight(600))` — одна строка
+цветом `set_color`, по центру прямоугольника (`.align(TextAlign::LEFT)` — от левого края);
+`ctx.stroke_dashed(&points, 6.0, 4.0)` — рисунок не прерывается на углах.
+
+### Diagram
+
+Поле с узлами, портами и связями: мнемосхемы, схемы процессов, редакторы графов. Координаты
+целые, в клетках. Связи прокладываются сами под прямыми углами в обход узлов.
+
+```rust
+PanZoomViewport::new().pan(pan).zoom(zoom).fit(fit)
+    .on_background_click(move |_, _| selected.set(vec![]))
+    .child(
+        Diagram::new(DiagramCell::new(96, 54), nodes, links)
+            .cell(10.0)                       // сторона клетки при масштабе 1
+            .editable(true)                   // false — только выбор и двойной щелчок
+            .selected(selected.get())
+            .placing(None)                    // Some(размер) — установка узла щелчком
+            .paint_node(|ctx, node| { … })    // начало координат — угол узла
+            .paint_link(|ctx, link| { … })    // link.points — углы трассы
+            .on_edit(move |edit| { … }),
+    )
+```
+
+- Документ виджет не меняет: `DiagramEdit` (`Select`, `Move`, `Resize`, `Connect`, `Bend`, `Delete`,
+  `Place`, `Drop`, `Open`) применяет приложение. При `Move` точки изгиба связей двигает
+  `shift_diagram_links`.
+- `DiagramNode::solid(false)` — связи идут сквозь узел (подпись); `.back(true)` — рамка зоны: лежит
+  под связями и берётся только за край; `.resizable(true)` — размер меняется за угол.
+- Мышь: щелчок, Shift/Ctrl+щелчок, Shift с пустого места — рамка, от порта — новая связь, отрезок
+  связи сдвигается поперёк себя. Стрелки — на клетку (с Shift — на пять), Delete, Esc.
+- Цвета: `color`, `background-color`, `accent-color` (выбор, порты, направляющие).
+
+`PanZoomViewport`: один палец двигает, два масштабируют. `.fit(сигнал)` держит содержимое вписанным,
+пока его не сдвинули рукой; `true` вписывает снова.
+
+### UndoHistory
+
+Отмена и повтор для любого документа: `UndoHistory::new(doc)`, `push(next)`, `undo()`, `redo()`,
+`current()`, `can_undo()`. `push_merged(key, next)` складывает подряд идущие правки одной серии (ползунок,
+набор текста) в один шаг.
+
 ### MapView (feature: `map`)
 
 Geographic map with tile rendering and markers.

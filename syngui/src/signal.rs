@@ -129,7 +129,11 @@ fn assert_main_thread_for_read<T: 'static>(method: &'static str) {
 fn assert_main_thread_for_read<T: 'static>(_method: &'static str) {}
 
 pub fn init_main_thread() {
-    #[cfg(not(target_arch = "wasm32"))]
+    // Тесты крейта идут в своих потоках: снимок в одном из них объявлял бы
+    // свой поток главным для всего процесса, и остальные тесты падали бы.
+    #[cfg(test)]
+    allow_signal_reads_on_this_thread();
+    #[cfg(not(any(test, target_arch = "wasm32")))]
     {
         let _ = MAIN_THREAD_ID.set(std::thread::current().id());
     }

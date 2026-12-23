@@ -46,6 +46,18 @@
     selection-color: var(--bg-surface);
 }
 
+/* --- Diagram --- */
+
+.adv-diagram-field {
+    background-color: var(--bg-base);
+    color: var(--border);
+}
+
+.adv-diagram {
+    color: var(--text);
+    accent-color: var(--accent);
+}
+
 /* --- TickSlider --- */
 
 .adv-tick {

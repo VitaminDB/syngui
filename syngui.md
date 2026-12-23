@@ -1172,8 +1172,13 @@ Image::from_rgba("key", w, h, rgba)
 
 Canvas::new(|ctx: &mut CanvasContext, t: f32| { /* Path, Paint, LineCap… */ })
     // ctx.stroke_path(&pts, closed) — сплошной штрих с соединениями (тонкие кривые без «бусин»)
+    // ctx.fill_text("45 %", x, y, w, h, CanvasText::new(12.0)); ctx.stroke_dashed(&pts, 6.0, 4.0)
     // .animated_for(сек) — анимация входа без вечной перерисовки; .replay(key) — повтор при смене данных
     .size(200.0, 120.0).animated(true).background(Color::TRANSPARENT)
+
+// схема с узлами, портами и связями под прямыми углами; правки — через on_edit, отмена — UndoHistory
+Diagram::new(DiagramCell::new(96, 54), nodes, links).editable(true).selected(ids)
+    .paint_node(|ctx, node| {}).paint_link(|ctx, link| {}).on_edit(|edit| {})   // внутри PanZoomViewport
 
 Calendar::new().selected(Date::today()).locale(CalendarLocale::russian()).on_select(|d| {})
 ParticleSystem::confetti(token).count(120).palette(vec![..])

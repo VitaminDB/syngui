@@ -62,7 +62,9 @@ pub use scroll::{ScrollDirection, ScrollHandle, ScrollView};
 pub use visual::{
     default_locale, set_default_locale, Avatar, Badge, BadgeSize, Calendar, CalendarLocale,
     CalendarTheme, Canvas, Card, Chip, CircularProgress, DateOrder, Divider, DividerDirection,
-    EmitKind, EmitterConfig, EmitterShape, GraphEdge, GraphNode, GraphView, Icon, Image, ImageFit,
+    EmitKind, EmitterConfig, EmitterShape, GraphEdge, GraphNode, GraphView, shift_diagram_links,
+    Diagram, DiagramCell, DiagramEdit, DiagramEnd, DiagramLink, DiagramLinkView, DiagramNode,
+    DiagramNodeView, DiagramPort, DiagramSide, Icon, Image, ImageFit,
     ImageViewCommand, ImageViewInfo, ImageViewport, Lottie, ParticleEmitter, ParticlePreset,
     ParticleShape, ParticleSystem, ProgressBar, RichText, TextSpan,
 };

@@ -27,6 +27,7 @@ pub fn build_advanced_section() -> impl Widget {
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .child(menu_bar_card())
         .child(graph_card())
+        .child(diagram_card())
         .child(sliders_card())
         .child(
             Row::new()
@@ -207,6 +208,159 @@ fn graph_card() -> impl Widget {
                     opened.get()
                 )
             })),
+    )
+}
+
+// ─── Diagram ────────────────────────────────────────────────────────────────
+
+#[derive(Clone, PartialEq)]
+struct Scheme {
+    nodes: Vec<DiagramNode>,
+    links: Vec<DiagramLink>,
+}
+
+fn scheme() -> Scheme {
+    let block = |id, x, y| {
+        DiagramNode::new(id, DiagramCell::new(x, y), DiagramCell::new(12, 6))
+            .port("in", DiagramCell::new(0, 3), DiagramSide::Left)
+            .port("out", DiagramCell::new(12, 3), DiagramSide::Right)
+    };
+    let link = |id, from, to| {
+        DiagramLink::new(
+            id,
+            DiagramEnd::new(from, "out"),
+            DiagramEnd::new(to, "in"),
+        )
+    };
+    let zone = DiagramNode::new(6, DiagramCell::new(20, 2), DiagramCell::new(38, 28));
+    Scheme {
+        nodes: vec![
+            zone.solid(false).back(true).resizable(true),
+            block(1, 4, 13),
+            block(2, 23, 5),
+            block(3, 23, 21),
+            block(4, 43, 13),
+            block(5, 64, 13),
+        ],
+        links: vec![
+            link(11, 1, 2),
+            link(12, 1, 3),
+            link(13, 2, 4),
+            link(14, 3, 4),
+            link(15, 4, 5),
+        ],
+    }
+}
+
+fn change(scheme: &mut Scheme, edit: DiagramEdit) {
+    match edit {
+        DiagramEdit::Move { ids, by } => {
+            for node in scheme.nodes.iter_mut().filter(|n| ids.contains(&n.id)) {
+                node.at = node.at.plus(by);
+            }
+            shift_diagram_links(&mut scheme.links, &ids, by);
+        }
+        DiagramEdit::Resize { id, size } => {
+            if let Some(node) = scheme.nodes.iter_mut().find(|n| n.id == id) {
+                node.size = size;
+            }
+        }
+        DiagramEdit::Connect { from, to } => {
+            let id = scheme.links.iter().map(|l| l.id).max().unwrap_or(10) + 1;
+            scheme.links.push(DiagramLink::new(id, from, to));
+        }
+        DiagramEdit::Bend { id, bends } => {
+            if let Some(link) = scheme.links.iter_mut().find(|l| l.id == id) {
+                link.bends = bends;
+            }
+        }
+        DiagramEdit::Delete(ids) => {
+            scheme.nodes.retain(|n| !ids.contains(&n.id));
+            scheme.links.retain(|l| {
+                let lost = [l.id, l.from.node, l.to.node];
+                !lost.iter().any(|id| ids.contains(id))
+            });
+        }
+        _ => {}
+    }
+}
+
+fn paint_block(ctx: &mut CanvasContext, node: &DiagramNodeView) {
+    let color = ctx.mss_color().unwrap_or(Color::BLACK);
+    let (w, h) = (node.size.width, node.size.height);
+    if node.id == 6 {
+        ctx.set_color(color.with_alpha(0.35));
+        ctx.set_stroke_width(1.0);
+        let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h), (0.0, 0.0)];
+        ctx.stroke_dashed(&corners, 6.0, 4.0);
+        return;
+    }
+    ctx.set_color(color.with_alpha(if node.hovered { 0.2 } else { 0.12 }));
+    ctx.fill_rounded_rect(0.0, 0.0, w, h, 8.0);
+    ctx.set_color(color);
+    let names = ["Источник", "Насос А", "Насос Б", "Смеситель", "Потребитель"];
+    let name = names.get(node.id as usize - 1).copied().unwrap_or("Узел");
+    ctx.fill_text(name, 0.0, 0.0, w, h, CanvasText::new(13.0).weight(500));
+}
+
+fn diagram_card() -> impl Widget {
+    let history = use_signal(UndoHistory::new(scheme()));
+    let selected = use_signal(vec![2u64]);
+    let (pan, zoom, fit) = (use_signal(Point::zero()), use_signal(1.0f32), use_signal(true));
+    let step = move |back: bool| {
+        history.update(|h| {
+            if back {
+                h.undo();
+            } else {
+                h.redo();
+            }
+        })
+    };
+    demo_card(
+        "Diagram · UndoHistory",
+        "Узлы с портами и связи под прямыми углами: трассы сами обходят узлы. Тяните узел, \
+         отрезок связи или порт; Shift с пустого места — рамка, стрелки — сдвиг на клетку, \
+         Delete — удаление. Поле двигается мышью и пальцем, масштаб — колесом и щипком.",
+        Column::new()
+            .gap(10.0)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .child(
+                DecoratedBox::new().class("adv-graph-host").child(
+                    PanZoomViewport::new()
+                        .pan(pan)
+                        .zoom(zoom)
+                        .fit(fit)
+                        .grid(true)
+                        .grid_step(10.0)
+                        .on_background_click(move |_, _| selected.set(Vec::new()))
+                        .class("adv-diagram-field")
+                        .child(Reactive::new(move || {
+                            let now = history.get().current().clone();
+                            let size = DiagramCell::new(80, 32);
+                            let diagram = Diagram::new(size, now.nodes, now.links)
+                                .editable(true)
+                                .selected(selected.get())
+                                .paint_node(paint_block)
+                                .on_edit(move |edit| match edit {
+                                    DiagramEdit::Select(ids) => selected.set(ids),
+                                    edit => history.update(|h| {
+                                        let mut next = h.current().clone();
+                                        change(&mut next, edit);
+                                        h.push(next);
+                                    }),
+                                })
+                                .class("adv-diagram");
+                            vec![Box::new(diagram) as Box<dyn Widget>]
+                        })),
+                ),
+            )
+            .child(
+                Row::new()
+                    .gap(10.0)
+                    .child(Button::new("Отменить").on_click(move || step(true)))
+                    .child(Button::new("Повторить").on_click(move || step(false)))
+                    .child(Button::new("Вписать").on_click(move || fit.set(true))),
+            ),
     )
 }
 

@@ -7,6 +7,7 @@ pub mod canvas;
 pub mod card;
 pub mod chip;
 pub mod circular_progress;
+pub mod diagram;
 pub mod divider;
 pub mod emitter;
 #[cfg(feature = "ffmpeg")]
@@ -44,6 +45,10 @@ pub use canvas::Canvas;
 pub use card::Card;
 pub use chip::Chip;
 pub use circular_progress::CircularProgress;
+pub use diagram::{
+    shift_diagram_links, Diagram, DiagramCell, DiagramEdit, DiagramEnd, DiagramLink,
+    DiagramLinkView, DiagramNode, DiagramNodeView, DiagramPort, DiagramSide,
+};
 pub use divider::{Divider, DividerDirection};
 pub use emitter::{EmitterConfig, EmitterShape, ParticleEmitter, ParticlePreset, ParticleShape};
 #[cfg(feature = "ffmpeg")]

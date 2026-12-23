@@ -12,7 +12,7 @@ use syngui::widgets::containers::Stack;
 use syngui::widgets::{MenuItem, PopupMenu};
 
 const MENU_ITEM_HEIGHT: f32 = 32.0;
-const MENU_PADDING: f32 = 4.0;
+const MENU_PADDING: f32 = 6.0;
 
 fn items(n: usize) -> Vec<MenuItem> {
     (0..n)
@@ -81,8 +81,8 @@ fn assert_inside(rects: &[Rect], viewport: Size, what: &str) {
 #[test]
 fn menu_opened_near_the_bottom_flips_up() {
     let viewport = Size::new(600.0, 400.0);
-    let height = menu_height(6); // 200
-    let at = Point::new(40.0, 340.0); // 340 + 200 > 400, но 340 - 200 >= 0
+    let height = menu_height(6); // 204
+    let at = Point::new(40.0, 340.0); // 340 + 204 > 400, но 340 - 204 >= 0
 
     let rects = drawn_rects(6, at, viewport);
     assert_inside(&rects, viewport, "переворот вверх");
@@ -97,8 +97,8 @@ fn menu_opened_near_the_bottom_flips_up() {
 #[test]
 fn menu_taller_than_both_sides_is_pinned_to_the_edge() {
     let viewport = Size::new(600.0, 300.0);
-    let height = menu_height(8); // 264
-    let at = Point::new(40.0, 200.0); // вниз не влезает, вверх (200-264) тоже
+    let height = menu_height(8); // 268
+    let at = Point::new(40.0, 200.0); // вниз не влезает, вверх (200-268) тоже
 
     let rects = drawn_rects(8, at, viewport);
     assert_inside(&rects, viewport, "прижатие к нижнему краю");

@@ -34,6 +34,8 @@ pub struct PanZoomViewport {
     pub on_background_context_menu: Option<BackgroundCallback>,
     pub on_box_select: Option<BoxSelectCallback>,
     pub pan_filter: Option<PanFilter>,
+    pub fit: Option<RwSignal<bool>>,
+    pub fit_padding: f32,
     pub classes: Vec<String>,
 }
 
@@ -53,6 +55,8 @@ impl PanZoomViewport {
             on_background_context_menu: None,
             on_box_select: None,
             pan_filter: None,
+            fit: None,
+            fit_padding: 24.0,
             classes: Vec::new(),
         }
     }
@@ -64,6 +68,19 @@ impl PanZoomViewport {
 
     pub fn pan_filter(mut self, filter: impl Fn(Point) -> bool + Send + Sync + 'static) -> Self {
         self.pan_filter = Some(Arc::new(filter));
+        self
+    }
+
+    /// Пока сигнал `true`, содержимое целиком вписано в окно, в том числе при
+    /// изменении размеров. Сдвиг или масштаб рукой ставят `false`, а
+    /// установка `true` вписывает заново. Нужны сигналы `pan` и `zoom`.
+    pub fn fit(mut self, signal: RwSignal<bool>) -> Self {
+        self.fit = Some(signal);
+        self
+    }
+
+    pub fn fit_padding(mut self, px: f32) -> Self {
+        self.fit_padding = px.max(0.0);
         self
     }
 
@@ -154,6 +171,11 @@ impl Widget for PanZoomViewport {
             on_background_context_menu: self.on_background_context_menu.clone(),
             on_box_select: self.on_box_select.clone(),
             pan_filter: self.pan_filter.clone(),
+            fit: self.fit,
+            fit_padding: self.fit_padding,
+            content: Size::zero(),
+            fingers: Vec::new(),
+            finger_moved: false,
             pan_drag_start: None,
             lmb_pan_pending: None,
             lmb_pan_drag: None,
@@ -215,6 +237,12 @@ pub struct PanZoomViewportElement {
     on_background_context_menu: Option<BackgroundCallback>,
     on_box_select: Option<BoxSelectCallback>,
     pan_filter: Option<PanFilter>,
+    fit: Option<RwSignal<bool>>,
+    fit_padding: f32,
+    content: Size,
+    /// Пальцы на окне: один двигает содержимое, два — ещё и масштабируют.
+    fingers: Vec<(u64, Point)>,
+    finger_moved: bool,
     pan_drag_start: Option<(Point, Point)>,
     lmb_pan_pending: Option<(Point, Point)>,
     lmb_pan_drag: Option<(Point, Point)>,
@@ -227,6 +255,128 @@ pub struct PanZoomViewportElement {
 }
 
 impl PanZoomViewportElement {
+    fn fitting(&self) -> bool {
+        self.fit.is_some_and(|s| s.get_untracked())
+    }
+
+    /// Сдвиг и масштаб, при которых содержимое целиком в окне и по центру.
+    fn fitted(&self) -> Option<(Point, f32)> {
+        let (view, content) = (self.bounds.size, self.content);
+        if !self.fitting() || content.width <= 0.0 || content.height <= 0.0 {
+            return None;
+        }
+        let room = |side: f32| side - 2.0 * self.fit_padding.min(side / 4.0);
+        let zoom = (room(view.width) / content.width)
+            .min(room(view.height) / content.height)
+            .clamp(self.min_zoom, self.max_zoom);
+        if view.width <= 0.0 || view.height <= 0.0 {
+            return None;
+        }
+        let pan = Point::new(
+            (view.width - content.width * zoom) / 2.0,
+            (view.height - content.height * zoom) / 2.0,
+        );
+        Some((pan, zoom))
+    }
+
+    fn apply_fit(&mut self) {
+        let Some((pan, zoom)) = self.fitted() else {
+            return;
+        };
+        self.move_to(pan, zoom);
+    }
+
+    fn move_to(&mut self, pan: Point, zoom: f32) {
+        if let Some(s) = self.pan.filter(|s| s.get_untracked() != pan) {
+            s.set(pan);
+        }
+        if let Some(s) = self.zoom.filter(|s| s.get_untracked() != zoom) {
+            s.set(zoom);
+        }
+        self.current_pan = pan;
+        self.current_zoom = zoom;
+        self.mark_dirty(DirtyFlags::RENDER);
+    }
+
+    /// Дальше содержимое двигает человек.
+    fn release_fit(&self) {
+        if let Some(s) = self.fit.filter(|s| s.get_untracked()) {
+            s.set(false);
+        }
+    }
+
+    fn touch_shape(&self) -> (Point, f32) {
+        match self.fingers[..] {
+            [(_, a), (_, b), ..] => (
+                Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0),
+                (a.x - b.x).hypot(a.y - b.y).max(1.0),
+            ),
+            [(_, a)] => (a, 1.0),
+            [] => (Point::zero(), 1.0),
+        }
+    }
+
+    fn handle_touch(&mut self, event: &Event) -> EventResult {
+        match event {
+            Event::TouchStart { id, position } => {
+                if self.pan.is_none() || !self.bounds.contains(*position) {
+                    return EventResult::Ignored;
+                }
+                self.refresh_state();
+                self.fingers.retain(|(other, _)| other != id);
+                let blocked = |f: &PanFilter| !f(self.screen_to_world(*position));
+                if self.fingers.is_empty() && self.pan_filter.as_ref().is_some_and(blocked) {
+                    return EventResult::Ignored;
+                }
+                if self.fingers.is_empty() {
+                    self.finger_moved = false;
+                }
+                self.fingers.push((*id, *position));
+                EventResult::Handled
+            }
+            Event::TouchMove { id, position } => {
+                let Some(at) = self.fingers.iter().position(|(other, _)| other == id) else {
+                    return EventResult::Ignored;
+                };
+                let (from, wide) = self.touch_shape();
+                let was = self.fingers[at].1;
+                if !self.finger_moved && self.fingers.len() == 1 {
+                    let slop = crate::input::touch_config().tap_slop;
+                    if (position.x - was.x).hypot(position.y - was.y) < slop {
+                        return EventResult::Handled;
+                    }
+                }
+                self.finger_moved = true;
+                self.fingers[at].1 = *position;
+                let (to, now) = self.touch_shape();
+                let old = self.current_zoom.max(0.0001);
+                let zoom = match self.zoom {
+                    Some(_) => (old * now / wide).clamp(self.min_zoom, self.max_zoom),
+                    None => old,
+                };
+                let origin = self.bounds.origin;
+                let world = |along: f32, start: f32, pan: f32| (along - start - pan) / old;
+                let pan = Point::new(
+                    to.x - origin.x - world(from.x, origin.x, self.current_pan.x) * zoom,
+                    to.y - origin.y - world(from.y, origin.y, self.current_pan.y) * zoom,
+                );
+                self.release_fit();
+                self.move_to(pan, zoom);
+                EventResult::Handled
+            }
+            Event::TouchEnd { id, .. } => {
+                let before = self.fingers.len();
+                self.fingers.retain(|(other, _)| other != id);
+                if self.fingers.len() < before {
+                    EventResult::Handled
+                } else {
+                    EventResult::Ignored
+                }
+            }
+            _ => EventResult::Ignored,
+        }
+    }
+
     fn refresh_state(&mut self) {
         if let Some(s) = self.pan {
             self.current_pan = s.get_untracked();
@@ -259,6 +409,7 @@ impl PanZoomViewportElement {
         if (new_zoom - old_zoom).abs() < 1e-5 {
             return;
         }
+        self.release_fit();
 
         let cursor_local = Point::new(
             around_screen.x - self.bounds.origin.x,
@@ -292,6 +443,8 @@ impl Element for PanZoomViewportElement {
             self.grid_step = w.grid_step;
             self.pan_button = w.pan_button;
             self.pan_filter = w.pan_filter.clone();
+            self.fit = w.fit;
+            self.fit_padding = w.fit_padding;
             self.on_background_click = w.on_background_click.clone();
             self.on_background_context_menu = w.on_background_context_menu.clone();
             self.on_box_select = w.on_box_select.clone();
@@ -301,6 +454,9 @@ impl Element for PanZoomViewportElement {
             s.subscribe_element(self.id);
         }
         if let Some(s) = self.zoom {
+            s.subscribe_element(self.id);
+        }
+        if let Some(s) = self.fit {
             s.subscribe_element(self.id);
         }
         self.refresh_state();
@@ -320,6 +476,15 @@ impl Element for PanZoomViewportElement {
         self.bounds = Rect::new(self.bounds.origin, Size::new(w, h));
         self.refresh_state();
         Size::new(w, h)
+    }
+
+    fn set_content_size(&mut self, size: Size) {
+        self.content = size;
+        self.apply_fit();
+    }
+
+    fn wants_pinch(&self) -> bool {
+        self.pan.is_some() && self.zoom.is_some()
     }
 
     fn layout_hint(&self) -> LayoutHint {
@@ -373,6 +538,9 @@ impl Element for PanZoomViewportElement {
         const LMB_PAN_THRESHOLD: f32 = 4.0;
 
         match event {
+            Event::TouchStart { .. } | Event::TouchMove { .. } | Event::TouchEnd { .. } => {
+                self.handle_touch(event)
+            }
             Event::MouseWheel {
                 delta, position, ..
             } => {
@@ -413,6 +581,7 @@ impl Element for PanZoomViewportElement {
                     let dx = pos.x - start_screen.x;
                     let dy = pos.y - start_screen.y;
                     let new_pan = Point::new(start_pan.x + dx, start_pan.y + dy);
+                    self.release_fit();
                     if let Some(s) = self.pan {
                         s.set(new_pan);
                     }
@@ -425,6 +594,7 @@ impl Element for PanZoomViewportElement {
                     let dx = pos.x - start_screen.x;
                     let dy = pos.y - start_screen.y;
                     let new_pan = Point::new(start_pan.x + dx, start_pan.y + dy);
+                    self.release_fit();
                     if let Some(s) = self.pan {
                         s.set(new_pan);
                     }
@@ -440,6 +610,7 @@ impl Element for PanZoomViewportElement {
                         self.lmb_pan_pending = None;
                         self.lmb_pan_drag = Some((start_screen, start_pan));
                         let new_pan = Point::new(start_pan.x + dx, start_pan.y + dy);
+                        self.release_fit();
                         if let Some(s) = self.pan {
                             s.set(new_pan);
                         }
@@ -572,6 +743,9 @@ impl Element for PanZoomViewportElement {
         if let Some(s) = self.zoom {
             s.subscribe_element(self.id);
         }
+        if let Some(s) = self.fit {
+            s.subscribe_element(self.id);
+        }
         self.refresh_state();
     }
 
@@ -579,12 +753,20 @@ impl Element for PanZoomViewportElement {
         let prev_pan = self.current_pan;
         let prev_zoom = self.current_zoom;
         self.refresh_state();
+        self.apply_fit();
         if self.current_pan != prev_pan || (self.current_zoom - prev_zoom).abs() > 1e-5 {
             self.mark_dirty(DirtyFlags::RENDER);
             true
         } else {
             false
         }
+    }
+
+    fn on_signal_change(&mut self) -> bool {
+        let before = (self.current_pan, self.current_zoom);
+        self.refresh_state();
+        self.apply_fit();
+        before != (self.current_pan, self.current_zoom)
     }
 
     fn needs_repaint(&self) -> bool {
@@ -594,7 +776,10 @@ impl Element for PanZoomViewportElement {
         let zoom_diff = self.zoom.map_or(false, |s| {
             (s.get_untracked().clamp(self.min_zoom, self.max_zoom) - self.current_zoom).abs() > 1e-5
         });
-        pan_diff || zoom_diff
+        let fit_diff = self.fitted().is_some_and(|(pan, zoom)| {
+            pan != self.current_pan || (zoom - self.current_zoom).abs() > 1e-5
+        });
+        pan_diff || zoom_diff || fit_diff
     }
 
     fn scroll_offset(&self) -> Point {

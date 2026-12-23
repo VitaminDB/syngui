@@ -139,7 +139,7 @@ pub mod prelude {
 
     pub use crate::widget::{Center, Elide, Text};
 
-    pub use crate::core::canvas::{CanvasContext, LineCap, LineJoin, Paint};
+    pub use crate::core::canvas::{CanvasContext, CanvasText, LineCap, LineJoin, Paint};
 
     pub use crate::signal::{
         create_detached_effect, create_effect, create_effect_with_cleanup, create_memo,

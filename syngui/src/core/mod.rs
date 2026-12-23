@@ -10,6 +10,7 @@ pub mod shadow;
 pub mod sync;
 pub mod transform3d;
 pub mod types;
+pub mod undo;
 
 pub use color::*;
 pub use error::*;
@@ -19,3 +20,4 @@ pub use math::*;
 pub use shadow::*;
 pub use transform3d::{ProjectedQuad, ReflectSide, Reflection, Transform3D};
 pub use types::*;
+pub use undo::UndoHistory;

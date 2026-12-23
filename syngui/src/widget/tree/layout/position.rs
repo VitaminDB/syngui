@@ -51,6 +51,7 @@ impl ElementTree {
                     | crate::widget::LayoutHint::Portal { .. }
                     | crate::widget::LayoutHint::FloatingWindow { .. }
                     | crate::widget::LayoutHint::Tooltip { .. }
+                    | crate::widget::LayoutHint::PanZoom
             ) {
                 node.element.set_content_size(own_size);
             }

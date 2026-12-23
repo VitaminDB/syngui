@@ -1,6 +1,7 @@
 use super::paint::{LineCap, LineJoin, Paint};
 use super::tessellator::*;
 use crate::core::{Color, Point, Rect, Size};
+use crate::mss::TextAlign;
 use crate::render::DisplayList;
 
 #[derive(Clone, Debug)]
@@ -23,8 +24,45 @@ pub struct LineStripCmd {
 enum Op {
     Rect(usize),
     Strip(usize),
+    Text(usize),
     /// Отрезок `output`: диапазоны вершин и индексов.
     Tess(std::ops::Range<usize>, std::ops::Range<usize>),
+}
+
+/// Начертание текста на холсте.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CanvasText {
+    pub size: f32,
+    pub weight: u16,
+    pub align: TextAlign,
+}
+
+impl CanvasText {
+    pub fn new(size: f32) -> Self {
+        Self {
+            size,
+            weight: 400,
+            align: TextAlign::CENTER,
+        }
+    }
+
+    pub fn weight(mut self, weight: u16) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    pub fn align(mut self, align: TextAlign) -> Self {
+        self.align = align;
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TextCmd {
+    text: String,
+    rect: Rect,
+    color: Color,
+    style: CanvasText,
 }
 
 pub struct CanvasContext {
@@ -32,6 +70,7 @@ pub struct CanvasContext {
     output: TessOutput,
     rect_commands: Vec<RectCmd>,
     line_strips: Vec<LineStripCmd>,
+    texts: Vec<TextCmd>,
     ops: Vec<Op>,
     /// Сколько вершин и индексов `output` уже учтено в `ops`.
     tess_mark: (usize, usize),
@@ -50,6 +89,7 @@ impl CanvasContext {
             output: TessOutput::new(),
             rect_commands: Vec::new(),
             line_strips: Vec::new(),
+            texts: Vec::new(),
             ops: Vec::new(),
             tess_mark: (0, 0),
             origin,
@@ -258,6 +298,56 @@ impl CanvasContext {
         });
     }
 
+    /// Пунктир вдоль ломаной: `on` пикселей линии, `off` — промежуток. Рисунок
+    /// не прерывается на углах.
+    pub fn stroke_dashed(&mut self, points: &[(f32, f32)], on: f32, off: f32) {
+        if on <= 0.0 || off <= 0.0 {
+            self.stroke_path(points, false);
+            return;
+        }
+        let (mut drawing, mut left) = (true, on);
+        let mut dash: Vec<(f32, f32)> = points.first().copied().into_iter().collect();
+        for pair in points.windows(2) {
+            let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+            let length = (x1 - x0).hypot(y1 - y0);
+            let mut gone = 0.0;
+            while length - gone > left {
+                gone += left;
+                let k = gone / length;
+                let at = (x0 + (x1 - x0) * k, y0 + (y1 - y0) * k);
+                if drawing {
+                    dash.push(at);
+                    self.stroke_path(&dash, false);
+                }
+                dash = vec![at];
+                drawing = !drawing;
+                left = if drawing { on } else { off };
+            }
+            left -= length - gone;
+            if drawing {
+                dash.push((x1, y1));
+            }
+        }
+        if drawing && dash.len() > 1 {
+            self.stroke_path(&dash, false);
+        }
+    }
+
+    /// Строка в прямоугольнике цветом `set_color`; не влезшее не переносится.
+    pub fn fill_text(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32, style: CanvasText) {
+        if text.is_empty() {
+            return;
+        }
+        self.order_tess();
+        self.ops.push(Op::Text(self.texts.len()));
+        self.texts.push(TextCmd {
+            text: text.to_string(),
+            rect: Rect::new(self.to_screen(x, y), Size::new(w, h)),
+            color: self.paint.color,
+            style,
+        });
+    }
+
     pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
         self.order_rect();
         self.rect_commands.push(RectCmd {
@@ -406,6 +496,17 @@ impl CanvasContext {
                     let c = &self.rect_commands[i];
                     list.push_rect(c.rect, c.color, c.corner_radius);
                 }
+                Op::Text(i) => {
+                    let c = &self.texts[i];
+                    list.push_text_singleline(
+                        &c.text,
+                        c.rect,
+                        c.color,
+                        c.style.size,
+                        c.style.align,
+                        c.style.weight,
+                    );
+                }
                 Op::Strip(i) => {
                     if let Some(c) = strips[i].take() {
                         list.push_line_strip(c.points, c.color, c.width);
@@ -444,6 +545,39 @@ mod tests {
         assert_eq!(ctx.width(), 400.0);
         assert_eq!(ctx.height(), 300.0);
         assert_eq!(ctx.size(), Size::new(400.0, 300.0));
+    }
+
+    #[test]
+    fn text_keeps_its_place_in_the_drawing_order() {
+        let mut ctx = make_ctx();
+        ctx.fill_rect(0.0, 0.0, 10.0, 10.0);
+        ctx.fill_text("45 %", 5.0, 6.0, 70.0, 20.0, CanvasText::new(12.0));
+        ctx.fill_text("", 5.0, 6.0, 70.0, 20.0, CanvasText::new(12.0));
+        ctx.fill_rect(1.0, 1.0, 10.0, 10.0);
+        let mut list = DisplayList::new();
+        ctx.flush(&mut list);
+        let shown: Vec<_> = list
+            .iter_all_commands()
+            .map(|c| match c {
+                crate::render::DrawCommand::Text { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        let text = Rect::new(Point::new(105.0, 206.0), Size::new(70.0, 20.0));
+        assert_eq!(shown, [None, Some(text), None]);
+    }
+
+    #[test]
+    fn dashes_go_around_the_corner() {
+        let mut ctx = make_ctx();
+        ctx.stroke_dashed(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], 4.0, 4.0);
+        let whole = ctx.tessellated().indices.len();
+        let mut one = make_ctx();
+        one.stroke_path(&[(0.0, 0.0), (4.0, 0.0)], false);
+        let mut corner = make_ctx();
+        corner.stroke_path(&[(8.0, 0.0), (10.0, 0.0), (10.0, 2.0)], false);
+        let expected = 2 * one.tessellated().indices.len() + corner.tessellated().indices.len();
+        assert_eq!(whole, expected);
     }
 
     #[test]

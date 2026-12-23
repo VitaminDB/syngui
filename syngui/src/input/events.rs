@@ -259,7 +259,7 @@ impl Event {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DragData {
     pub drag_type: String,
     pub payload: String,
