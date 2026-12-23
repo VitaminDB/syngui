@@ -2,6 +2,34 @@ use crate::engine3d::geometry::mesh::{Mesh3D, Vertex3D};
 use crate::engine3d::math::{Vec2, Vec3};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrd};
+
+#[derive(Clone, Copy, Debug)]
+pub struct DecimateOptions {
+    pub weld_vertices: bool,
+    pub protect_uv_seams: bool,
+    pub preserve_sharp_edges: bool,
+    pub fill_small_holes: bool,
+    pub max_hole_edges: usize,
+    pub remove_small_components: bool,
+    pub min_component_ratio: f32,
+    pub remove_contact_shadow_plate: bool,
+}
+
+impl Default for DecimateOptions {
+    fn default() -> Self {
+        Self {
+            weld_vertices: true,
+            protect_uv_seams: true,
+            preserve_sharp_edges: true,
+            fill_small_holes: true,
+            max_hole_edges: 32,
+            remove_small_components: false,
+            min_component_ratio: 0.015,
+            remove_contact_shadow_plate: false,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct Quadric([f64; 10]);
@@ -524,10 +552,145 @@ fn evaluate_edge(
     })
 }
 
+fn remove_floating_components(v_pos: &[[f64; 3]], tris: &mut [Tri], min_ratio: f32) {
+    let nv = v_pos.len();
+    let nt = tris.len();
+    if nt < 16 || nv == 0 {
+        return;
+    }
+    let mut parent: Vec<u32> = (0..nv as u32).collect();
+    fn find(p: &mut [u32], mut x: u32) -> u32 {
+        while p[x as usize] != x {
+            p[x as usize] = p[p[x as usize] as usize];
+            x = p[x as usize];
+        }
+        x
+    }
+    for t in tris.iter() {
+        if !t.alive {
+            continue;
+        }
+        let r0 = find(&mut parent, t.v[0]);
+        let r1 = find(&mut parent, t.v[1]);
+        let r2 = find(&mut parent, t.v[2]);
+        parent[r1 as usize] = r0;
+        parent[r2 as usize] = r0;
+    }
+    let mut counts: HashMap<u32, usize> = HashMap::new();
+    let mut total_alive = 0usize;
+    for t in tris.iter() {
+        if t.alive {
+            let r = find(&mut parent, t.v[0]);
+            *counts.entry(r).or_insert(0) += 1;
+            total_alive += 1;
+        }
+    }
+    let max_c = counts.values().copied().max().unwrap_or(0);
+    let thresh = ((total_alive as f32) * min_ratio.clamp(0.0, 0.5)) as usize;
+    let thresh = thresh.min(max_c.saturating_sub(1));
+    if thresh == 0 {
+        return;
+    }
+    for t in tris.iter_mut() {
+        if t.alive {
+            let r = find(&mut parent, t.v[0]);
+            if counts.get(&r).copied().unwrap_or(0) < thresh {
+                t.alive = false;
+            }
+        }
+    }
+}
+
+fn strip_shadow_plate(v_pos: &[[f64; 3]], tris: &mut [Tri]) {
+    let mut ymin = f64::INFINITY;
+    let mut ymax = f64::NEG_INFINITY;
+    for p in v_pos {
+        ymin = ymin.min(p[1]);
+        ymax = ymax.max(p[1]);
+    }
+    let sy = (ymax - ymin).max(1e-4);
+    let cut_y = ymin + sy * 0.028;
+    let ref_lo = ymin + sy * 0.04;
+    let ref_hi = ymin + sy * 0.16;
+
+    let mut bot_min = [f64::INFINITY; 2];
+    let mut bot_max = [f64::NEG_INFINITY; 2];
+    let mut ref_min = [f64::INFINITY; 2];
+    let mut ref_max = [f64::NEG_INFINITY; 2];
+    for p in v_pos {
+        let y = p[1];
+        if y <= cut_y {
+            bot_min[0] = bot_min[0].min(p[0]);
+            bot_max[0] = bot_max[0].max(p[0]);
+            bot_min[1] = bot_min[1].min(p[2]);
+            bot_max[1] = bot_max[1].max(p[2]);
+        } else if y >= ref_lo && y <= ref_hi {
+            ref_min[0] = ref_min[0].min(p[0]);
+            ref_max[0] = ref_max[0].max(p[0]);
+            ref_min[1] = ref_min[1].min(p[2]);
+            ref_max[1] = ref_max[1].max(p[2]);
+        }
+    }
+    let bot_w = (bot_max[0] - bot_min[0]).max(bot_max[1] - bot_min[1]);
+    let ref_w = (ref_max[0] - ref_min[0]).max(ref_max[1] - ref_min[1]);
+    if !bot_w.is_finite() || !ref_w.is_finite() || ref_w < 1e-4 || bot_w <= ref_w * 1.15 {
+        return;
+    }
+    let mut kept = 0usize;
+    for t in tris.iter() {
+        if !t.alive {
+            continue;
+        }
+        let y0 = v_pos[t.v[0] as usize][1];
+        let y1 = v_pos[t.v[1] as usize][1];
+        let y2 = v_pos[t.v[2] as usize][1];
+        if !(y0 < cut_y && y1 < cut_y && y2 < cut_y) {
+            kept += 1;
+        }
+    }
+    if kept < 40 {
+        return;
+    }
+    for t in tris.iter_mut() {
+        if !t.alive {
+            continue;
+        }
+        let y0 = v_pos[t.v[0] as usize][1];
+        let y1 = v_pos[t.v[1] as usize][1];
+        let y2 = v_pos[t.v[2] as usize][1];
+        if y0 < cut_y && y1 < cut_y && y2 < cut_y {
+            t.alive = false;
+        }
+    }
+}
+
 pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
+    let opts = DecimateOptions {
+        weld_vertices: true,
+        protect_uv_seams: true,
+        preserve_sharp_edges: false,
+        fill_small_holes: true,
+        max_hole_edges: 32,
+        remove_small_components: false,
+        min_component_ratio: 0.0,
+        remove_contact_shadow_plate: false,
+    };
+    decimate_with_options(mesh, target_tris, &opts, None, None)
+}
+
+pub fn decimate_with_options(
+    mesh: &Mesh3D,
+    target_tris: usize,
+    opts: &DecimateOptions,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&dyn Fn(f32)>,
+) -> Mesh3D {
     let in_tris = mesh.indices.len() / 3;
     if mesh.vertices.is_empty() || in_tris == 0 {
         return mesh.clone();
+    }
+    if let Some(cb) = progress {
+        cb(0.02);
     }
 
     let mut bmin = [f64::INFINITY; 3];
@@ -545,38 +708,47 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
         .max(1e-4);
     let inv_eps = 1.0 / (ext * 1e-5);
 
-    let mut weld_map: HashMap<(i64, i64, i64), u32> =
-        HashMap::with_capacity(mesh.vertices.len() / 2);
-    let mut v_remap = vec![0u32; mesh.vertices.len()];
-    let mut v_sum: Vec<([f64; 3], u32)> = Vec::with_capacity(mesh.vertices.len() / 2);
-
-    for (vi, v) in mesh.vertices.iter().enumerate() {
-        let p = [v.position[0] as f64, v.position[1] as f64, v.position[2] as f64];
-        let key = (
-            ((p[0] - bmin[0]) * inv_eps).round() as i64,
-            ((p[1] - bmin[1]) * inv_eps).round() as i64,
-            ((p[2] - bmin[2]) * inv_eps).round() as i64,
-        );
-        let id = *weld_map.entry(key).or_insert_with(|| {
-            let nid = v_sum.len() as u32;
-            v_sum.push(([0.0; 3], 0));
-            nid
-        });
-        v_remap[vi] = id;
-        let e = &mut v_sum[id as usize];
-        e.0[0] += p[0];
-        e.0[1] += p[1];
-        e.0[2] += p[2];
-        e.1 += 1;
-    }
-
-    let mut v_pos: Vec<[f64; 3]> = v_sum
-        .into_iter()
-        .map(|(s, c)| {
-            let inv = 1.0 / c.max(1) as f64;
-            [s[0] * inv, s[1] * inv, s[2] * inv]
-        })
-        .collect();
+    let (mut v_pos, v_remap): (Vec<[f64; 3]>, Vec<u32>) = if opts.weld_vertices {
+        let mut weld_map: HashMap<(i64, i64, i64), u32> =
+            HashMap::with_capacity(mesh.vertices.len() / 2);
+        let mut v_remap = vec![0u32; mesh.vertices.len()];
+        let mut v_sum: Vec<([f64; 3], u32)> = Vec::with_capacity(mesh.vertices.len() / 2);
+        for (vi, v) in mesh.vertices.iter().enumerate() {
+            let p = [v.position[0] as f64, v.position[1] as f64, v.position[2] as f64];
+            let key = (
+                ((p[0] - bmin[0]) * inv_eps).round() as i64,
+                ((p[1] - bmin[1]) * inv_eps).round() as i64,
+                ((p[2] - bmin[2]) * inv_eps).round() as i64,
+            );
+            let id = *weld_map.entry(key).or_insert_with(|| {
+                let nid = v_sum.len() as u32;
+                v_sum.push(([0.0; 3], 0));
+                nid
+            });
+            v_remap[vi] = id;
+            let e = &mut v_sum[id as usize];
+            e.0[0] += p[0];
+            e.0[1] += p[1];
+            e.0[2] += p[2];
+            e.1 += 1;
+        }
+        let pos = v_sum
+            .into_iter()
+            .map(|(s, c)| {
+                let inv = 1.0 / c.max(1) as f64;
+                [s[0] * inv, s[1] * inv, s[2] * inv]
+            })
+            .collect();
+        (pos, v_remap)
+    } else {
+        let pos = mesh
+            .vertices
+            .iter()
+            .map(|v| [v.position[0] as f64, v.position[1] as f64, v.position[2] as f64])
+            .collect();
+        let remap = (0..mesh.vertices.len() as u32).collect();
+        (pos, remap)
+    };
 
     let mut tris: Vec<Tri> = Vec::with_capacity(in_tris + 512);
     for tri in mesh.indices.chunks_exact(3) {
@@ -599,28 +771,44 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
         });
     }
 
-    fill_small_boundary_holes(&mut v_pos, &mut tris, 32);
+    if opts.remove_contact_shadow_plate {
+        strip_shadow_plate(&v_pos, &mut tris);
+    }
+    if opts.remove_small_components {
+        remove_floating_components(&v_pos, &mut tris, opts.min_component_ratio);
+    }
+    if opts.fill_small_holes && opts.max_hole_edges >= 3 {
+        fill_small_boundary_holes(&mut v_pos, &mut tris, opts.max_hole_edges);
+    }
 
     let nv = v_pos.len();
-    let mut alive_tris = tris.len();
+    let start_alive = tris.iter().filter(|t| t.alive).count();
+    let mut alive_tris = start_alive;
+    if let Some(cb) = progress {
+        cb(0.15);
+    }
 
     if alive_tris > target_tris {
         let mut vert_tris: Vec<Vec<u32>> = vec![Vec::new(); nv];
-        let mut edge_tris: HashMap<(u32, u32), (u32, [f32; 2], [f32; 2], u8)> =
+        let mut edge_tris: HashMap<(u32, u32), (u32, [f32; 2], [f32; 2], u8, [f64; 3], u8)> =
             HashMap::with_capacity(alive_tris * 3 / 2);
         let mut quadrics = vec![Quadric::default(); nv];
 
         for (ti, t) in tris.iter().enumerate() {
+            if !t.alive {
+                continue;
+            }
             let p0 = v_pos[t.v[0] as usize];
             let p1 = v_pos[t.v[1] as usize];
             let p2 = v_pos[t.v[2] as usize];
             let cr = cross3(sub3(p1, p0), sub3(p2, p0));
             let area2 = len3(cr);
+            let mut fnrm = [0.0, 1.0, 0.0];
             if area2 > 1e-14 {
                 let inv = 1.0 / area2;
-                let n = [cr[0] * inv, cr[1] * inv, cr[2] * inv];
-                let d = -dot3(n, p0);
-                let q = Quadric::from_plane(n[0], n[1], n[2], d, area2 * 0.5);
+                fnrm = [cr[0] * inv, cr[1] * inv, cr[2] * inv];
+                let d = -dot3(fnrm, p0);
+                let q = Quadric::from_plane(fnrm[0], fnrm[1], fnrm[2], d, area2 * 0.5);
                 quadrics[t.v[0] as usize].add_assign(&q);
                 quadrics[t.v[1] as usize].add_assign(&q);
                 quadrics[t.v[2] as usize].add_assign(&q);
@@ -636,17 +824,22 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
                 } else {
                     ((b, a), uvb, uva)
                 };
-                let e = edge_tris.entry(ek).or_insert((0, u0, u1, 0));
-                if e.0 > 0 && (uv_dist_sq(e.1, u0) > 1e-4 || uv_dist_sq(e.2, u1) > 1e-4) {
-                    e.3 = 1;
+                let e = edge_tris.entry(ek).or_insert((0, u0, u1, 0, fnrm, 0));
+                if e.0 > 0 {
+                    if opts.protect_uv_seams && (uv_dist_sq(e.1, u0) > 1e-4 || uv_dist_sq(e.2, u1) > 1e-4) {
+                        e.3 = 1;
+                    }
+                    if opts.preserve_sharp_edges && dot3(e.4, fnrm) < 0.72 {
+                        e.5 = 1;
+                    }
                 }
                 e.0 += 1;
             }
         }
 
         let mut is_boundary = vec![false; nv];
-        for (&(a, b), &(cnt, _, _, is_seam)) in &edge_tris {
-            if cnt == 1 || is_seam != 0 {
+        for (&(a, b), &(cnt, _, _, is_seam, _, is_sharp)) in &edge_tris {
+            if cnt == 1 || is_seam != 0 || is_sharp != 0 {
                 if cnt == 1 {
                     is_boundary[a as usize] = true;
                     is_boundary[b as usize] = true;
@@ -659,7 +852,7 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
                     let mut n_tri = [0.0f64; 3];
                     for &ti in &vert_tris[a as usize] {
                         let t = &tris[ti as usize];
-                        if t.v[0] == b || t.v[1] == b || t.v[2] == b {
+                        if t.alive && (t.v[0] == b || t.v[1] == b || t.v[2] == b) {
                             let c = cross3(
                                 sub3(v_pos[t.v[1] as usize], v_pos[t.v[0] as usize]),
                                 sub3(v_pos[t.v[2] as usize], v_pos[t.v[0] as usize]),
@@ -677,8 +870,10 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
                         let d = -dot3(n, pa);
                         let w = if cnt == 1 {
                             elen * elen * 100.0
+                        } else if is_seam != 0 {
+                            elen * elen * 8.0
                         } else {
-                            elen * elen * 6.0
+                            elen * elen * 4.0
                         };
                         let q = Quadric::from_plane(n[0], n[1], n[2], d, w);
                         quadrics[a as usize].add_assign(&q);
@@ -690,7 +885,7 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
 
         let mut vert_ver = vec![0u32; nv];
         let mut heap: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(edge_tris.len());
-        for (&(a, b), &(cnt, _, _, _)) in &edge_tris {
+        for (&(a, b), &(cnt, _, _, _, _, _)) in &edge_tris {
             if cnt > 2 {
                 continue;
             }
@@ -709,8 +904,22 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
         }
         drop(edge_tris);
 
+        let total_to_remove = start_alive.saturating_sub(target_tris).max(1) as f32;
+        let mut step_counter = 0usize;
         let mut neigh_buf: Vec<u32> = Vec::with_capacity(32);
         while alive_tris > target_tris {
+            step_counter += 1;
+            if step_counter & 1023 == 0 {
+                if let Some(c) = cancel {
+                    if c.load(AtomicOrd::Relaxed) {
+                        return mesh.clone();
+                    }
+                }
+                if let Some(cb) = progress {
+                    let removed = start_alive.saturating_sub(alive_tris) as f32;
+                    cb(0.20 + 0.72 * (removed / total_to_remove).clamp(0.0, 1.0));
+                }
+            }
             let Some(top) = heap.pop() else {
                 break;
             };
@@ -922,5 +1131,8 @@ pub fn decimate_watertight(mesh: &Mesh3D, target_tris: usize) -> Mesh3D {
     let mut out = Mesh3D::from_raw(out_verts, out_indices);
     out.recompute_normals();
     out.recompute_tangents();
+    if let Some(cb) = progress {
+        cb(1.0);
+    }
     out
 }

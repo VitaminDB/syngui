@@ -17,7 +17,10 @@ pub use animation::{
     Skeleton, SkinWeight, VecKeyframe,
 };
 pub use camera::{Camera3D, FlyController, OrbitController, SplineTrack};
-pub use geometry::{Mesh3D, MeshLibrary, TetMesh, Vertex3D};
+pub use geometry::{
+    decimate_watertight, decimate_with_options, DecimateOptions, Mesh3D, MeshLibrary, TetMesh,
+    Vertex3D,
+};
 pub use materials::{Material3D, OpticalMaterial, PhysicalMaterial, Texture3D};
 pub use math::{DMat3, DQuat, DVec3, Mat3, Mat4, Quat, Ray, Vec2, Vec3, Vec4};
 pub use physics::cloth::ClothSim;
@@ -35,7 +38,7 @@ pub use physics::{
 pub use post::{PostProcessConfig, ToneMapMode};
 pub use render::{
     Decal3D, DecalKind, DenoiserConfig, Engine3dRenderer, GpuDecal, GpuParticle,
-    GpuParticleSystem, GpuVolumeHeader, ParticleSpawn, RenderMode, RenderQuality,
+    GpuParticleSystem, GpuVolumeHeader, ParticleSpawn, RenderMode, RenderQuality, ShadingMode,
 };
 pub use scene::{EntityId, Light3D, LightKind, Scene3D, SkyConfig, Transform3D};
 pub use video_export::{CinemaExporter, VideoExportConfig};

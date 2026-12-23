@@ -1,7 +1,7 @@
 use crate::core::{Color, Point, Rect, Size};
 use crate::engine3d::camera::{Camera3D, OrbitController};
 use crate::engine3d::geometry::MeshLibrary;
-use crate::engine3d::render::{Engine3dRenderer, GpuVolumeHeader, RenderQuality};
+use crate::engine3d::render::{Engine3dRenderer, GpuVolumeHeader, RenderQuality, ShadingMode};
 use crate::engine3d::scene::Scene3D;
 use crate::engine3d::widget::picking::{pick_entity_cached, PickHit};
 use crate::gpu::{GpuProducedFrame, GpuShared, GpuTextureProducer, ImageHandle, ImageStore};
@@ -46,6 +46,8 @@ pub struct Viewport3DState {
     pub scene: Scene3D,
     pub meshes: MeshLibrary,
     pub quality: RenderQuality,
+    pub shading: ShadingMode,
+    pub split_screen_x: Option<f32>,
     pub orbit: OrbitController,
     pub interactive_camera: bool,
     pub on_tick: Option<Box<dyn FnMut(&mut Scene3D, &mut MeshLibrary, f64) + Send>>,
@@ -70,6 +72,8 @@ impl Viewport3DState {
             scene,
             meshes,
             quality,
+            shading: ShadingMode::Pbr,
+            split_screen_x: None,
             orbit,
             interactive_camera: true,
             on_tick: None,
@@ -223,11 +227,15 @@ impl GpuTextureProducer for ViewportProducer {
             meshes,
             renderer,
             quality,
+            shading,
+            split_screen_x,
             telemetry,
             ..
         } = &mut *st;
         let r = renderer.as_mut()?.as_mut();
         r.quality = *quality;
+        r.shading = *shading;
+        r.split_screen_x = *split_screen_x;
         if !scene.pending_particles.is_empty() {
             let spawns = std::mem::take(&mut scene.pending_particles);
             r.spawn_particles(&gpu.queue, &spawns);

@@ -129,6 +129,14 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
         out_rgb = tonemap_agx(col);
     }
 
+    if u_post.params1.y > 0.0 {
+        let split_px = i32(u_post.params1.y * f32(w));
+        let dx_s = abs(i32(gid.x) - split_px);
+        if dx_s <= 1 {
+            out_rgb = vec3<f32>(0.32, 0.80, 1.0);
+        }
+    }
+
     textureStore(out_tex, vec2<i32>(gid.xy), vec4<f32>(out_rgb, 1.0));
 }
 "#;

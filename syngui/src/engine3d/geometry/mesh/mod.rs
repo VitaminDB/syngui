@@ -1,5 +1,7 @@
 pub mod qem;
 
+pub use qem::{decimate_watertight, decimate_with_options, DecimateOptions};
+
 use crate::engine3d::animation::SkinWeight;
 use crate::engine3d::math::{Aabb, DVec3, Mat4, Vec2, Vec3, Vec4};
 use crate::engine3d::scene::graph::MeshHandle;
@@ -202,6 +204,7 @@ impl Mesh3D {
 #[derive(Default)]
 pub struct MeshLibrary {
     pub meshes: Vec<Mesh3D>,
+    pub vertex_colors: Vec<Option<Vec<[u8; 4]>>>,
     pub revision: u64,
     pub skin_revision: u64,
 }
@@ -217,8 +220,22 @@ impl MeshLibrary {
             self.skin_revision = self.skin_revision.wrapping_add(1);
         }
         self.meshes.push(mesh);
+        self.vertex_colors.push(None);
         self.revision = self.revision.wrapping_add(1);
         MeshHandle(id)
+    }
+
+    pub fn set_vertex_colors(&mut self, handle: MeshHandle, colors: Option<Vec<[u8; 4]>>) {
+        let idx = handle.0 as usize;
+        if idx >= self.meshes.len() {
+            return;
+        }
+        if self.vertex_colors.len() < self.meshes.len() {
+            self.vertex_colors.resize_with(self.meshes.len(), || None);
+        }
+        self.vertex_colors[idx] = colors;
+        self.meshes[idx].revision = self.meshes[idx].revision.wrapping_add(1);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn set_skin_matrices(&mut self, handle: MeshHandle, matrices: &[Mat4]) {

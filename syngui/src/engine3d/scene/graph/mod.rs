@@ -84,6 +84,7 @@ pub struct EntityComponents {
     pub prev_worlds: ComponentStorage<Transform3D>,
     pub meshes: ComponentStorage<MeshInstance3D>,
     pub lights: ComponentStorage<Light3D>,
+    pub split_sides: ComponentStorage<u8>,
 }
 
 impl Default for EntityComponents {
@@ -96,6 +97,7 @@ impl Default for EntityComponents {
             prev_worlds: ComponentStorage::new(),
             meshes: ComponentStorage::new(),
             lights: ComponentStorage::new(),
+            split_sides: ComponentStorage::new(),
         }
     }
 }
@@ -273,6 +275,15 @@ impl Scene3D {
         self.bump_revision();
     }
 
+    pub fn set_split_side(&mut self, id: EntityId, side: u8) {
+        if side == 0 {
+            self.components.split_sides.remove(id);
+        } else {
+            self.components.split_sides.insert(id, side);
+        }
+        self.bump_revision();
+    }
+
     pub fn despawn(&mut self, id: EntityId) -> bool {
         if !self.allocator.despawn(id) {
             return false;
@@ -284,6 +295,7 @@ impl Scene3D {
         self.components.prev_worlds.remove(id);
         self.components.meshes.remove(id);
         self.components.lights.remove(id);
+        self.components.split_sides.remove(id);
         self.bump_revision();
         true
     }

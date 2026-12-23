@@ -161,12 +161,12 @@ pub fn refit_blas(blas: &mut Blas, mesh: &Mesh3D) {
         let v1 = mesh.vertices[mesh.indices[base + 1] as usize];
         let v2 = mesh.vertices[mesh.indices[base + 2] as usize];
         let t = &mut blas.triangles[slot];
-        t.v0 = [v0.position[0], v0.position[1], v0.position[2], 0.0];
-        t.v1 = [v1.position[0], v1.position[1], v1.position[2], 0.0];
-        t.v2 = [v2.position[0], v2.position[1], v2.position[2], 0.0];
-        t.n0 = [v0.normal[0], v0.normal[1], v0.normal[2], 0.0];
-        t.n1 = [v1.normal[0], v1.normal[1], v1.normal[2], 0.0];
-        t.n2 = [v2.normal[0], v2.normal[1], v2.normal[2], 0.0];
+        t.v0 = [v0.position[0], v0.position[1], v0.position[2], t.v0[3]];
+        t.v1 = [v1.position[0], v1.position[1], v1.position[2], t.v1[3]];
+        t.v2 = [v2.position[0], v2.position[1], v2.position[2], t.v2[3]];
+        t.n0 = [v0.normal[0], v0.normal[1], v0.normal[2], t.n0[3]];
+        t.n1 = [v1.normal[0], v1.normal[1], v1.normal[2], t.n1[3]];
+        t.n2 = [v2.normal[0], v2.normal[1], v2.normal[2], t.n2[3]];
         t.t0 = v0.tangent;
         t.t1 = v1.tangent;
         t.t2 = v2.tangent;
@@ -196,6 +196,34 @@ pub fn refit_blas(blas: &mut Blas, mesh: &Mesh3D) {
         Vec3::from_array(blas.nodes[0].aabb_min),
         Vec3::from_array(blas.nodes[0].aabb_max),
     );
+}
+
+pub fn apply_vertex_colors_to_blas(blas: &mut Blas, mesh: &Mesh3D, colors: Option<&[[u8; 4]]>) {
+    let pack = |c: [u8; 4]| f32::from_bits(u32::from_le_bytes(c));
+    for (slot, &orig_tri) in blas.prim_indices.iter().enumerate() {
+        let base = orig_tri as usize * 3;
+        if base + 2 >= mesh.indices.len() {
+            continue;
+        }
+        let t = &mut blas.triangles[slot];
+        if let Some(cols) = colors {
+            let i0 = mesh.indices[base] as usize;
+            let i1 = mesh.indices[base + 1] as usize;
+            let i2 = mesh.indices[base + 2] as usize;
+            let c0 = cols.get(i0).copied().unwrap_or([255, 255, 255, 255]);
+            let c1 = cols.get(i1).copied().unwrap_or([255, 255, 255, 255]);
+            let c2 = cols.get(i2).copied().unwrap_or([255, 255, 255, 255]);
+            t.n0[3] = pack(c0);
+            t.n1[3] = pack(c1);
+            t.n2[3] = pack(c2);
+            t.uv2_mat[3] = 1.0;
+        } else {
+            t.n0[3] = 0.0;
+            t.n1[3] = 0.0;
+            t.n2[3] = 0.0;
+            t.uv2_mat[3] = 0.0;
+        }
+    }
 }
 
 pub fn build_tlas_sah(instances: Vec<GpuInstance>, instance_aabbs: &[Aabb]) -> Tlas {

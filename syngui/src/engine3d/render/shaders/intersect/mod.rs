@@ -112,6 +112,9 @@ struct HitInfo {
     uv: vec2<f32>,
     uv_scale: f32,
     prev_pos: vec3<f32>,
+    edge_dist: f32,
+    vertex_color: vec4<f32>,
+    has_vcol: bool,
 };
 
 @group(0) @binding(0) var<uniform> u_cam: CameraUniform;
@@ -256,7 +259,17 @@ fn intersect_blas(
     return found;
 }
 
-fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit: bool) -> HitInfo {
+fn unpack_rgba8_f32(f: f32) -> vec4<f32> {
+    let u = bitcast<u32>(f);
+    return vec4<f32>(
+        f32(u & 255u) * (1.0 / 255.0),
+        f32((u >> 8u) & 255u) * (1.0 / 255.0),
+        f32((u >> 16u) & 255u) * (1.0 / 255.0),
+        f32((u >> 24u) & 255u) * (1.0 / 255.0),
+    );
+}
+
+fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit: bool, side_mask: u32) -> HitInfo {
     var hit: HitInfo;
     hit.t = t_max;
     hit.inst_idx = 0xFFFFFFFFu;
@@ -266,6 +279,9 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
     hit.front_face = true;
     hit.tangent = vec4<f32>(1.0, 0.0, 0.0, 1.0);
     hit.uv_scale = 1.0;
+    hit.edge_dist = 1e6;
+    hit.vertex_color = vec4<f32>(1.0);
+    hit.has_vcol = false;
 
     let tlas_count = u_cam.render_flags.z;
     if tlas_count == 0u {
@@ -286,6 +302,10 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
             let end = start + node.prim_count;
             for (var ii = start; ii < end; ii += 1u) {
                 let inst = instances[ii];
+                let inst_side = (inst.entity_id >> 30u) & 3u;
+                if side_mask != 0u && inst_side != 0u && inst_side != side_mask {
+                    continue;
+                }
                 var ro_use = ro;
                 if u_cam.shutter_params.z > 0.5 && shutter_t > 0.0 {
                     let delta = (inst.model[3].xyz - inst.prev_model[3].xyz) * (1.0 - shutter_t);
@@ -312,7 +332,7 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
                     hit.inst_idx = ii;
                     hit.tri_idx = tri_i;
                     hit.mat_id = inst.material_id;
-                    hit.entity_id = inst.entity_id;
+                    hit.entity_id = inst.entity_id & 0x3FFFFFFFu;
                     if any_hit {
                         return hit;
                     }
@@ -389,6 +409,21 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
         hit.tangent = vec4<f32>(wt, sign_w);
         hit.uv = tri.uv0_uv1.xy * w + tri.uv0_uv1.zw * hit.u + tri.uv2_mat.xy * hit.v;
         hit.uv_scale = tri.uv2_mat.z / avg_scale;
+        let le0 = length(tri.v1.xyz - tri.v2.xyz);
+        let le1 = length(tri.v2.xyz - tri.v0.xyz);
+        let le2 = length(tri.v0.xyz - tri.v1.xyz);
+        let area2 = length(cross(tri.v1.xyz - tri.v0.xyz, tri.v2.xyz - tri.v0.xyz));
+        let h0 = area2 / max(le0, 1e-7);
+        let h1 = area2 / max(le1, 1e-7);
+        let h2 = area2 / max(le2, 1e-7);
+        hit.edge_dist = min(w * h0, min(hit.u * h1, hit.v * h2)) * avg_scale;
+        hit.has_vcol = tri.uv2_mat.w > 0.5;
+        if hit.has_vcol {
+            let vc0 = unpack_rgba8_f32(tri.n0.w);
+            let vc1 = unpack_rgba8_f32(tri.n1.w);
+            let vc2 = unpack_rgba8_f32(tri.n2.w);
+            hit.vertex_color = vc0 * w + vc1 * hit.u + vc2 * hit.v;
+        }
     }
     return hit;
 }

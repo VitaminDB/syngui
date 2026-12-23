@@ -17,6 +17,45 @@ pub enum RenderMode {
     CinemaProgressive,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShadingMode {
+    #[default]
+    Pbr,
+    Clay,
+    Wireframe,
+    SolidWire,
+    Normals,
+    Tangents,
+    UvChecker,
+    VertexColor,
+}
+
+impl ShadingMode {
+    pub fn as_u32(self) -> u32 {
+        match self {
+            Self::Pbr => 0,
+            Self::Clay => 1,
+            Self::Wireframe => 2,
+            Self::SolidWire => 3,
+            Self::Normals => 4,
+            Self::Tangents => 5,
+            Self::UvChecker => 6,
+            Self::VertexColor => 7,
+        }
+    }
+
+    pub fn is_diagnostic(self) -> bool {
+        matches!(
+            self,
+            Self::Wireframe
+                | Self::Normals
+                | Self::Tangents
+                | Self::UvChecker
+                | Self::VertexColor
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderQuality {
     pub mode: RenderMode,
@@ -75,6 +114,8 @@ struct FrameTargets {
 
 pub struct Engine3dRenderer {
     pub quality: RenderQuality,
+    pub shading: ShadingMode,
+    pub split_screen_x: Option<f32>,
     pub scene_buffers: GpuSceneBuffers,
     cam_buf: wgpu::Buffer,
     dn_bufs: Vec<wgpu::Buffer>,
@@ -277,6 +318,8 @@ impl Engine3dRenderer {
 
         Self {
             quality,
+            shading: ShadingMode::Pbr,
+            split_screen_x: None,
             scene_buffers,
             cam_buf,
             dn_bufs,
@@ -575,8 +618,9 @@ impl Engine3dRenderer {
             self.accumulated_samples = 0;
         }
 
-        let is_realtime = self.quality.mode == RenderMode::Realtime;
-        let cam_hash = hash_camera(&scene.camera, &scene.sky);
+        let is_diag = self.shading.is_diagnostic();
+        let is_realtime = self.quality.mode == RenderMode::Realtime || is_diag;
+        let cam_hash = hash_camera(&scene.camera, &scene.sky, self.shading, self.split_screen_x);
         if cam_hash != self.last_cam_hash || is_realtime {
             self.last_cam_hash = cam_hash;
             self.accumulated_samples = 0;
@@ -624,6 +668,7 @@ impl Engine3dRenderer {
         let vol = self.scene_buffers.volume_header;
 
         let temporal_alpha = if is_realtime
+            && !is_diag
             && self.quality.temporal_anti_flicker
             && !self.quality.lock_noise_seed
             && self.last_rendered_cam.is_some()
@@ -632,6 +677,10 @@ impl Engine3dRenderer {
         } else {
             0.0
         };
+        let split_fp = self
+            .split_screen_x
+            .map(|x| (x.clamp(0.02, 0.98) * 10000.0).round() as u32)
+            .unwrap_or(0);
 
         let cam_uniform = GpuCameraUniform {
             cam_pos: [cur_pos[0], cur_pos[1], cur_pos[2], 0.0],
@@ -696,8 +745,8 @@ impl Engine3dRenderer {
             scene_extra: [
                 self.scene_buffers.decal_count,
                 self.particles.active_high_water,
-                0,
-                0,
+                self.shading.as_u32(),
+                split_fp,
             ],
         };
         gpu.queue
@@ -719,7 +768,9 @@ impl Engine3dRenderer {
         }
 
         let dn = self.quality.denoiser;
-        let iters = if is_realtime {
+        let iters = if is_diag {
+            0
+        } else if is_realtime {
             if dn.enabled {
                 dn.iterations.clamp(1, 5)
             } else {
@@ -791,25 +842,37 @@ impl Engine3dRenderer {
         self.particles
             .composite(encoder, final_particle_bg, t.width, t.height);
 
-        let exposure = self
-            .quality
-            .post
-            .exposure_override
-            .unwrap_or_else(|| scene.camera.exposure_scale() * 140.0);
-        let tm_mode = match self.quality.post.tonemap {
-            ToneMapMode::AgX => 0u32,
-            ToneMapMode::Aces => 1u32,
-            ToneMapMode::LinearHdr => 2u32,
+        let exposure = if is_diag {
+            1.0
+        } else {
+            self.quality
+                .post
+                .exposure_override
+                .unwrap_or_else(|| scene.camera.exposure_scale() * 140.0)
+        };
+        let tm_mode = if is_diag {
+            2u32
+        } else {
+            match self.quality.post.tonemap {
+                ToneMapMode::AgX => 0u32,
+                ToneMapMode::Aces => 1u32,
+                ToneMapMode::LinearHdr => 2u32,
+            }
         };
         let post_u = GpuPostUniform {
             dims: [t.width, t.height, tm_mode, self.frame_index],
             params0: [
                 exposure,
-                self.quality.post.bloom_strength,
-                self.quality.post.chromatic_aberration,
-                self.quality.post.vignette_strength,
+                if is_diag { 0.0 } else { self.quality.post.bloom_strength },
+                if is_diag { 0.0 } else { self.quality.post.chromatic_aberration },
+                if is_diag { 0.0 } else { self.quality.post.vignette_strength },
             ],
-            params1: [self.quality.post.sensor_noise, 0.0, 0.0, 0.0],
+            params1: [
+                if is_diag { 0.0 } else { self.quality.post.sensor_noise },
+                self.split_screen_x.unwrap_or(-1.0),
+                0.0,
+                0.0,
+            ],
         };
         gpu.queue
             .write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_u));
@@ -932,9 +995,16 @@ fn create_scene_bg(
     })
 }
 
-fn hash_camera(cam: &crate::engine3d::camera::Camera3D, sky: &crate::engine3d::scene::SkyConfig) -> u64 {
+fn hash_camera(
+    cam: &crate::engine3d::camera::Camera3D,
+    sky: &crate::engine3d::scene::SkyConfig,
+    shading: ShadingMode,
+    split_screen_x: Option<f32>,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    shading.hash(&mut h);
+    split_screen_x.map(f32::to_bits).hash(&mut h);
     for v in [
         cam.position.x,
         cam.position.y,

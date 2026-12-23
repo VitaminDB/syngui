@@ -1,6 +1,6 @@
 use crate::engine3d::geometry::{
-    build_blas_sah, build_tlas_sah, bvh::transform_aabb, refit_blas, Blas, GpuBvhNode,
-    GpuInstance, GpuTriangle, MeshLibrary,
+    apply_vertex_colors_to_blas, build_blas_sah, build_tlas_sah, bvh::transform_aabb, refit_blas,
+    Blas, GpuBvhNode, GpuInstance, GpuTriangle, MeshLibrary,
 };
 use crate::engine3d::materials::{GpuMaterial, GpuTextureMeta};
 use crate::engine3d::math::{Aabb, DVec3, Mat4, Vec3};
@@ -125,12 +125,15 @@ fn upload_slice_inplace<T: bytemuck::Pod>(
         bytemuck::cast_slice(data)
     };
     let needed = bytes.len() as u64;
-    if buf.size() < needed {
-        *buf = create_growable_buf(device, label, needed);
-        queue.write_buffer(buf, 0, bytes);
+    let max_bind = (device.limits().max_storage_buffer_binding_size as u64) & !3;
+    let clamped = needed.min(max_bind);
+    let write_slice = &bytes[..clamped as usize];
+    if buf.size() < clamped {
+        *buf = create_growable_buf(device, label, clamped);
+        queue.write_buffer(buf, 0, write_slice);
         true
     } else {
-        queue.write_buffer(buf, 0, bytes);
+        queue.write_buffer(buf, 0, write_slice);
         false
     }
 }
@@ -395,6 +398,11 @@ impl GpuSceneBuffers {
                         } else {
                             self.blas_cache[i] = (mesh.revision, build_blas_sah(mesh));
                         }
+                        let vcols = meshes
+                            .vertex_colors
+                            .get(i)
+                            .and_then(|o| o.as_deref());
+                        apply_vertex_colors_to_blas(&mut self.blas_cache[i].1, mesh, vcols);
                     }
                     let blas = &self.blas_cache[i].1;
                     let node_off = all_blas_nodes.len() as u32;
@@ -463,6 +471,13 @@ impl GpuSceneBuffers {
             let cur_aabb = transform_aabb(local_bounds, &model);
             let prev_aabb = transform_aabb(local_bounds, &prev_model);
             inst_aabbs.push(cur_aabb.union(prev_aabb));
+            let split_side = scene
+                .components
+                .split_sides
+                .get(entity)
+                .copied()
+                .unwrap_or(0) as u32;
+            let packed_entity = (entity.index & 0x3FFF_FFFF) | ((split_side & 3) << 30);
             instances.push(GpuInstance {
                 inv_model: inv_model.cols,
                 model: model.cols,
@@ -470,7 +485,7 @@ impl GpuSceneBuffers {
                 blas_node_offset: node_off,
                 blas_tri_offset: tri_off,
                 material_id: mi.material.0.min(scene.materials.len().saturating_sub(1) as u32),
-                entity_id: entity.index,
+                entity_id: packed_entity,
             });
         }
 

@@ -344,12 +344,12 @@ fn eval_sun_radiance() -> vec3<f32> {
     return trans * u_cam.sky_sun_dir.w * u_cam.sky_ground.w;
 }
 
-fn trace_shadow_transmittance(ro_init: vec3<f32>, rd: vec3<f32>, t_max: f32) -> vec3<f32> {
+fn trace_shadow_transmittance(ro_init: vec3<f32>, rd: vec3<f32>, t_max: f32, side_mask: u32) -> vec3<f32> {
     var ro = ro_init;
     var rem = t_max;
     var tr = vec3<f32>(1.0);
     for (var step = 0; step < 6; step += 1) {
-        let hit = trace_scene(ro, rd, rem, 1.0, false);
+        let hit = trace_scene(ro, rd, rem, 1.0, false, side_mask);
         if hit.inst_idx == 0xFFFFFFFFu {
             return tr;
         }
@@ -385,6 +385,7 @@ fn eval_direct_lights(
     mat: Material,
     wo: vec3<f32>,
     shutter_t: f32,
+    side_mask: u32,
     seed: ptr<function, u32>,
 ) -> vec3<f32> {
     var direct = vec3<f32>(0.0);
@@ -399,7 +400,7 @@ fn eval_direct_lights(
         let wi = normalize(onb * vec3<f32>(r * cos(a), r * sin(a), 1.0));
         let ndotl = dot(hit.normal, wi);
         if ndotl > 0.0 {
-            let vis = trace_shadow_transmittance(origin, wi, 1e6);
+            let vis = trace_shadow_transmittance(origin, wi, 1e6, side_mask);
             if max(vis.x, max(vis.y, vis.z)) > 1e-4 {
                 let bsdf = eval_openpbr_bsdf(mat, hit.normal, wo, wi);
                 direct += bsdf * eval_sun_radiance() * vis * ndotl;
@@ -472,7 +473,7 @@ fn eval_direct_lights(
     }
 
     if w_sum > 0.0 {
-        let vis = trace_shadow_transmittance(origin, chosen_wi, chosen_dist - 2e-3);
+        let vis = trace_shadow_transmittance(origin, chosen_wi, chosen_dist - 2e-3, side_mask);
         if max(vis.x, max(vis.y, vis.z)) > 1e-4 {
             direct += chosen_contrib * vis * (w_sum / chosen_p);
         }
@@ -506,10 +507,73 @@ fn eval_ambient_ibl(hit: HitInfo, mat: Material, wo: vec3<f32>, ao: f32) -> vec3
     return col;
 }
 
+fn eval_diagnostic_shade(hit: HitInfo, rd: vec3<f32>, cone_rad: f32, mode: u32) -> vec3<f32> {
+    let key_dir = normalize(vec3<f32>(0.45, 0.80, 0.40));
+    let fill_dir = normalize(vec3<f32>(-0.65, 0.35, -0.55));
+    let ndl = max(dot(hit.normal, key_dir), 0.0) * 0.72 + max(dot(hit.normal, fill_dir), 0.0) * 0.25 + 0.22;
+    let px_d = hit.edge_dist / max(hit.t * cone_rad, 1e-5);
+    let wire = 1.0 - smoothstep(0.65, 1.55, px_d);
+    if mode == 2u {
+        let line_col = select(vec3<f32>(1.0, 0.26, 0.22), vec3<f32>(0.34, 0.80, 1.0), hit.front_face);
+        let fill_col = vec3<f32>(0.08, 0.10, 0.14) * ndl;
+        return mix(fill_col, line_col, wire);
+    }
+    if mode == 4u {
+        var col = hit.normal * 0.5 + vec3<f32>(0.5);
+        if !hit.front_face {
+            let hatch = step(0.5, fract((hit.pos.x + hit.pos.y + hit.pos.z) * 18.0));
+            col = mix(vec3<f32>(0.95, 0.10, 0.08), vec3<f32>(0.25, 0.02, 0.02), hatch * 0.45);
+        }
+        return col;
+    }
+    if mode == 5u {
+        var col = hit.tangent.xyz * 0.5 + vec3<f32>(0.5);
+        if hit.tangent.w < 0.0 {
+            col = mix(col, vec3<f32>(0.95, 0.25, 0.85), 0.28);
+        }
+        return col;
+    }
+    if mode == 6u {
+        let u = hit.uv.x;
+        let v = hit.uv.y;
+        let gx = floor(u * 16.0);
+        let gy = floor(v * 16.0);
+        let chk = (i32(gx) + i32(gy)) & 1;
+        let cell_f = fract(hit.uv * 16.0);
+        let grid = step(cell_f.x, 0.05) + step(cell_f.y, 0.05);
+        let quad = vec3<f32>(clamp(fract(u), 0.0, 1.0), clamp(fract(v), 0.0, 1.0), 0.45);
+        var base = select(quad * 0.35 + vec3<f32>(0.12), quad * 0.65 + vec3<f32>(0.30), chk == 0);
+        if grid > 0.5 {
+            base = vec3<f32>(0.05, 0.06, 0.08);
+        }
+        if u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0 {
+            base = mix(base, vec3<f32>(1.0, 0.35, 0.10), 0.45);
+        }
+        return base * clamp(ndl, 0.35, 1.15);
+    }
+    var vc = select(vec3<f32>(0.56, 0.58, 0.62), hit.vertex_color.rgb, hit.has_vcol);
+    vc = vc * clamp(ndl, 0.32, 1.15);
+    return mix(vc, vec3<f32>(0.08, 0.10, 0.14), wire * 0.25);
+}
+
+fn override_clay_material(m_in: Material) -> Material {
+    var m = m_in;
+    m.base_color_metallic = vec4<f32>(0.58, 0.56, 0.54, 0.0);
+    m.roughness_ior_trans_abbe = vec4<f32>(0.68, 1.45, 0.0, 0.0);
+    m.clearcoat_params = vec4<f32>(0.0);
+    m.sheen_color_weight = vec4<f32>(0.0);
+    m.thin_film_params = vec4<f32>(0.0);
+    m.tex_indices = vec4<i32>(-1, -1, -1, -1);
+    m.tex_indices2 = vec4<i32>(-1, -1, -1, -1);
+    return m;
+}
+
 fn trace_realtime_pathtrace(
     ro_init: vec3<f32>,
     rd_init: vec3<f32>,
     cone_rad: f32,
+    shading_mode: u32,
+    side_mask: u32,
     seed: ptr<function, u32>,
     first_albedo: ptr<function, vec3<f32>>,
     first_normal: ptr<function, vec3<f32>>,
@@ -529,9 +593,10 @@ fn trace_realtime_pathtrace(
     var cur_cone = cone_rad;
     let max_bounces = clamp(u_cam.render_flags.x, 2u, 6u);
     var prev_was_delta = true;
+    var primary_wire = 0.0;
 
     for (var bounce = 0u; bounce < max_bounces; bounce += 1u) {
-        let hit = trace_scene(ro, rd, 1e6, 1.0, false);
+        let hit = trace_scene(ro, rd, 1e6, 1.0, false, side_mask);
 
         if bounce < 2u && u_cam.vol_dims.w != 0u {
             var vol_tr = 1.0;
@@ -555,10 +620,18 @@ fn trace_realtime_pathtrace(
         var resolved_uv = hit.uv;
         var ao = 1.0;
         let is_primary = bounce == 0u;
-        var mat = resolve_material(materials[hit.mat_id], hit, rd, cur_cone, is_primary, &resolved_uv, &ao);
+        var raw_mat = materials[hit.mat_id];
+        if shading_mode == 1u {
+            raw_mat = override_clay_material(raw_mat);
+        }
+        var mat = resolve_material(raw_mat, hit, rd, cur_cone, is_primary, &resolved_uv, &ao);
         if is_primary {
             hit_s.normal = apply_surface_normal(hit, mat, resolved_uv, rd, cur_cone);
             apply_decals(&hit_s, &mat);
+            if shading_mode == 3u {
+                let px_d = hit.edge_dist / max(hit.t * cur_cone, 1e-5);
+                primary_wire = 1.0 - smoothstep(0.55, 1.35, px_d);
+            }
         }
         let wo = -rd;
 
@@ -599,7 +672,7 @@ fn trace_realtime_pathtrace(
         }
 
         if trans < 0.9 {
-            let direct = eval_direct_lights(hit_s, mat, wo, 1.0, seed);
+            let direct = eval_direct_lights(hit_s, mat, wo, 1.0, side_mask, seed);
             radiance += throughput * direct * mix(0.65, 1.0, ao);
         }
 
@@ -634,6 +707,9 @@ fn trace_realtime_pathtrace(
             }
             throughput /= p_survive;
         }
+    }
+    if primary_wire > 0.01 {
+        radiance = mix(radiance, vec3<f32>(0.02, 0.04, 0.08), primary_wire * 0.82);
     }
     return radiance;
 }
@@ -674,6 +750,34 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     var first_prev_depth = 1e6;
     var first_motion = vec2<f32>(0.0);
 
+    let shading_mode = u_cam.scene_extra.z;
+    let split_fp = u_cam.scene_extra.w;
+    var side_mask = 0u;
+    if split_fp > 0u {
+        let split_px = (width * split_fp) / 10000u;
+        side_mask = select(2u, 1u, gid.x < split_px);
+    }
+
+    if shading_mode == 2u || shading_mode == 4u || shading_mode == 5u || shading_mode == 6u || shading_mode == 7u {
+        let ndc_x = ((f32(gid.x) + 0.5) / f32(width)) * 2.0 - 1.0;
+        let ndc_y = 1.0 - ((f32(gid.y) + 0.5) / f32(height)) * 2.0;
+        let rd = normalize(
+            u_cam.cam_forward.xyz
+                + u_cam.cam_right.xyz * (ndc_x * half_w)
+                + u_cam.cam_up.xyz * (ndc_y * half_h)
+        );
+        let hit = trace_scene(u_cam.cam_pos.xyz, rd, 1e6, 1.0, false, side_mask);
+        var col = vec3<f32>(0.06, 0.075, 0.10) * (1.0 - 0.25 * abs(ndc_y));
+        if hit.inst_idx != 0xFFFFFFFFu {
+            col = eval_diagnostic_shade(hit, rd, pixel_cone, shading_mode);
+        }
+        accum_radiance[px] = vec4<f32>(col, 1.0);
+        aov_albedo[px] = vec4<f32>(1.0);
+        aov_normal_depth[px] = vec4<f32>(select(-rd, hit.normal, hit.inst_idx != 0xFFFFFFFFu), select(1e5, hit.t, hit.inst_idx != 0xFFFFFFFFu));
+        aov_motion_var[px] = vec4<f32>(0.0);
+        return;
+    }
+
     if accum_count == 0u {
         let temporal_alpha = u_cam.vol_max.w;
         var sum_rad = vec3<f32>(0.0);
@@ -703,6 +807,8 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 u_cam.cam_pos.xyz,
                 rd,
                 pixel_cone,
+                shading_mode,
+                side_mask,
                 &seed,
                 &sa,
                 &sn,
@@ -843,8 +949,9 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         var prev_was_delta = true;
         var cur_cone = pixel_cone;
 
+        var primary_wire = 0.0;
         for (var bounce = 0u; bounce < max_bounces; bounce += 1u) {
-            let hit = trace_scene(ro, rd, 1e6, shutter_t, false);
+            let hit = trace_scene(ro, rd, 1e6, shutter_t, false, side_mask);
 
             if bounce < 2u && u_cam.vol_dims.w != 0u {
                 var vol_tr = 1.0;
@@ -888,10 +995,18 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             var resolved_uv = hit.uv;
             var ao = 1.0;
             let is_primary = bounce == 0u;
-            var mat = resolve_material(materials[hit.mat_id], hit, rd, cur_cone, is_primary, &resolved_uv, &ao);
+            var raw_mat = materials[hit.mat_id];
+            if shading_mode == 1u {
+                raw_mat = override_clay_material(raw_mat);
+            }
+            var mat = resolve_material(raw_mat, hit, rd, cur_cone, is_primary, &resolved_uv, &ao);
             if is_primary {
                 hit_p.normal = apply_surface_normal(hit, mat, resolved_uv, rd, cur_cone);
                 apply_decals(&hit_p, &mat);
+                if shading_mode == 3u {
+                    let px_d = hit.edge_dist / max(hit.t * cur_cone, 1e-5);
+                    primary_wire = 1.0 - smoothstep(0.55, 1.35, px_d);
+                }
             }
             let wo = -rd;
 
@@ -906,7 +1021,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             if mat.roughness_ior_trans_abbe.z < 0.9 {
-                radiance += throughput * eval_direct_lights(hit_p, mat, wo, shutter_t, &seed) * mix(0.65, 1.0, ao);
+                radiance += throughput * eval_direct_lights(hit_p, mat, wo, shutter_t, side_mask, &seed) * mix(0.65, 1.0, ao);
             }
 
             if !dispersed && accum_count > 2u && mat.roughness_ior_trans_abbe.z > 0.05 && mat.roughness_ior_trans_abbe.w > 1.0 {
@@ -951,6 +1066,9 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
 
+        if primary_wire > 0.01 {
+            radiance = mix(radiance, vec3<f32>(0.02, 0.04, 0.08), primary_wire * 0.82);
+        }
         let clamped = min(max(radiance, vec3<f32>(0.0)), vec3<f32>(32.0));
         sum_rad += clamped;
     }
