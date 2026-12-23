@@ -82,7 +82,8 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
         var nb_max = vec3<f32>(-1e6);
         var nb_sum = vec3<f32>(0.0);
         var nb_cnt = 0.0;
-        let d_tol = max(center_d * 0.08, 0.08);
+        let d_tol = select(max(center_d * 0.08, 0.08), max(center_d * 0.045, 0.035), center_c.w < 4.0);
+        let n_tol = select(0.72, 0.32, center_c.w < 4.0);
         for (var oy = -1; oy <= 1; oy += 1) {
             for (var ox = -1; ox <= 1; ox += 1) {
                 if ox == 0 && oy == 0 {
@@ -92,7 +93,7 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let ny = clamp(i32(gid.y) + oy, 0, i32(h) - 1);
                 let n_idx = u32(ny) * w + u32(nx);
                 let n_nd = aov_normal_depth[n_idx];
-                if dot(center_n, n_nd.xyz) > 0.72 && abs(center_d - n_nd.w) < d_tol {
+                if dot(center_n, n_nd.xyz) > n_tol && abs(center_d - n_nd.w) < d_tol {
                     let nc = src_rad[n_idx].xyz;
                     nb_min = min(nb_min, nc);
                     nb_max = max(nb_max, nc);
@@ -155,7 +156,7 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             let nd4 = nd2 * nd2;
             let nd8 = nd4 * nd4;
             let nd16 = nd8 * nd8;
-            let wn = select(nd16, nd8, relax_n);
+            let wn = select(nd16, select(nd8, nd4, center_c.w < 2.5), relax_n);
             let d_denom = max(center_d * phi_d * f32(step_size), 0.06 * f32(step_size));
             let dz = abs(center_d - snd.w) / d_denom;
             let wd = exp(-dz * dz);
