@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use super::paint::{LineCap, LineJoin, Paint};
 use super::tessellator::*;
 use crate::core::{Color, Point, Rect, Size};
@@ -80,6 +83,7 @@ pub struct CanvasContext {
     mss_color: Option<Color>,
     mss_background: Option<Color>,
     mss_accent: Option<Color>,
+    var_colors: Arc<HashMap<String, Color>>,
 }
 
 impl CanvasContext {
@@ -98,6 +102,7 @@ impl CanvasContext {
             mss_color: None,
             mss_background: None,
             mss_accent: None,
+            var_colors: Arc::default(),
         }
     }
 
@@ -110,6 +115,16 @@ impl CanvasContext {
         self.mss_color = color;
         self.mss_background = background;
         self.mss_accent = accent;
+    }
+
+    pub fn set_var_colors(&mut self, colors: Arc<HashMap<String, Color>>) {
+        self.var_colors = colors;
+    }
+
+    /// Цвет переменной `--имя`, заданной в правиле MSS самого элемента или его
+    /// предка: `.scheme { --supply: var(--error); }`.
+    pub fn var_color(&self, name: &str) -> Option<Color> {
+        self.var_colors.get(name).copied()
     }
 
     pub fn mss_color(&self) -> Option<Color> {

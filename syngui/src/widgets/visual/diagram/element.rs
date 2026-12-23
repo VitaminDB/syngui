@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::model::{
@@ -66,6 +67,7 @@ pub(super) struct DiagramElement {
     classes: Vec<String>,
     dirty: DirtyFlags,
     mss: MssFields,
+    var_colors: Arc<HashMap<String, Color>>,
     size: DiagramCell,
     nodes: Arc<Vec<DiagramNode>>,
     links: Arc<Vec<DiagramLink>>,
@@ -117,6 +119,7 @@ impl DiagramElement {
             classes: w.classes.clone(),
             dirty: DirtyFlags::LAYOUT | DirtyFlags::RENDER,
             mss: MssFields::new(),
+            var_colors: Arc::default(),
             size: w.size,
             nodes: w.nodes.clone(),
             links: w.links.clone(),
@@ -552,6 +555,7 @@ impl DiagramElement {
             self.mss.background_color,
             self.mss.accent_color,
         );
+        ctx.set_var_colors(self.var_colors.clone());
         ctx
     }
 
@@ -919,6 +923,7 @@ impl Element for DiagramElement {
 
     fn apply_computed_style(&mut self, style: &ComputedStyle) {
         self.mss.apply(style);
+        self.var_colors = Arc::new(style.var_colors());
         self.mark_dirty(DirtyFlags::RENDER);
     }
 }

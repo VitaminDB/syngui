@@ -485,6 +485,17 @@ impl ComputedStyle {
         self.properties.get(property)
     }
 
+    /// Цвета из своих переменных `--имя`: у элемента с рисунком (`Canvas`,
+    /// `Diagram`) их больше, чем есть свойств-цветов.
+    pub fn var_colors(&self) -> HashMap<String, crate::core::Color> {
+        let vars = self.properties.iter().filter(|(k, _)| k.starts_with("--"));
+        vars.filter_map(|(k, v)| {
+            let color = v.as_color()?;
+            Some((k.clone(), crate::animation::transition::mss_color_to_core(color)))
+        })
+        .collect()
+    }
+
     pub fn background_color(&self) -> Option<Color> {
         self.get("background")
             .or_else(|| self.get("background-color"))

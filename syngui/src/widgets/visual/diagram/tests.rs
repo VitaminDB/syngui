@@ -1,6 +1,6 @@
 use super::*;
 use crate::core::sync::Mutex;
-use crate::core::{Point, Rect, UndoHistory};
+use crate::core::{Color, Point, Rect, UndoHistory};
 use crate::input::{set_current_modifiers, Event, Key, Modifiers, MouseButton};
 use crate::signal::{use_signal, RwSignal};
 use crate::testing::{click_at, TestHarness};
@@ -487,4 +487,29 @@ fn painters_get_node_origin_and_link_corners() {
         rects,
         [rect(80.0, 80.0, 3.0, 3.0), rect(241.0, 202.0, 40.0, 40.0)]
     );
+}
+
+#[test]
+fn colors_come_from_the_rule_and_follow_the_theme() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let diagram = Diagram::new(SIZE, vec![node(1, 0, 0)], Vec::new())
+        .paint_node(move |ctx, _| {
+            let named = ["--supply", "--from-theme", "--unknown"].map(|n| ctx.var_color(n));
+            sink.lock().unwrap().push(named);
+        })
+        .class("scheme");
+    let mut harness = TestHarness::new(Box::new(diagram));
+    let rule = ".scheme { --supply: #ff0000; --from-theme: var(--ok); }";
+    for (ok, hex) in [("#00ff00", "#00ff00"), ("#0000ff", "#0000ff")] {
+        harness.apply_mss(&format!(":root {{ --ok: {ok}; }} {rule}"));
+        harness.layout(900.0, 700.0);
+        harness.paint();
+        let expected = [
+            Some(Color::from_hex("#ff0000")),
+            Some(Color::from_hex(hex)),
+            None,
+        ];
+        assert_eq!(seen.lock().unwrap().last(), Some(&expected));
+    }
 }

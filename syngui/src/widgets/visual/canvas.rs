@@ -9,6 +9,7 @@ use crate::widget::{
     DirtyFlags, Element, ElementId, ElementTree, StyledElement, UpdateContext, Widget,
 };
 use std::any::Any;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 type DrawFn = Arc<dyn Fn(&mut CanvasContext, f32) + Send + Sync>;
@@ -95,6 +96,7 @@ impl Widget for Canvas {
             classes: Vec::new(),
             dirty_flags: DirtyFlags::LAYOUT | DirtyFlags::RENDER,
             mss: MssFields::new(),
+            var_colors: Arc::default(),
         })
     }
 
@@ -127,6 +129,7 @@ pub struct CanvasElement {
     classes: Vec<String>,
     dirty_flags: DirtyFlags,
     mss: MssFields,
+    var_colors: Arc<HashMap<String, Color>>,
 }
 
 impl Element for CanvasElement {
@@ -179,6 +182,7 @@ impl Element for CanvasElement {
             self.mss.background_color,
             self.mss.accent_color,
         );
+        ctx.set_var_colors(self.var_colors.clone());
         (self.draw)(&mut ctx, self.elapsed);
 
         ctx.flush(list);
@@ -266,6 +270,7 @@ impl Element for CanvasElement {
     }
     fn apply_computed_style(&mut self, style: &ComputedStyle) {
         self.mss.apply(style);
+        self.var_colors = Arc::new(style.var_colors());
         if let Some(d) = self.mss.width {
             self.width = Some(d);
         }

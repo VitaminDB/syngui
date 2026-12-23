@@ -372,6 +372,9 @@ Canvas::new(|ctx: &mut CanvasContext, elapsed: Duration| {
 .animated(true)                       // Continuous redraw
 ```
 
+Свои цвета рисунка — переменными в правиле: `.scheme { --supply: var(--error); }`, в коде
+`ctx.var_color("--supply")` (то же в `Diagram`).
+
 Текст и пунктир: `ctx.fill_text("45 %", x, y, w, h, CanvasText::new(12.0).weight(600))` — одна строка
 цветом `set_color`, по центру прямоугольника (`.align(TextAlign::LEFT)` — от левого края);
 `ctx.stroke_dashed(&points, 6.0, 4.0)` — рисунок не прерывается на углах.
