@@ -388,6 +388,17 @@ impl AppHandler {
         }
         self.main_window_visible = false;
         super::super::MAIN_WINDOW_VISIBLE.store(false, std::sync::atomic::Ordering::Relaxed);
+        // Окна уже нет — событие потери фокуса не придёт, а приложение по
+        // флагу решает, смотрят ли на него.
+        if let Some(signal) = super::window_handle::state_signal(self.win.handle) {
+            let state = signal.get_untracked();
+            if state.focused {
+                signal.set(crate::window::WindowState {
+                    focused: false,
+                    ..state
+                });
+            }
+        }
     }
 
     pub(super) fn destroy_window_and_gpu(&mut self) {
