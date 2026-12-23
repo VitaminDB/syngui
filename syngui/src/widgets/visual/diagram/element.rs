@@ -894,7 +894,9 @@ impl Element for DiagramElement {
         self.id = id;
     }
 
-    fn mount(&mut self, _tree: &mut ElementTree) {}
+    fn mount(&mut self, tree: &mut ElementTree) {
+        tree.register_drop_target(self.id);
+    }
 
     fn element_type_name(&self) -> &str {
         "Diagram"

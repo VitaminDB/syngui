@@ -568,3 +568,21 @@ fn fit_uses_the_final_size_of_the_viewport() {
         );
     }
 }
+
+#[test]
+fn drop_from_a_palette_lands_on_the_cell_under_the_pointer() {
+    let mut editor = Editor::new(true);
+    editor.pan.set(Point::new(30.0, 20.0));
+    editor.zoom.set(1.5);
+    editor.show();
+    let data = crate::input::DragData::new("symbol", "pump", 0);
+    let position = editor.at(40.0, 25.0);
+    let drop = Event::Drop {
+        position,
+        data: data.clone(),
+    };
+    let result = editor.harness.tree.dispatch_drag_event(&drop);
+    assert!(result.is_handled());
+    let at = c(40, 25);
+    assert_eq!(editor.apply(), [DiagramEdit::Drop { at, data }]);
+}
