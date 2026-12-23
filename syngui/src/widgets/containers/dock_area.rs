@@ -26,7 +26,7 @@ use crate::widget::{Text, Widget, WidgetExt};
 use crate::widgets::containers::{
     Column, DecoratedBox, Positioned, Reactive, Row, SplitDirection, SplitView, Stack, StackFit,
 };
-use crate::widgets::overlay::{Draggable, DropArea, DropInfo};
+use crate::widgets::overlay::{ContextMenu, Draggable, DropArea, DropInfo, MenuItem};
 
 /// Тип переноса вкладки — чужие [`DropArea`] его не принимают.
 pub const DOCK_DRAG_TYPE: &str = "syngui-dock-panel";
@@ -733,17 +733,20 @@ type ContentFn = Arc<dyn Fn(&str) -> Box<dyn Widget> + Send + Sync>;
 type TitleFn = Arc<dyn Fn(&str) -> String + Send + Sync>;
 type FlagFn = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 type CloseFn = Arc<dyn Fn(&str) + Send + Sync>;
+type HeaderTrailingFn = Arc<dyn Fn(&str, &str, &[String]) -> Option<Box<dyn Widget>> + Send + Sync>;
 
-/// Построитель док-области; [`DockArea::build`] отдаёт виджет.
 pub struct DockArea {
     state: DockState,
     content: ContentFn,
     title: TitleFn,
     closable: FlagFn,
+    can_close: Option<FlagFn>,
     on_close: Option<CloseFn>,
+    on_activate: Option<CloseFn>,
     group_closable: Option<FlagFn>,
     empty: Option<Arc<dyn Fn() -> Box<dyn Widget> + Send + Sync>>,
     group_empty: Option<Arc<dyn Fn(&str) -> Box<dyn Widget> + Send + Sync>>,
+    header_trailing: Option<HeaderTrailingFn>,
     inset: [f32; 4],
 }
 
@@ -754,10 +757,13 @@ impl DockArea {
             content: Arc::new(|_| Box::new(DecoratedBox::new())),
             title: Arc::new(|p| p.to_string()),
             closable: Arc::new(|_| true),
+            can_close: None,
             on_close: None,
+            on_activate: None,
             group_closable: None,
             empty: None,
             group_empty: None,
+            header_trailing: None,
             inset: [0.0; 4],
         }
     }
@@ -796,9 +802,26 @@ impl DockArea {
         self
     }
 
-    /// Вызывается после закрытия панели крестиком.
+    pub fn can_close(mut self, f: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        self.can_close = Some(Arc::new(f));
+        self
+    }
+
     pub fn on_close(mut self, f: impl Fn(&str) + Send + Sync + 'static) -> Self {
         self.on_close = Some(Arc::new(f));
+        self
+    }
+
+    pub fn on_activate(mut self, f: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.on_activate = Some(Arc::new(f));
+        self
+    }
+
+    pub fn header_trailing(
+        mut self,
+        f: impl Fn(&str, &str, &[String]) -> Option<Box<dyn Widget>> + Send + Sync + 'static,
+    ) -> Self {
+        self.header_trailing = Some(Arc::new(f));
         self
     }
 
@@ -922,11 +945,12 @@ impl DockArea {
             let g = g.clone();
             Reactive::new(move || -> Vec<Box<dyn Widget>> {
                 let active = g.active.get();
-                let mut row = Row::new().gap(0.0);
+                let mut row = Row::new()
+                    .gap(0.0)
+                    .cross_axis_alignment(crate::layout::CrossAxisAlignment::Center);
                 for (i, p) in g.panels.iter().enumerate() {
                     row = row.child(this.tab(p, *p == active, &g, i));
                 }
-                // пустая именованная группа — крестик «закрыть область»
                 if g.panels.is_empty()
                     && !g.name.is_empty()
                     && this.group_closable.as_ref().is_some_and(|f| f(&g.name))
@@ -947,6 +971,13 @@ impl DockArea {
                                     ),
                             ),
                     );
+                }
+                if let Some(trailing_fn) = &this.header_trailing {
+                    if let Some(trailing) = trailing_fn(&g.name, &active, &g.panels) {
+                        row = row
+                            .child(DecoratedBox::new().class("grow"))
+                            .child(BoxedChild(trailing));
+                    }
                 }
                 vec![Box::new(row)]
             })
@@ -1056,27 +1087,36 @@ impl DockArea {
         index: usize,
     ) -> Box<dyn Widget> {
         let active_sig = g.active;
-        let title = (self.title)(panel);
+        let title_label = (self.title)(panel);
         let closable = (self.closable)(panel);
         let tab_row = {
-            let (state, on_close, id, title) = (
+            let (state, can_close, on_close, title_fn, id) = (
                 self.state,
+                self.can_close.clone(),
                 self.on_close.clone(),
+                self.title.clone(),
                 panel.to_string(),
-                title.clone(),
             );
             move || {
+                let title_fn_inner = title_fn.clone();
+                let id_for_title = id.clone();
                 let mut row = Row::new()
                     .gap(6.0)
                     .cross_axis_alignment(crate::layout::CrossAxisAlignment::Center)
-                    .child(Text::new(&title).class("dock-tab-title"));
+                    .child(DecoratedBox::new().child(move || {
+                        Text::new((title_fn_inner)(&id_for_title)).class("dock-tab-title")
+                    }));
                 if closable {
-                    let (on_close, id) = (on_close.clone(), id.clone());
+                    let (can_close, on_close, id) =
+                        (can_close.clone(), on_close.clone(), id.clone());
                     row = row.child(
                         Draggable::new("syngui-dock-close", "")
                             .cursor(Some(crate::input::CursorIcon::Pointer))
                             .threshold(f32::MAX)
                             .on_click(move || {
+                                if can_close.as_ref().is_some_and(|f| !f(&id)) {
+                                    return;
+                                }
                                 state.close(&id);
                                 if let Some(f) = &on_close {
                                     f(&id);
@@ -1095,7 +1135,6 @@ impl DockArea {
         let id = panel.to_string();
         let focused = self.state.focused;
         let insert = g.insert;
-        // полоса места вставки — слева (до вкладки) или справа (после последней)
         let last = index + 1 == g.panels.len();
         let body = move || {
             let mark = match insert.get() {
@@ -1115,15 +1154,19 @@ impl DockArea {
                 .child(tab_row())
         };
         let state_click = self.state;
+        let on_activate = self.on_activate.clone();
         let drag = Draggable::new(DOCK_DRAG_TYPE, panel)
             .cursor(None)
-            .label(title)
+            .label(title_label)
             .on_click(move || {
                 let changed = active_sig.get_untracked() != id;
                 active_sig.set(id.clone());
                 focused.set(id.clone());
                 if changed {
                     state_click.touch();
+                }
+                if let Some(f) = &on_activate {
+                    f(&id);
                 }
             })
             .child(body);
@@ -1137,27 +1180,115 @@ impl DockArea {
                 index + 1
             }
         };
-        Box::new(
-            DropArea::new()
-                .accept_types(vec![DOCK_DRAG_TYPE.to_string()])
-                .placeholder("")
-                .on_drag_over(move |info: DropInfo| {
-                    let v = Some((at(&info), index));
-                    if insert.get_untracked() != v {
-                        insert.set(v);
-                    }
-                })
-                .on_drag_leave(move || {
-                    if insert.get_untracked().is_some_and(|(_, o)| o == index) {
-                        insert.set(None);
-                    }
-                })
-                .on_drop_positioned(move |info: DropInfo| {
+        let drop_tab = DropArea::new()
+            .accept_types(vec![DOCK_DRAG_TYPE.to_string()])
+            .placeholder("")
+            .on_drag_over(move |info: DropInfo| {
+                let v = Some((at(&info), index));
+                if insert.get_untracked() != v {
+                    insert.set(v);
+                }
+            })
+            .on_drag_leave(move || {
+                if insert.get_untracked().is_some_and(|(_, o)| o == index) {
                     insert.set(None);
-                    state.insert_panel(&info.data.payload, gid, at(&info));
+                }
+            })
+            .on_drop_positioned(move |info: DropInfo| {
+                insert.set(None);
+                state.insert_panel(&info.data.payload, gid, at(&info));
+            })
+            .child(drag);
+
+        let left_targets: Vec<String> = g.panels[..index]
+            .iter()
+            .filter(|p| (self.closable)(p))
+            .cloned()
+            .collect();
+        let right_targets: Vec<String> = g.panels[index + 1..]
+            .iter()
+            .filter(|p| (self.closable)(p))
+            .cloned()
+            .collect();
+        let other_targets: Vec<String> = g
+            .panels
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| *i != index && (self.closable)(p))
+            .map(|(_, p)| p.clone())
+            .collect();
+        let all_targets: Vec<String> = g
+            .panels
+            .iter()
+            .filter(|p| (self.closable)(p))
+            .cloned()
+            .collect();
+        let self_target = panel.to_string();
+
+        let menu_items = vec![
+            MenuItem::new("close", dock_tr("Close tab", "Закрыть вкладку")).disabled(!closable),
+            MenuItem::new("close_others", dock_tr("Close other tabs", "Закрыть другие"))
+                .disabled(other_targets.is_empty()),
+            MenuItem::new("close_left", dock_tr("Close tabs to the left", "Закрыть вкладки слева"))
+                .disabled(left_targets.is_empty()),
+            MenuItem::new("close_right", dock_tr("Close tabs to the right", "Закрыть вкладки справа"))
+                .disabled(right_targets.is_empty()),
+            MenuItem::separator(),
+            MenuItem::new("close_all", dock_tr("Close all tabs", "Закрыть все вкладки"))
+                .disabled(all_targets.is_empty()),
+        ];
+
+        let can_close = self.can_close.clone();
+        let on_close = self.on_close.clone();
+        Box::new(
+            ContextMenu::new()
+                .items(menu_items)
+                .on_select(move |action| {
+                    let targets: Vec<String> = match action {
+                        "close" if closable => vec![self_target.clone()],
+                        "close_others" => other_targets.clone(),
+                        "close_left" => left_targets.clone(),
+                        "close_right" => right_targets.clone(),
+                        "close_all" => all_targets.clone(),
+                        _ => Vec::new(),
+                    };
+                    close_panel_batch(state, &targets, &can_close, &on_close);
                 })
-                .child(drag),
+                .child(drop_tab),
         )
+    }
+}
+
+fn close_panel_batch(
+    state: DockState,
+    targets: &[String],
+    can_close: &Option<FlagFn>,
+    on_close: &Option<CloseFn>,
+) {
+    for pid in targets {
+        if can_close.as_ref().is_some_and(|f| !f(pid)) {
+            continue;
+        }
+        state.close(pid);
+        if let Some(f) = on_close {
+            f(pid);
+        }
+    }
+}
+
+fn dock_tr(en: &'static str, ru: &'static str) -> &'static str {
+    #[cfg(feature = "i18n")]
+    {
+        if crate::i18n::language().base() == "ru" {
+            ru
+        } else {
+            en
+        }
+    }
+    #[cfg(not(feature = "i18n"))]
+    {
+        let _ = en;
+        ru
     }
 }
 
@@ -1528,5 +1659,19 @@ mod tests {
             panic!()
         };
         assert!(ratio > 0.5, "ratio updated: {ratio}");
+    }
+
+    #[test]
+    fn close_batch_respects_can_close_and_calls_on_close() {
+        let s = DockState::new(DockSpec::tabs(["a", "b", "c", "d"]));
+        let closed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let c2 = closed.clone();
+        let can: Option<FlagFn> = Some(Arc::new(|p| p != "b"));
+        let on: Option<CloseFn> = Some(Arc::new(move |p| {
+            c2.lock().unwrap().push(p.to_string());
+        }));
+        close_panel_batch(s, &["a".into(), "b".into(), "d".into()], &can, &on);
+        assert_eq!(s.panels(), vec!["b", "c"]);
+        assert_eq!(*closed.lock().unwrap(), vec!["a", "d"]);
     }
 }
