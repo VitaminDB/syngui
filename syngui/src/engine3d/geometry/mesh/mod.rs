@@ -1,3 +1,5 @@
+pub mod qem;
+
 use crate::engine3d::math::{Aabb, DVec3, Vec2, Vec3, Vec4};
 use crate::engine3d::scene::graph::MeshHandle;
 
@@ -171,6 +173,10 @@ impl Mesh3D {
 
     pub fn triangle_count(&self) -> usize {
         self.indices.len() / 3
+    }
+
+    pub fn decimate_watertight(&self, target_tris: usize) -> Mesh3D {
+        qem::decimate_watertight(self, target_tris)
     }
 }
 
