@@ -19,10 +19,11 @@ pub struct HwRtScene {
 }
 
 fn create_rt_pos_buf(device: &wgpu::Device, min_bytes: u64, hw_rt: bool) -> wgpu::Buffer {
-    let max_bind = (device.limits().max_storage_buffer_binding_size as u64) & !15;
+    let lim = device.limits();
+    let max_bind = (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size) & !15;
     let aligned = ((min_bytes.max(256) + 255) & !255).min(max_bind);
-    let cap = if aligned >= max_bind / 2 {
-        (aligned.saturating_add(aligned / 4)).min(max_bind) & !15
+    let cap = if aligned >= 4 * 1024 * 1024 {
+        ((aligned.saturating_add(aligned / 8) + 65535) & !65535).min(max_bind) & !15
     } else {
         aligned.next_power_of_two().min(max_bind) & !15
     };

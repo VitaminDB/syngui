@@ -99,12 +99,13 @@ pub struct GpuSceneBuffers {
 }
 
 fn create_growable_buf(device: &wgpu::Device, label: &str, min_bytes: u64) -> wgpu::Buffer {
-    let max_bind = (device.limits().max_storage_buffer_binding_size as u64) & !3;
+    let lim = device.limits();
+    let max_bind = (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size) & !15;
     let aligned_min = ((min_bytes.max(256) + 255) & !255).min(max_bind);
-    let cap = if aligned_min >= max_bind / 2 {
-        (aligned_min.saturating_add(aligned_min / 4)).min(max_bind) & !3
+    let cap = if aligned_min >= 4 * 1024 * 1024 {
+        ((aligned_min.saturating_add(aligned_min / 8) + 65535) & !65535).min(max_bind) & !15
     } else {
-        aligned_min.next_power_of_two().min(max_bind) & !3
+        aligned_min.next_power_of_two().min(max_bind) & !15
     };
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
@@ -112,6 +113,20 @@ fn create_growable_buf(device: &wgpu::Device, label: &str, min_bytes: u64) -> wg
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+fn write_buffer_chunked(queue: &wgpu::Queue, buf: &wgpu::Buffer, data: &[u8]) {
+    const CHUNK: usize = 16 * 1024 * 1024;
+    if data.len() <= CHUNK {
+        queue.write_buffer(buf, 0, data);
+        return;
+    }
+    let mut off = 0usize;
+    while off < data.len() {
+        let end = (off + CHUNK).min(data.len());
+        queue.write_buffer(buf, off as u64, &data[off..end]);
+        off = end;
+    }
 }
 
 fn upload_slice_inplace<T: bytemuck::Pod>(
@@ -135,15 +150,16 @@ fn upload_slice_inplace<T: bytemuck::Pod>(
         bytemuck::cast_slice(data)
     };
     let needed = bytes.len() as u64;
-    let max_bind = (device.limits().max_storage_buffer_binding_size as u64) & !3;
+    let lim = device.limits();
+    let max_bind = (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size) & !15;
     let clamped = needed.min(max_bind);
     let write_slice = &bytes[..clamped as usize];
     if buf.size() < clamped {
         *buf = create_growable_buf(device, label, clamped);
-        queue.write_buffer(buf, 0, write_slice);
+        write_buffer_chunked(queue, buf, write_slice);
         true
     } else {
-        queue.write_buffer(buf, 0, write_slice);
+        write_buffer_chunked(queue, buf, write_slice);
         false
     }
 }
