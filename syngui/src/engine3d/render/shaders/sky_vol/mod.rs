@@ -235,13 +235,13 @@ fn eval_sky_irradiance(n: vec3<f32>) -> vec3<f32> {
     if u_cam.sky_params.w < 0.5 {
         return u_cam.ambient_color.xyz;
     }
-    let up_sky = eval_physical_sky(vec3<f32>(0.0, 0.92, 0.39), false);
-    let horiz = eval_physical_sky(normalize(vec3<f32>(n.x, 0.08, n.z)), false);
+    let up_sky = u_cam.sky_zenith.xyz;
+    let horiz = u_cam.sky_horizon.xyz;
     let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
-    let ground = u_cam.sky_ground.xyz * (max(sun_dir.y, 0.05) * 0.45 + 0.12) * u_cam.sky_ground.w;
+    let ground = u_cam.sky_ground.xyz * (max(sun_dir.y, 0.08) * 1.10 + 0.22) * u_cam.sky_ground.w;
     let w_up = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    let sky_mix = mix(horiz, up_sky, clamp(n.y, 0.0, 1.0));
-    return mix(ground, sky_mix, w_up * 0.82 + 0.18) * 0.36;
+    let sky_mix = mix(horiz, up_sky, clamp(n.y, 0.0, 1.0)) * vec3<f32>(0.86, 0.95, 1.14);
+    return mix(ground, sky_mix, w_up * 0.76 + 0.24) * 0.68;
 }
 
 fn eval_sky_prefiltered(r: vec3<f32>, roughness: f32) -> vec3<f32> {

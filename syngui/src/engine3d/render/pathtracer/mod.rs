@@ -199,21 +199,33 @@ impl Engine3dRenderer {
             count: None,
         };
 
+        let hw_rt = scene_buffers.hw_rt.enabled;
+        let mut scene_entries = vec![
+            uniform_entry(0),
+            ro_storage(1),
+            ro_storage(2),
+            ro_storage(3),
+            ro_storage(4),
+            ro_storage(5),
+            ro_storage(6),
+            ro_storage(7),
+            ro_storage(8),
+            ro_storage(9),
+            ro_storage(10),
+        ];
+        if hw_rt {
+            scene_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 11,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::AccelerationStructure {
+                    vertex_return: false,
+                },
+                count: None,
+            });
+        }
         let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("e3d_scene_bgl"),
-            entries: &[
-                uniform_entry(0),
-                ro_storage(1),
-                ro_storage(2),
-                ro_storage(3),
-                ro_storage(4),
-                ro_storage(5),
-                ro_storage(6),
-                ro_storage(7),
-                ro_storage(8),
-                ro_storage(9),
-                ro_storage(10),
-            ],
+            entries: &scene_entries,
         });
 
         let pt_target_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -259,7 +271,7 @@ impl Engine3dRenderer {
             ],
         });
 
-        let pt_src = shaders::build_pathtrace_shader();
+        let pt_src = shaders::build_pathtrace_shader(hw_rt);
         let pt_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("e3d_pathtrace"),
             source: wgpu::ShaderSource::Wgsl(pt_src.into()),
@@ -398,6 +410,7 @@ impl Engine3dRenderer {
         self.scene_buffers.uploaded_texture_rev = 0;
         self.scene_buffers.uploaded_decal_rev = 0;
         self.scene_buffers.blas_cache.clear();
+        self.scene_buffers.hw_rt.invalidate();
         self.gpu_skin_blas.invalidate();
         self.uploaded_skin_rev = 0;
         self.gpu_fluid = None;
@@ -608,12 +621,13 @@ impl Engine3dRenderer {
                 &gpu.device,
                 &gpu.queue,
                 encoder,
-                &self.scene_buffers,
+                &mut self.scene_buffers,
                 meshes,
                 rebind,
             );
             self.uploaded_skin_rev = meshes.skin_revision;
         }
+        self.scene_buffers.hw_rt.encode_builds(encoder);
         if scene_changed {
             self.accumulated_samples = 0;
         }
@@ -681,6 +695,12 @@ impl Engine3dRenderer {
             .split_screen_x
             .map(|x| (x.clamp(0.02, 0.98) * 10000.0).round() as u32)
             .unwrap_or(0);
+        let opaque_shadow_bit = if !self.scene_buffers.has_transmissive {
+            0x8000_0000u32
+        } else {
+            0u32
+        };
+        let (sky_zenith, sky_horizon, sun_rad) = precompute_sky_sun(&scene.sky, scene.ambient_color);
 
         let cam_uniform = GpuCameraUniform {
             cam_pos: [cur_pos[0], cur_pos[1], cur_pos[2], 0.0],
@@ -746,8 +766,11 @@ impl Engine3dRenderer {
                 self.scene_buffers.decal_count,
                 self.particles.active_high_water,
                 self.shading.as_u32(),
-                split_fp,
+                (split_fp & 0x7FFF_FFFF) | opaque_shadow_bit,
             ],
+            sky_zenith: [sky_zenith.x, sky_zenith.y, sky_zenith.z, 0.0],
+            sky_horizon: [sky_horizon.x, sky_horizon.y, sky_horizon.z, 0.0],
+            sun_rad: [sun_rad.x, sun_rad.y, sun_rad.z, 0.0],
         };
         gpu.queue
             .write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_uniform));
@@ -970,28 +993,83 @@ impl Engine3dRenderer {
     }
 }
 
+fn precompute_sky_sun(
+    sky: &crate::engine3d::scene::SkyConfig,
+    ambient: Vec3,
+) -> (Vec3, Vec3, Vec3) {
+    if !sky.enabled {
+        return (ambient, ambient, Vec3::ZERO);
+    }
+    let sun_dir = sky.sun_direction.normalize_or(Vec3::new(0.4, 0.7, -0.5));
+    let cos_s = sun_dir.y;
+    let sun_zen = cos_s.max(0.015);
+    let airmass =
+        1.0 / (sun_zen + 0.15 * (sun_zen * 57.2958 + 3.885).max(0.5).powf(-1.253));
+    let beta_r = Vec3::new(5.802e-6, 13.558e-6, 33.1e-6);
+    let beta_m = Vec3::splat(3.996e-6 * sky.turbidity);
+    let beta_o = Vec3::new(0.650e-6, 1.881e-6, 0.085e-6) * sky.ozone_density;
+    let sun_opt = (beta_r * 8000.0 + beta_m * 1200.0 + beta_o * 15000.0) * airmass;
+    let sun_trans = Vec3::new((-sun_opt.x).exp(), (-sun_opt.y).exp(), (-sun_opt.z).exp());
+    let sun_rad = sun_trans * (sky.sun_intensity * sky.exposure_multiplier);
+
+    let eval_dir = |rd: Vec3| -> Vec3 {
+        let cos_v = rd.y.max(0.025);
+        let cos_vs = rd.dot(sun_dir);
+        let v_air = 1.0 / (cos_v + 0.15 * (cos_v * 57.2958 + 3.885).max(0.5).powf(-1.253));
+        let v_opt = (beta_r * 8000.0 + beta_m * 1200.0 + beta_o * 15000.0) * v_air;
+        let v_trans = Vec3::new((-v_opt.x).exp(), (-v_opt.y).exp(), (-v_opt.z).exp());
+        let rayleigh_p = (3.0 / (16.0 * std::f32::consts::PI)) * (1.0 + cos_vs * cos_vs);
+        let g = 0.78f32;
+        let d = (1.0 + g * g - 2.0 * g * cos_vs).max(1e-4);
+        let mie_p = (1.0 - g * g) / (4.0 * std::f32::consts::PI * d * d.sqrt());
+        let in_s = beta_r * rayleigh_p + beta_m * mie_p;
+        let ext = (beta_r + beta_m * 1.11 + beta_o).max(Vec3::splat(1e-9));
+        let single = (in_s / ext) * (Vec3::ONE - v_trans) * sun_trans * sky.sun_intensity;
+        let multi = Vec3::new(0.24, 0.36, 0.62)
+            * (1.0 - v_trans.z * 0.65)
+            * (cos_s + 0.18).max(0.02)
+            * (sky.sun_intensity * 0.085);
+        (single + multi).max(Vec3::ZERO) * sky.exposure_multiplier
+    };
+
+    let zenith = eval_dir(Vec3::new(0.0, 0.92, 0.39).normalize());
+    let h0 = eval_dir(Vec3::new(1.0, 0.12, 0.0).normalize());
+    let h1 = eval_dir(Vec3::new(-1.0, 0.12, 0.0).normalize());
+    let h2 = eval_dir(Vec3::new(0.0, 0.12, 1.0).normalize());
+    let h3 = eval_dir(Vec3::new(0.0, 0.12, -1.0).normalize());
+    let horizon = (h0 + h1 + h2 + h3) * 0.25;
+    (zenith, horizon, sun_rad)
+}
+
 fn create_scene_bg(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     cam_buf: &wgpu::Buffer,
     s: &GpuSceneBuffers,
 ) -> wgpu::BindGroup {
+    let mut entries = vec![
+        wgpu::BindGroupEntry { binding: 0, resource: cam_buf.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 1, resource: s.tlas_buf.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 2, resource: s.inst_buf.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 3, resource: s.blas_buf.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 4, resource: s.tri_buf.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 5, resource: s.mat_buf.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 6, resource: s.light_buf.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 7, resource: s.vol_buf.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 8, resource: s.tex_meta_buf.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 9, resource: s.tex_data_buf.as_entire_binding() },
+        wgpu::BindGroupEntry { binding: 10, resource: s.decal_buf.as_entire_binding() },
+    ];
+    if let Some(tlas) = &s.hw_rt.tlas {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 11,
+            resource: wgpu::BindingResource::AccelerationStructure(tlas),
+        });
+    }
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("e3d_scene_bg"),
         layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: cam_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: s.tlas_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 2, resource: s.inst_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 3, resource: s.blas_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 4, resource: s.tri_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 5, resource: s.mat_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 6, resource: s.light_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 7, resource: s.vol_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 8, resource: s.tex_meta_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 9, resource: s.tex_data_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 10, resource: s.decal_buf.as_entire_binding() },
-        ],
+        entries: &entries,
     })
 }
 

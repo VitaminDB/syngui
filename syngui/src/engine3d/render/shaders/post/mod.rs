@@ -94,7 +94,7 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if bloom_strength > 1e-4 {
         var bloom = vec3<f32>(0.0);
-        let radii = array<i32, 3>(2, 5, 11);
+        let radii = array<i32, 3>(2, 6, 13);
         for (var ri = 0; ri < 3; ri += 1) {
             let r = radii[ri];
             let s0 = sample_hdr_clamped(i32(gid.x) + r, i32(gid.y), iw, ih);
@@ -102,10 +102,20 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
             let s2 = sample_hdr_clamped(i32(gid.x), i32(gid.y) + r, iw, ih);
             let s3 = sample_hdr_clamped(i32(gid.x), i32(gid.y) - r, iw, ih);
             let avg = (s0 + s1 + s2 + s3) * 0.25;
-            bloom += max(avg - vec3<f32>(1.0), vec3<f32>(0.0)) * (1.0 / 3.0);
+            bloom += max(avg - vec3<f32>(0.82), vec3<f32>(0.0)) * (1.0 / 3.0);
         }
         col += bloom * bloom_strength;
     }
+
+    let n_l = sample_hdr_clamped(i32(gid.x) - 1, i32(gid.y), iw, ih);
+    let n_r = sample_hdr_clamped(i32(gid.x) + 1, i32(gid.y), iw, ih);
+    let n_u = sample_hdr_clamped(i32(gid.x), i32(gid.y) - 1, iw, ih);
+    let n_d = sample_hdr_clamped(i32(gid.x), i32(gid.y) + 1, iw, ih);
+    let mn = min(col, min(min(n_l, n_r), min(n_u, n_d)));
+    let mx = max(col, max(max(n_l, n_r), max(n_u, n_d)));
+    let avg4 = (n_l + n_r + n_u + n_d) * 0.25;
+    let sharp = clamp(col + (col - avg4) * 0.28, mn, mx);
+    col = mix(col, sharp, 0.85);
 
     col *= exposure;
 
@@ -127,6 +137,13 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
         out_rgb = tonemap_aces(col);
     } else {
         out_rgb = tonemap_agx(col);
+        let luma_tm = dot(out_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let shadow_w = clamp(1.0 - luma_tm * 2.4, 0.0, 1.0);
+        let hi_w = clamp((luma_tm - 0.35) * 1.5, 0.0, 1.0);
+        let graded = out_rgb
+            * mix(vec3<f32>(1.0), vec3<f32>(0.94, 0.98, 1.05), shadow_w * 0.45)
+            * mix(vec3<f32>(1.0), vec3<f32>(1.04, 1.01, 0.96), hi_w * 0.40);
+        out_rgb = clamp(mix(vec3<f32>(luma_tm), graded, 1.08), vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
     if u_post.params1.y > 0.0 {

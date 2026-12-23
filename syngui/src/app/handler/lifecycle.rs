@@ -823,20 +823,41 @@ impl AppHandler {
                 want |= wgpu::Features::SHADER_F16
                     | wgpu::Features::FLOAT32_FILTERABLE
                     | wgpu::Features::TIMESTAMP_QUERY
-                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+                    | wgpu::Features::EXPERIMENTAL_RAY_QUERY;
             }
             let features = adapter.features() & want;
+            let has_rt = features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+            let exp_features = if has_rt {
+                unsafe { wgpu::ExperimentalFeatures::enabled() }
+            } else {
+                wgpu::ExperimentalFeatures::disabled()
+            };
             async move {
                 let r = adapter
                     .request_device(&wgpu::DeviceDescriptor {
                         required_features: features,
-                        required_limits: limits,
+                        required_limits: limits.clone(),
                         label: Some("GPU Device"),
                         memory_hints: wgpu::MemoryHints::Performance,
                         trace: wgpu::Trace::Off,
-                        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                        experimental_features: exp_features,
                     })
                     .await;
+                let r = if r.is_err() && has_rt {
+                    adapter
+                        .request_device(&wgpu::DeviceDescriptor {
+                            required_features: features - wgpu::Features::EXPERIMENTAL_RAY_QUERY,
+                            required_limits: limits,
+                            label: Some("GPU Device"),
+                            memory_hints: wgpu::MemoryHints::Performance,
+                            trace: wgpu::Trace::Off,
+                            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                        })
+                        .await
+                } else {
+                    r
+                };
                 if r.is_ok() {
                     crate::gpu::set_yuv16_supported(
                         features.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),

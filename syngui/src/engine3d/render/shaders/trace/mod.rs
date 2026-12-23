@@ -397,17 +397,14 @@ fn sample_polygon_aperture(u: vec2<f32>, blades: u32) -> vec2<f32> {
 }
 
 fn eval_sun_radiance() -> vec3<f32> {
-    let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
-    let sun_zen = max(sun_dir.y, 0.015);
-    let airmass = 1.0 / (sun_zen + 0.15 * pow(max(sun_zen * 57.2958 + 3.885, 0.5), -1.253));
-    let beta_r = vec3<f32>(5.802e-6, 13.558e-6, 33.1e-6);
-    let beta_m = vec3<f32>(3.996e-6) * u_cam.sky_params.y;
-    let beta_o = vec3<f32>(0.650e-6, 1.881e-6, 0.085e-6) * u_cam.sky_params.z;
-    let trans = exp(-(beta_r * 8000.0 + beta_m * 1200.0 + beta_o * 15000.0) * airmass);
-    return trans * u_cam.sky_sun_dir.w * u_cam.sky_ground.w;
+    return u_cam.sun_rad.xyz;
 }
 
 fn trace_shadow_transmittance(ro_init: vec3<f32>, rd: vec3<f32>, t_max: f32, side_mask: u32) -> vec3<f32> {
+    if (u_cam.scene_extra.w & 0x80000000u) != 0u {
+        let hit = trace_scene(ro_init, rd, t_max, 1.0, true, side_mask);
+        return select(vec3<f32>(0.0), vec3<f32>(1.0), hit.inst_idx == 0xFFFFFFFFu);
+    }
     var ro = ro_init;
     var rem = t_max;
     var tr = vec3<f32>(1.0);
@@ -449,6 +446,7 @@ fn eval_direct_lights(
     wo: vec3<f32>,
     shutter_t: f32,
     side_mask: u32,
+    include_local: bool,
     seed: ptr<function, u32>,
 ) -> vec3<f32> {
     var direct = vec3<f32>(0.0);
@@ -472,7 +470,7 @@ fn eval_direct_lights(
     }
 
     let light_count = u_cam.render_flags.w;
-    if light_count == 0u {
+    if !include_local || light_count == 0u {
         return direct;
     }
 
@@ -735,16 +733,16 @@ fn trace_realtime_pathtrace(
         }
 
         if trans < 0.9 {
-            let direct = eval_direct_lights(hit_s, mat, wo, 1.0, side_mask, seed);
+            let direct = eval_direct_lights(hit_s, mat, wo, 1.0, side_mask, bounce == 0u, seed);
             radiance += throughput * direct * mix(0.68, 1.0, ao);
             if bounce == 0u && trans < 0.3 {
-                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * 0.30;
+                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * 0.20;
             }
         }
 
         if bounce + 1u >= max_bounces {
             if trans < 0.5 {
-                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * 0.92;
+                radiance += throughput * eval_ambient_ibl(hit_s, mat, wo, ao) * 0.85;
             }
             break;
         }
@@ -776,12 +774,11 @@ fn trace_realtime_pathtrace(
     }
     if *first_depth < 5e4 && *first_depth > 2.0 && u_cam.sky_params.w > 0.5 {
         let fog_d = max(*first_depth - 2.0, 0.0);
-        let fog_f = (1.0 - exp(-fog_d * 0.0046)) * 0.68;
+        let fog_f = (1.0 - exp(-fog_d * 0.0044)) * 0.65;
         let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
-        let horiz_rd = normalize(vec3<f32>(rd_init.x, max(rd_init.y, 0.06), rd_init.z));
         let sun_mie = pow(max(dot(rd_init, sun_dir), 0.0), 7.0);
-        let fog_col = eval_physical_sky(horiz_rd, false) * 0.82
-            + eval_sun_radiance() * (sun_mie * 0.022);
+        let fog_col = u_cam.sky_horizon.xyz * 0.84
+            + eval_sun_radiance() * (sun_mie * 0.024);
         radiance = mix(radiance, fog_col, fog_f);
     }
     if primary_wire > 0.01 {
@@ -829,7 +826,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     var first_motion = vec2<f32>(0.0);
 
     let shading_mode = u_cam.scene_extra.z;
-    let split_fp = u_cam.scene_extra.w;
+    let split_fp = u_cam.scene_extra.w & 0x7FFFFFFFu;
     var side_mask = 0u;
     if split_fp > 0u {
         let split_px = (width * split_fp) / 10000u;
@@ -1100,7 +1097,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 
             if mat.roughness_ior_trans_abbe.z < 0.9 {
-                radiance += throughput * eval_direct_lights(hit_p, mat, wo, shutter_t, side_mask, &seed) * mix(0.65, 1.0, ao);
+                radiance += throughput * eval_direct_lights(hit_p, mat, wo, shutter_t, side_mask, true, &seed) * mix(0.65, 1.0, ao);
             }
 
             if !dispersed && accum_count > 2u && mat.roughness_ior_trans_abbe.z > 0.05 && mat.roughness_ior_trans_abbe.w > 1.0 {
@@ -1145,17 +1142,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
 
-        if first_depth < 5e4 && first_depth > 2.0 && u_cam.sky_params.w > 0.5 {
-            let fog_d = max(first_depth - 2.0, 0.0);
-            let fog_f = (1.0 - exp(-fog_d * 0.0046)) * 0.68;
-            let sun_dir = normalize(u_cam.sky_sun_dir.xyz);
-            let horiz_rd = normalize(vec3<f32>(rd_init.x, max(rd_init.y, 0.06), rd_init.z));
-            let sun_mie = pow(max(dot(rd_init, sun_dir), 0.0), 7.0);
-            let fog_col = eval_physical_sky(horiz_rd, false) * 0.82
-                + eval_sun_radiance() * (sun_mie * 0.022);
-            radiance = mix(radiance, fog_col, fog_f);
-        }
-    if primary_wire > 0.01 {
+        if primary_wire > 0.01 {
             let luma = dot(radiance, vec3<f32>(0.2126, 0.7152, 0.0722));
             let wire_col = select(vec3<f32>(0.35, 0.78, 1.0), vec3<f32>(0.03, 0.06, 0.12), luma > 0.35);
             radiance = mix(radiance, wire_col, primary_wire * 0.88);

@@ -83,11 +83,15 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let center_l = luma(center_c.xyz);
     let is_svgf = u_dn.params.w > 0.5;
-    let var_est = select(
-        0.0,
-        estimate_filtered_variance(gid.xy, w, h, center_c.w),
-        is_svgf,
-    );
+    var var_est = 0.0;
+    if is_svgf {
+        if step_size <= 1 {
+            var_est = estimate_filtered_variance(gid.xy, w, h, center_c.w);
+        } else {
+            let mv = aov_motion_var[idx];
+            var_est = max(mv.w - mv.z * mv.z, 0.0);
+        }
+    }
     let phi_c = select(
         max(u_dn.params.x / sqrt(max(center_c.w, 1.0)), 0.05),
         max(u_dn.params.x * sqrt(var_est + 0.015), 0.22),

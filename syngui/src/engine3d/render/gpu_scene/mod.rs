@@ -1,3 +1,5 @@
+pub mod hw_rt;
+
 use crate::engine3d::geometry::{
     apply_vertex_colors_to_blas, build_blas_sah, build_tlas_sah, bvh::transform_aabb, refit_blas,
     Blas, GpuBvhNode, GpuInstance, GpuTriangle, MeshLibrary,
@@ -30,6 +32,9 @@ pub struct GpuCameraUniform {
     pub vol_max: [f32; 4],
     pub vol_dims: [u32; 4],
     pub scene_extra: [u32; 4],
+    pub sky_zenith: [f32; 4],
+    pub sky_horizon: [f32; 4],
+    pub sun_rad: [f32; 4],
 }
 
 #[repr(C)]
@@ -73,11 +78,13 @@ pub struct GpuSceneBuffers {
     pub tex_meta_buf: wgpu::Buffer,
     pub tex_data_buf: wgpu::Buffer,
     pub decal_buf: wgpu::Buffer,
+    pub hw_rt: hw_rt::HwRtScene,
     pub tlas_node_count: u32,
     pub instance_count: u32,
     pub triangle_count: u32,
     pub light_count: u32,
     pub decal_count: u32,
+    pub has_transmissive: bool,
     pub volume_header: GpuVolumeHeader,
     pub blas_cache: Vec<(u64, Blas)>,
     blas_offsets: Vec<(u32, u32, Aabb)>,
@@ -211,11 +218,13 @@ impl GpuSceneBuffers {
             tex_meta_buf: create_growable_buf(device, "e3d_tex_meta", 1024),
             tex_data_buf: create_growable_buf(device, "e3d_tex_data", 4096),
             decal_buf: create_growable_buf(device, "e3d_decals", 4096),
+            hw_rt: hw_rt::HwRtScene::new(device),
             tlas_node_count: 0,
             instance_count: 0,
             triangle_count: 0,
             light_count: 0,
             decal_count: 0,
+            has_transmissive: false,
             volume_header: GpuVolumeHeader::default(),
             blas_cache: Vec::new(),
             blas_offsets: Vec::new(),
@@ -382,6 +391,8 @@ impl GpuSceneBuffers {
                             tri_off as u64 * tri_stride,
                             bytemuck::cast_slice(&blas.triangles),
                         );
+                        self.hw_rt
+                            .sync_partial_mesh(queue, i, tri_off, &blas.triangles);
                     }
                 }
             } else {
@@ -433,6 +444,14 @@ impl GpuSceneBuffers {
                 );
                 rebind |=
                     upload_slice_inplace(device, queue, &mut self.tri_buf, "e3d_tri", &all_tris);
+                rebind |= self.hw_rt.sync_meshes(
+                    device,
+                    queue,
+                    meshes,
+                    &self.blas_cache,
+                    &self.blas_offsets,
+                    &all_tris,
+                );
             }
             self.uploaded_mesh_rev = meshes.revision;
         }
@@ -443,6 +462,7 @@ impl GpuSceneBuffers {
 
         let mut instances = Vec::new();
         let mut inst_aabbs: Vec<Aabb> = Vec::new();
+        let mut hw_inst_specs: Vec<(usize, [[f32; 4]; 4], u32, u8)> = Vec::new();
         for (entity, mi) in scene.components.meshes.iter() {
             if !mi.visible {
                 continue;
@@ -483,6 +503,15 @@ impl GpuSceneBuffers {
                 .copied()
                 .unwrap_or(0) as u32;
             let packed_entity = (entity.index & 0x3FFF_FFFF) | ((split_side & 3) << 30);
+            let inst_idx = instances.len() as u32;
+            if self.hw_rt.enabled {
+                let mask = match split_side & 3 {
+                    1 => 0x01u8,
+                    2 => 0x02u8,
+                    _ => 0xFFu8,
+                };
+                hw_inst_specs.push((mi.mesh.0 as usize, model.cols, inst_idx, mask));
+            }
             instances.push(GpuInstance {
                 inv_model: inv_model.cols,
                 model: model.cols,
@@ -494,15 +523,21 @@ impl GpuSceneBuffers {
             });
         }
 
-        let tlas = build_tlas_sah(instances, &inst_aabbs);
         let gpu_mats: Vec<GpuMaterial> = scene
             .materials
             .iter()
             .map(|m| GpuMaterial::from(&m.optical))
             .collect();
+        self.has_transmissive = scene
+            .materials
+            .iter()
+            .any(|m| m.optical.transmission > 0.12);
 
         let mut gpu_lights = Vec::new();
         for (entity, light) in scene.components.lights.iter() {
+            if light.intensity <= 1e-4 {
+                continue;
+            }
             let world = scene
                 .components
                 .worlds
@@ -540,13 +575,32 @@ impl GpuSceneBuffers {
             });
         }
 
-        self.tlas_node_count = tlas.nodes.len() as u32;
-        self.instance_count = tlas.instances.len() as u32;
+        if self.hw_rt.enabled {
+            self.tlas_node_count = instances.len() as u32;
+            self.instance_count = instances.len() as u32;
+            rebind |= upload_slice_inplace(
+                device,
+                queue,
+                &mut self.inst_buf,
+                "e3d_inst",
+                &instances,
+            );
+            rebind |= self.hw_rt.sync_instances(device, &hw_inst_specs);
+        } else {
+            let tlas = build_tlas_sah(instances, &inst_aabbs);
+            self.tlas_node_count = tlas.nodes.len() as u32;
+            self.instance_count = tlas.instances.len() as u32;
+            rebind |=
+                upload_slice_inplace(device, queue, &mut self.tlas_buf, "e3d_tlas", &tlas.nodes);
+            rebind |= upload_slice_inplace(
+                device,
+                queue,
+                &mut self.inst_buf,
+                "e3d_inst",
+                &tlas.instances,
+            );
+        }
         self.light_count = gpu_lights.len() as u32;
-
-        rebind |= upload_slice_inplace(device, queue, &mut self.tlas_buf, "e3d_tlas", &tlas.nodes);
-        rebind |=
-            upload_slice_inplace(device, queue, &mut self.inst_buf, "e3d_inst", &tlas.instances);
         rebind |= upload_slice_inplace(device, queue, &mut self.mat_buf, "e3d_mat", &gpu_mats);
         rebind |= upload_slice_inplace(device, queue, &mut self.light_buf, "e3d_light", &gpu_lights);
 

@@ -182,6 +182,9 @@ struct CameraUniform {
     vol_max: vec4<f32>,
     vol_dims: vec4<u32>,
     scene_extra: vec4<u32>,
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sun_rad: vec4<f32>,
 };
 
 struct Particle {

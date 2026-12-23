@@ -1,3 +1,51 @@
+pub const WGSL_HW_RT_PREAMBLE: &str = "enable wgpu_ray_query;\n";
+
+pub const WGSL_HW_RT_BINDING: &str = "@group(0) @binding(11) var hw_tlas: acceleration_structure;\n";
+
+pub const WGSL_HW_RT_TRACE: &str = r#"
+fn trace_scene_raw(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit: bool, side_mask: u32) -> HitInfo {
+    var hit: HitInfo;
+    hit.t = t_max;
+    hit.inst_idx = 0xFFFFFFFFu;
+    hit.tri_idx = 0u;
+    hit.mat_id = 0u;
+    hit.entity_id = 0u;
+    hit.front_face = true;
+    hit.tangent = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    hit.uv_scale = 1.0;
+    hit.edge_dist = 1e6;
+    hit.vertex_color = vec4<f32>(1.0);
+    hit.has_vcol = false;
+
+    if u_cam.render_flags.z == 0u {
+        return hit;
+    }
+
+    let flags = select(
+        RAY_FLAG_FORCE_OPAQUE,
+        RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT,
+        any_hit,
+    );
+    let mask = select(0xFFu, side_mask, side_mask != 0u);
+    var rq: ray_query;
+    rayQueryInitialize(&rq, hw_tlas, RayDesc(flags, mask, EPS, t_max, ro, rd));
+    rayQueryProceed(&rq);
+    let isect = rayQueryGetCommittedIntersection(&rq);
+    if isect.kind == RAY_QUERY_INTERSECTION_TRIANGLE {
+        let ii = isect.instance_custom_data;
+        let inst = instances[ii];
+        hit.t = isect.t;
+        hit.u = isect.barycentrics.x;
+        hit.v = isect.barycentrics.y;
+        hit.inst_idx = ii;
+        hit.tri_idx = inst.blas_tri_offset + isect.primitive_index;
+        hit.mat_id = inst.material_id;
+        hit.entity_id = inst.entity_id & 0x3FFFFFFFu;
+    }
+    return hit;
+}
+"#;
+
 pub const WGSL_TYPES_AND_BVH: &str = r#"
 const PI: f32 = 3.14159265359;
 const TAU: f32 = 6.28318530718;
@@ -25,6 +73,9 @@ struct CameraUniform {
     vol_max: vec4<f32>,
     vol_dims: vec4<u32>,
     scene_extra: vec4<u32>,
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sun_rad: vec4<f32>,
 };
 
 struct BvhNode {
@@ -269,7 +320,7 @@ fn unpack_rgba8_f32(f: f32) -> vec4<f32> {
     );
 }
 
-fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit: bool, side_mask: u32) -> HitInfo {
+fn trace_scene_sw(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit: bool, side_mask: u32) -> HitInfo {
     var hit: HitInfo;
     hit.t = t_max;
     hit.inst_idx = 0xFFFFFFFFu;
@@ -364,7 +415,11 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
             }
         }
     }
+    return hit;
+}
 
+fn finalize_hit(hit_in: HitInfo, ro: vec3<f32>, rd: vec3<f32>) -> HitInfo {
+    var hit = hit_in;
     if hit.inst_idx != 0xFFFFFFFFu {
         let inst = instances[hit.inst_idx];
         let tri = triangles[hit.tri_idx];
@@ -426,5 +481,25 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
         }
     }
     return hit;
+}
+"#;
+
+pub const WGSL_TRACE_DISPATCH_SW: &str = r#"
+fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit: bool, side_mask: u32) -> HitInfo {
+    let h = trace_scene_sw(ro, rd, t_max, shutter_t, any_hit, side_mask);
+    if any_hit {
+        return h;
+    }
+    return finalize_hit(h, ro, rd);
+}
+"#;
+
+pub const WGSL_TRACE_DISPATCH_HW: &str = r#"
+fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit: bool, side_mask: u32) -> HitInfo {
+    let h = trace_scene_raw(ro, rd, t_max, shutter_t, any_hit, side_mask);
+    if any_hit {
+        return h;
+    }
+    return finalize_hit(h, ro, rd);
 }
 "#;

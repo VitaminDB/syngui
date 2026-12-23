@@ -53,6 +53,7 @@ struct SkinBlasParams {
 @group(0) @binding(4) var<storage, read> level_nodes: array<u32>;
 @group(0) @binding(5) var<storage, read_write> triangles: array<GpuTriangle>;
 @group(0) @binding(6) var<storage, read_write> blas_nodes: array<GpuBvhNode>;
+@group(0) @binding(7) var<storage, read_write> rt_pos: array<vec4<f32>>;
 
 struct SkinnedVert {
     p: vec3<f32>,
@@ -97,6 +98,12 @@ fn cs_skin_tris(@builtin(global_invocation_id) gid: vec3<u32>) {
     triangles[dst].t0 = s0.t;
     triangles[dst].t1 = s1.t;
     triangles[dst].t2 = s2.t;
+    if params._p0 != 0u {
+        let base_v = dst * 3u;
+        rt_pos[base_v] = vec4<f32>(s0.p, 1.0);
+        rt_pos[base_v + 1u] = vec4<f32>(s1.p, 1.0);
+        rt_pos[base_v + 2u] = vec4<f32>(s2.p, 1.0);
+    }
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -235,7 +242,7 @@ impl GpuSkinBlasPipeline {
         };
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("e3d_skin_blas_bgl"),
-            entries: &[uniform(0), ro(1), ro(2), ro(3), ro(4), rw(5), rw(6)],
+            entries: &[uniform(0), ro(1), ro(2), ro(3), ro(4), rw(5), rw(6), rw(7)],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("e3d_skin_blas_mod"),
@@ -295,6 +302,7 @@ impl GpuSkinBlasPipeline {
                 wgpu::BindGroupEntry { binding: 4, resource: level_nodes_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: scene_buffers.tri_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 6, resource: scene_buffers.blas_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: scene_buffers.hw_rt.rt_pos_buf.as_entire_binding() },
             ],
         })
     }
@@ -375,7 +383,7 @@ impl GpuSkinBlasPipeline {
             node_offset,
             level_offset: 0,
             level_count: 0,
-            _p0: 0,
+            _p0: if scene_buffers.hw_rt.enabled { 1 } else { 0 },
             _p1: 0,
             _p2: 0,
         };
@@ -450,13 +458,15 @@ impl GpuSkinBlasPipeline {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        scene_buffers: &GpuSceneBuffers,
+        scene_buffers: &mut GpuSceneBuffers,
         meshes: &MeshLibrary,
         force_rebind: bool,
     ) {
         if force_rebind {
             self.entries.clear();
         }
+        let hw_rt = scene_buffers.hw_rt.enabled;
+        let mut dirty_hw_meshes: Vec<usize> = Vec::new();
         for (mi, mesh) in meshes.meshes.iter().enumerate() {
             let Some(skin) = &mesh.skin else {
                 continue;
@@ -503,19 +513,26 @@ impl GpuSkinBlasPipeline {
                 pass.set_bind_group(0, &entry.tri_bg, &[]);
                 pass.dispatch_workgroups(entry.tri_count.div_ceil(64), 1, 1);
             }
-            for (li, &(_, lc)) in entry.level_ranges.iter().enumerate() {
-                if lc == 0 {
-                    continue;
+            if hw_rt {
+                dirty_hw_meshes.push(mi);
+            } else {
+                for (li, &(_, lc)) in entry.level_ranges.iter().enumerate() {
+                    if lc == 0 {
+                        continue;
+                    }
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("e3d_gpu_blas_refit"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&self.refit_level_pipe);
+                    pass.set_bind_group(0, &entry.level_bgs[li], &[]);
+                    pass.dispatch_workgroups(lc.div_ceil(64), 1, 1);
                 }
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("e3d_gpu_blas_refit"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.refit_level_pipe);
-                pass.set_bind_group(0, &entry.level_bgs[li], &[]);
-                pass.dispatch_workgroups(lc.div_ceil(64), 1, 1);
             }
             entry.uploaded_skin_rev = skin.revision;
+        }
+        for mi in dirty_hw_meshes {
+            scene_buffers.hw_rt.mark_blas_dirty(mi);
         }
     }
 }
