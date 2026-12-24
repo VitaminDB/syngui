@@ -19,7 +19,7 @@ impl Default for CharacterConfig {
             crouch_height: 1.18,
             stand_eye_height: 1.62,
             crouch_eye_height: 1.02,
-            step_height: 0.46,
+            step_height: 0.55,
             max_slope_cos: 0.70,
         }
     }
@@ -106,21 +106,33 @@ impl CharacterCapsule {
 
     pub fn move_and_slide(&mut self, dt: f32, world_boxes: &[StaticColliderBox]) {
         let prev_grounded = self.grounded;
-        let mut pos = self.feet_pos;
-        let mut vel = self.velocity;
+        let pos = self.feet_pos;
+        let orig_vel = self.velocity;
+        let mut vel = orig_vel;
 
-        let disp_xz = Vec3::new(vel.x * dt, 0.0, vel.z * dt);
+        let disp_xz = Vec3::new(orig_vel.x * dt, 0.0, orig_vel.z * dt);
         let mut horiz_pos = Vec3::new(pos.x + disp_xz.x, pos.y, pos.z + disp_xz.z);
         let mut hit_wall = false;
         resolve_horizontal(&mut horiz_pos, &mut vel, self.config.radius, self.height, world_boxes, &mut hit_wall);
 
-        if hit_wall && prev_grounded && self.config.step_height > 0.01 {
+        let can_step = prev_grounded
+            || (orig_vel.y <= 0.5
+                && find_floor_below(pos, self.config.radius, 0.08, world_boxes).is_some());
+
+        if hit_wall && can_step && self.config.step_height > 0.01 {
+            let disp_len = (disp_xz.x * disp_xz.x + disp_xz.z * disp_xz.z).sqrt();
+            let probe_disp = if disp_len > 1e-5 && disp_len < 0.03 {
+                let s = 0.03 / disp_len;
+                Vec3::new(disp_xz.x * s, 0.0, disp_xz.z * s)
+            } else {
+                disp_xz
+            };
             let mut stepped = Vec3::new(
-                pos.x + disp_xz.x,
-                pos.y + self.config.step_height,
-                pos.z + disp_xz.z,
+                pos.x + probe_disp.x,
+                pos.y + self.config.step_height + 0.01,
+                pos.z + probe_disp.z,
             );
-            let mut step_vel = vel;
+            let mut step_vel = orig_vel;
             let mut step_hit = false;
             resolve_horizontal(
                 &mut stepped,
@@ -134,22 +146,58 @@ impl CharacterCapsule {
             let base_dist2 = (horiz_pos.x - pos.x).powi(2) + (horiz_pos.z - pos.z).powi(2);
             let headroom_ok = !world_boxes.iter().any(|b| {
                 aabb_overlaps(
-                    capsule_aabb(stepped, self.config.radius * 0.98, self.height),
+                    capsule_aabb(stepped, self.config.radius * 0.96, self.height),
                     b.aabb,
                 )
             });
-            if step_dist2 > base_dist2 + 1e-5 && headroom_ok {
-                let floor_y = find_floor_below(stepped, self.config.radius, self.config.step_height + 0.05, world_boxes);
+            if step_dist2 > base_dist2 + 1e-8 && headroom_ok {
+                let floor_y = find_floor_below(
+                    stepped,
+                    self.config.radius * 1.04,
+                    self.config.step_height + 0.08,
+                    world_boxes,
+                );
                 if let Some(fy) = floor_y {
-                    if fy <= pos.y + self.config.step_height + 0.01 && fy >= pos.y - 0.05 {
-                        horiz_pos = Vec3::new(stepped.x, fy, stepped.z);
-                        vel = step_vel;
+                    if fy > pos.y + 0.005 && fy <= pos.y + self.config.step_height + 0.02 {
+                        let actual_x = if disp_len > 1e-5 && disp_len < 0.03 {
+                            pos.x + (stepped.x - pos.x) * (disp_len / 0.03).clamp(0.35, 1.0)
+                        } else {
+                            stepped.x
+                        };
+                        let actual_z = if disp_len > 1e-5 && disp_len < 0.03 {
+                            pos.z + (stepped.z - pos.z) * (disp_len / 0.03).clamp(0.35, 1.0)
+                        } else {
+                            stepped.z
+                        };
+                        let landed = Vec3::new(actual_x, fy, actual_z);
+                        let land_clear = !world_boxes.iter().any(|b| {
+                            aabb_overlaps(
+                                Aabb::new(
+                                    Vec3::new(
+                                        landed.x - self.config.radius * 0.96,
+                                        landed.y + 0.04,
+                                        landed.z - self.config.radius * 0.96,
+                                    ),
+                                    Vec3::new(
+                                        landed.x + self.config.radius * 0.96,
+                                        landed.y + self.height - 0.02,
+                                        landed.z + self.config.radius * 0.96,
+                                    ),
+                                ),
+                                b.aabb,
+                            )
+                        });
+                        if land_clear {
+                            horiz_pos = landed;
+                            vel = step_vel;
+                        }
                     }
                 }
             }
         }
 
-        pos = horiz_pos;
+        let landing_ref_y = self.feet_pos.y.max(horiz_pos.y);
+        let mut pos = horiz_pos;
         pos.y += vel.y * dt;
         let mut grounded = false;
 
@@ -158,8 +206,8 @@ impl CharacterCapsule {
             if !aabb_overlaps(cap, b.aabb) {
                 continue;
             }
-            if vel.y <= 0.0 && self.feet_pos.y >= b.aabb.max.y - 0.25 {
-                pos.y = b.aabb.max.y;
+            if vel.y <= 0.0 && landing_ref_y >= b.aabb.max.y - 0.25 {
+                pos.y = pos.y.max(b.aabb.max.y);
                 vel.y = 0.0;
                 grounded = true;
             } else if vel.y > 0.0 && self.feet_pos.y + self.height <= b.aabb.min.y + 0.25 {
@@ -169,8 +217,8 @@ impl CharacterCapsule {
         }
 
         if !grounded && vel.y <= 0.0 {
-            if let Some(fy) = find_floor_below(pos, self.config.radius, 0.04, world_boxes) {
-                if (pos.y - fy).abs() <= 0.04 {
+            if let Some(fy) = find_floor_below(pos, self.config.radius * 1.02, 0.06, world_boxes) {
+                if (pos.y - fy).abs() <= 0.06 {
                     pos.y = fy;
                     vel.y = 0.0;
                     grounded = true;
@@ -288,4 +336,48 @@ fn find_floor_below(
         }
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capsule_climbs_stairs_smoothly_at_high_fps() {
+        let mut boxes = vec![StaticColliderBox {
+            aabb: Aabb::new(Vec3::new(-10.0, -0.5, -10.0), Vec3::new(10.0, 0.0, 10.0)),
+            penetration_resistance: 1.0,
+            surface_kind: 0,
+        }];
+        for s in 0..4 {
+            let y1 = (s + 1) as f32 * 0.30;
+            let za = 1.0 + s as f32 * 0.50;
+            let zb = 1.0 + (s + 1) as f32 * 0.50 + 0.04;
+            boxes.push(StaticColliderBox {
+                aabb: Aabb::new(Vec3::new(-3.0, 0.0, za), Vec3::new(3.0, y1, zb)),
+                penetration_resistance: 1.0,
+                surface_kind: 0,
+            });
+        }
+        boxes.push(StaticColliderBox {
+            aabb: Aabb::new(Vec3::new(-3.0, 0.0, 3.0), Vec3::new(3.0, 1.2, 8.0)),
+            penetration_resistance: 1.0,
+            surface_kind: 0,
+        });
+
+        let mut cap = CharacterCapsule::new(Vec3::new(0.0, 0.0, 0.0), CharacterConfig::default());
+        cap.grounded = true;
+        let dt = 1.0 / 240.0;
+        for _ in 0..360 {
+            cap.velocity.z = 3.5;
+            cap.velocity.y -= 18.5 * dt;
+            cap.move_and_slide(dt, &boxes);
+        }
+        assert!(
+            cap.feet_pos.z > 3.5 && (cap.feet_pos.y - 1.2).abs() < 0.03,
+            "failed to climb stairs: pos={:?} grounded={}",
+            cap.feet_pos,
+            cap.grounded
+        );
+    }
 }
