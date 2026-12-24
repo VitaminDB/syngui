@@ -320,8 +320,15 @@ impl Engine3dRenderer {
             cache: None,
         });
 
-        let mut vis_pass = VisBufferPass::new(device);
-        vis_pass.rebind(device, &scene_buffers.inst_buf, &scene_buffers.hw_rt.rt_pos_buf);
+        let mut vis_pass = VisBufferPass::new(device, scene_buffers.hw_tmu.bgl.as_ref());
+        vis_pass.rebind(
+            device,
+            &scene_buffers.inst_buf,
+            &scene_buffers.hw_rt.rt_pos_buf,
+            &scene_buffers.tri_buf,
+            &scene_buffers.mat_buf,
+            &scene_buffers.tex_meta_buf,
+        );
 
         let dn_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("e3d_denoise"),
@@ -708,6 +715,9 @@ impl Engine3dRenderer {
                 &gpu.device,
                 &self.scene_buffers.inst_buf,
                 &self.scene_buffers.hw_rt.rt_pos_buf,
+                &self.scene_buffers.tri_buf,
+                &self.scene_buffers.mat_buf,
+                &self.scene_buffers.tex_meta_buf,
             );
         }
         if rebind || self.uploaded_skin_rev != meshes.skin_revision {
@@ -800,7 +810,8 @@ impl Engine3dRenderer {
             && !is_diag
             && self.split_screen_x.is_none()
             && self.quality.spp_per_frame <= 1
-            && !self.scene_buffers.draw_spans.is_empty();
+            && (!self.scene_buffers.draw_spans.is_empty()
+                || !self.scene_buffers.cutout_draw_spans.is_empty());
         let vis_buf_bit = if use_vis_buf { 0x4000_0000u32 } else { 0u32 };
         let opaque_shadow_bit = if !self.scene_buffers.has_transmissive {
             0x8000_0000u32
@@ -928,6 +939,8 @@ impl Engine3dRenderer {
                 &t.depth_view,
                 &vis_cam,
                 &self.scene_buffers.draw_spans,
+                &self.scene_buffers.cutout_draw_spans,
+                self.scene_buffers.hw_tmu.bg.as_ref(),
             );
         }
 

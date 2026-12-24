@@ -132,6 +132,7 @@ impl HwRtScene {
         blas_cache: &[(u64, Blas)],
         blas_offsets: &[(u32, u32, Aabb)],
         all_tris: &[GpuTriangle],
+        alpha_meshes: &[bool],
     ) -> bool {
         if !self.enabled {
             return false;
@@ -168,12 +169,18 @@ impl HwRtScene {
                 self.blases.push(None);
                 continue;
             }
+            let is_cutout = alpha_meshes.get(i).copied().unwrap_or(false);
+            let geom_flags = if is_cutout {
+                wgpu::AccelerationStructureGeometryFlags::empty()
+            } else {
+                wgpu::AccelerationStructureGeometryFlags::OPAQUE
+            };
             let size_desc = wgpu::BlasTriangleGeometrySizeDescriptor {
                 vertex_format: wgpu::VertexFormat::Float32x3,
                 vertex_count: tri_count * 3,
                 index_format: None,
                 index_count: None,
-                flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+                flags: geom_flags,
             };
             let is_skinned = mesh.skin.is_some();
             let flags = if is_skinned {

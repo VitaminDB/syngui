@@ -364,6 +364,13 @@ fn eval_direct_lights(
                 let bsdf = eval_openpbr_bsdf(mat, hit.normal, wo, wi);
                 direct += bsdf * eval_sun_radiance() * vis * ndotl;
             }
+        } else if mat.subsurface_radius_weight.w > 0.08 {
+            let back_orig = hit.pos - hit.geo_normal * 2.5e-3;
+            let vis = trace_shadow_transmittance(back_orig, wi, 1e6, side_mask);
+            if max(vis.x, max(vis.y, vis.z)) > 1e-4 {
+                let sss_tint = mat.base_color_metallic.xyz * vec3<f32>(1.18, 1.24, 0.72);
+                direct += sss_tint * INV_PI * eval_sun_radiance() * vis * (-ndotl) * mat.subsurface_radius_weight.w * 0.55;
+            }
         }
     }
 

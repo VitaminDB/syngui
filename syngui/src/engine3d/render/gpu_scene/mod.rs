@@ -83,6 +83,7 @@ pub struct GpuSceneBuffers {
     pub hw_rt: hw_rt::HwRtScene,
     pub hw_tmu: tmu::HwTmuPool,
     pub draw_spans: Vec<(u32, u32)>,
+    pub cutout_draw_spans: Vec<(u32, u32)>,
     pub tlas_node_count: u32,
     pub instance_count: u32,
     pub triangle_count: u32,
@@ -242,6 +243,7 @@ impl GpuSceneBuffers {
             hw_rt: hw_rt::HwRtScene::new(device),
             hw_tmu: tmu::HwTmuPool::new(device),
             draw_spans: Vec::new(),
+            cutout_draw_spans: Vec::new(),
             tlas_node_count: 0,
             instance_count: 0,
             triangle_count: 0,
@@ -519,6 +521,17 @@ impl GpuSceneBuffers {
                 );
                 rebind |=
                     upload_slice_inplace(device, queue, &mut self.tri_buf, "e3d_tri", &all_tris);
+                let mut alpha_meshes = vec![false; meshes.meshes.len()];
+                for (_, mi) in scene.components.meshes.iter() {
+                    let mid = mi.material.0 as usize;
+                    if let Some(mat) = scene.materials.get(mid) {
+                        if mat.optical.alpha_cutoff > 0.001 {
+                            if let Some(slot) = alpha_meshes.get_mut(mi.mesh.0 as usize) {
+                                *slot = true;
+                            }
+                        }
+                    }
+                }
                 rebind |= self.hw_rt.sync_meshes(
                     device,
                     queue,
@@ -526,6 +539,7 @@ impl GpuSceneBuffers {
                     &self.blas_cache,
                     &self.blas_offsets,
                     &all_tris,
+                    &alpha_meshes,
                 );
             }
             self.uploaded_mesh_rev = meshes.revision;
@@ -539,6 +553,7 @@ impl GpuSceneBuffers {
         let mut inst_aabbs: Vec<Aabb> = Vec::new();
         let mut hw_inst_specs: Vec<(usize, [[f32; 4]; 4], u32, u8)> = Vec::new();
         self.draw_spans.clear();
+        self.cutout_draw_spans.clear();
         let mut next_models = std::collections::HashMap::with_capacity(self.last_models.len().max(64));
         for (entity, mi) in scene.components.meshes.iter() {
             if !mi.visible {
@@ -592,8 +607,17 @@ impl GpuSceneBuffers {
                     2 => 0x02u8,
                     _ => 0xFFu8,
                 };
+                let mat_idx = mi.material.0.min(scene.materials.len().saturating_sub(1) as u32) as usize;
+                let is_cutout = scene
+                    .materials
+                    .get(mat_idx)
+                    .is_some_and(|m| m.optical.alpha_cutoff > 0.001);
                 hw_inst_specs.push((mi.mesh.0 as usize, model.cols, inst_idx, mask));
-                self.draw_spans.push((inst_idx, tri_count));
+                if is_cutout {
+                    self.cutout_draw_spans.push((inst_idx, tri_count));
+                } else {
+                    self.draw_spans.push((inst_idx, tri_count));
+                }
             }
             instances.push(GpuInstance {
                 inv_model: inv_model.cols,

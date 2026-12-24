@@ -35,6 +35,7 @@ pub struct OpticalMaterial {
     pub ao_tex: i32,
     pub height_tex: i32,
     pub height_scale: f32,
+    pub alpha_cutoff: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,6 +99,7 @@ impl Default for OpticalMaterial {
             ao_tex: -1,
             height_tex: -1,
             height_scale: 0.025,
+            alpha_cutoff: 0.0,
         }
     }
 }
@@ -180,7 +182,12 @@ impl From<&OpticalMaterial> for GpuMaterial {
             ],
             tex_indices: [m.albedo_tex, m.normal_tex, m.roughness_metallic_tex, m.emission_tex],
             tex_indices2: [m.ao_tex, m.height_tex, -1, -1],
-            extra_params: [m.height_scale.clamp(0.0, 0.25), 0.0, 0.0, 0.0],
+            extra_params: [
+                m.height_scale.clamp(0.0, 0.25),
+                m.alpha_cutoff.clamp(0.0, 0.99),
+                0.0,
+                0.0,
+            ],
         }
     }
 }

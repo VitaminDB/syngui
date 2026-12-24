@@ -21,15 +21,32 @@ fn trace_scene_raw(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any
         return hit;
     }
 
-    let flags = select(
-        RAY_FLAG_FORCE_OPAQUE,
-        RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT,
-        any_hit,
-    );
+    let flags = select(0u, RAY_FLAG_TERMINATE_ON_FIRST_HIT, any_hit);
     let mask = select(0xFFu, side_mask, side_mask != 0u);
     var rq: ray_query;
     rayQueryInitialize(&rq, hw_tlas, RayDesc(flags, mask, EPS, t_max, ro, rd));
-    rayQueryProceed(&rq);
+    while rayQueryProceed(&rq) {
+        let cand = rayQueryGetCandidateIntersection(&rq);
+        if cand.kind == RAY_QUERY_INTERSECTION_TRIANGLE {
+            let cii = cand.instance_custom_data;
+            let cinst = instances[cii];
+            let cmat = materials[cinst.material_id];
+            let cutoff = cmat.extra_params.y;
+            if cutoff <= 0.0
+                || sample_cutout_alpha(
+                    cmat.tex_indices.x,
+                    cinst.blas_tri_offset + cand.primitive_index,
+                    cand.barycentrics.x,
+                    cand.barycentrics.y,
+                ) >= cutoff
+            {
+                rayQueryConfirmIntersection(&rq);
+                if any_hit {
+                    rayQueryTerminate(&rq);
+                }
+            }
+        }
+    }
     let isect = rayQueryGetCommittedIntersection(&rq);
     if isect.kind == RAY_QUERY_INTERSECTION_TRIANGLE {
         let ii = isect.instance_custom_data;
@@ -55,7 +72,7 @@ fn trace_shadow_any(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, side_mask: u32) ->
         &rq,
         hw_tlas,
         RayDesc(
-            RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT,
+            RAY_FLAG_TERMINATE_ON_FIRST_HIT,
             mask,
             EPS,
             t_max,
@@ -63,7 +80,26 @@ fn trace_shadow_any(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, side_mask: u32) ->
             rd,
         ),
     );
-    rayQueryProceed(&rq);
+    while rayQueryProceed(&rq) {
+        let cand = rayQueryGetCandidateIntersection(&rq);
+        if cand.kind == RAY_QUERY_INTERSECTION_TRIANGLE {
+            let cii = cand.instance_custom_data;
+            let cinst = instances[cii];
+            let cmat = materials[cinst.material_id];
+            let cutoff = cmat.extra_params.y;
+            if cutoff <= 0.0
+                || sample_cutout_alpha(
+                    cmat.tex_indices.x,
+                    cinst.blas_tri_offset + cand.primitive_index,
+                    cand.barycentrics.x,
+                    cand.barycentrics.y,
+                ) >= cutoff
+            {
+                rayQueryConfirmIntersection(&rq);
+                rayQueryTerminate(&rq);
+            }
+        }
+    }
     return rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
 }
 "#;
@@ -707,6 +743,33 @@ fn sample_tex_level_sw(tinfo: TextureMeta, uv: vec2<f32>, level: u32, is_srgb: b
     return mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
 }
 
+fn sample_cutout_alpha(tex_idx: i32, tri_idx: u32, bu: f32, bv: f32) -> f32 {
+    if tex_idx < 0 {
+        return 1.0;
+    }
+    let tinfo = tex_meta[u32(tex_idx)];
+    if tinfo.width == 0u || tinfo.height == 0u {
+        return 1.0;
+    }
+    let tri = triangles[tri_idx];
+    let bw = max(1.0 - bu - bv, 0.0);
+    let uv = tri.uv0_uv1.xy * bw + tri.uv0_uv1.zw * bu + tri.uv2_mat.xy * bv;
+    let repeat = (tinfo.flags & 1u) != 0u;
+    let w = tinfo.width;
+    let h = tinfo.height;
+    var x0: u32;
+    var y0: u32;
+    if repeat {
+        x0 = u32(floor(fract(uv.x) * f32(w))) % w;
+        y0 = u32(floor(fract(uv.y) * f32(h))) % h;
+    } else {
+        x0 = min(u32(floor(clamp(uv.x, 0.0, 1.0) * f32(max(w, 1u) - 1u))), w - 1u);
+        y0 = min(u32(floor(clamp(uv.y, 0.0, 1.0) * f32(max(h, 1u) - 1u))), h - 1u);
+    }
+    let p = tex_data[tinfo.offset + y0 * w + x0];
+    return f32((p >> 24u) & 255u) * (1.0 / 255.0);
+}
+
 fn sample_tex_trilinear(tex_idx: i32, uv: vec2<f32>, lod_in: f32, is_srgb: bool) -> vec3<f32> {
     if tex_idx < 0 {
         return vec3<f32>(1.0);
@@ -807,6 +870,28 @@ fn resolve_vis_hit(gid: vec2<u32>, ro: vec3<f32>, rd: vec3<f32>) -> HitInfo {
 
 fn srgb_to_lin_ch(c: f32) -> f32 {
     return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+}
+
+fn sample_cutout_alpha(tex_idx: i32, tri_idx: u32, bu: f32, bv: f32) -> f32 {
+    if tex_idx < 0 {
+        return 1.0;
+    }
+    let idx = u32(tex_idx);
+    if idx >= 256u {
+        return 1.0;
+    }
+    let tinfo = tex_meta[idx];
+    if tinfo.width == 0u || tinfo.height == 0u {
+        return 1.0;
+    }
+    let tri = triangles[tri_idx];
+    let bw = max(1.0 - bu - bv, 0.0);
+    let uv = tri.uv0_uv1.xy * bw + tri.uv0_uv1.zw * bu + tri.uv2_mat.xy * bv;
+    let repeat = (tinfo.flags & 1u) != 0u;
+    if repeat {
+        return textureSampleLevel(tmu_textures[idx], tmu_sampler_repeat, uv, 0.0).w;
+    }
+    return textureSampleLevel(tmu_textures[idx], tmu_sampler_clamp, uv, 0.0).w;
 }
 
 fn srgb_to_lin_rgb(c: vec3<f32>) -> vec3<f32> {
