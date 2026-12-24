@@ -1,7 +1,7 @@
 use super::storage::{ComponentStorage, EntityAllocator, EntityId};
 use super::transform::Transform3D;
 use crate::engine3d::camera::Camera3D;
-use crate::engine3d::materials::{Material3D, Texture3D};
+use crate::engine3d::materials::{Material3D, Texture3D, TextureFormat3D};
 use crate::engine3d::math::{DVec3, Vec3};
 use crate::engine3d::render::{Decal3D, ParticleSpawn};
 use compact_str::CompactString;
@@ -107,6 +107,7 @@ pub struct Scene3D {
     pub components: EntityComponents,
     pub materials: Vec<Material3D>,
     pub textures: Vec<Texture3D>,
+    pub texture_formats: Vec<(TextureFormat3D, u32)>,
     pub texture_revision: u64,
     pub dirty_textures: Vec<usize>,
     pub decals: Vec<Decal3D>,
@@ -134,6 +135,7 @@ impl Scene3D {
             components: EntityComponents::default(),
             materials: vec![Material3D::default()],
             textures: Vec::new(),
+            texture_formats: Vec::new(),
             texture_revision: 1,
             dirty_textures: Vec::new(),
             decals: Vec::new(),
@@ -194,6 +196,7 @@ impl Scene3D {
             rgba,
             repeat: false,
         });
+        self.texture_formats.push((TextureFormat3D::Rgba8Unorm, 0));
         self.dirty_textures.clear();
         self.texture_revision = self.texture_revision.wrapping_add(1);
         self.bump_revision();
@@ -208,6 +211,30 @@ impl Scene3D {
             rgba,
             repeat: true,
         });
+        self.texture_formats.push((TextureFormat3D::Rgba8Unorm, 0));
+        self.dirty_textures.clear();
+        self.texture_revision = self.texture_revision.wrapping_add(1);
+        self.bump_revision();
+        idx
+    }
+
+    pub fn add_bc_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        mip_count: u32,
+        format: TextureFormat3D,
+        data: Vec<u8>,
+        repeat: bool,
+    ) -> i32 {
+        let idx = self.textures.len() as i32;
+        self.textures.push(Texture3D {
+            width,
+            height,
+            rgba: data,
+            repeat,
+        });
+        self.texture_formats.push((format, mip_count));
         self.dirty_textures.clear();
         self.texture_revision = self.texture_revision.wrapping_add(1);
         self.bump_revision();

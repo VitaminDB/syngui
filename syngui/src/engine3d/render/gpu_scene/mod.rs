@@ -1,3 +1,4 @@
+pub mod bc_compress;
 pub mod hw_rt;
 pub mod tmu;
 
@@ -5,7 +6,7 @@ use crate::engine3d::geometry::{
     apply_vertex_colors_to_blas, build_blas_flat, build_blas_sah, build_tlas_sah,
     bvh::transform_aabb, refit_blas, Blas, GpuBvhNode, GpuInstance, GpuTriangle, MeshLibrary,
 };
-use crate::engine3d::materials::{GpuMaterial, GpuTextureMeta};
+use crate::engine3d::materials::{GpuMaterial, GpuTextureMeta, TextureFormat3D};
 use crate::engine3d::math::{Aabb, DVec3, Mat4, Vec3};
 use crate::engine3d::render::decals::GpuDecal;
 use crate::engine3d::scene::{LightKind, Scene3D};
@@ -346,8 +347,29 @@ impl GpuSceneBuffers {
                 } else {
                     Vec::new()
                 };
-                for tex in &scene.textures {
+                for (ti, tex) in scene.textures.iter().enumerate() {
+                    let (fmt, bc_mips) = scene
+                        .texture_formats
+                        .get(ti)
+                        .copied()
+                        .unwrap_or((TextureFormat3D::Rgba8Unorm, 0));
                     let offset = pixels.len() as u32;
+                    if fmt != TextureFormat3D::Rgba8Unorm && tex.width > 0 && tex.height > 0 && !tex.rgba.is_empty() {
+                        let mc = bc_mips.max(1);
+                        let bc5_flag = if fmt == TextureFormat3D::Bc5RgUnorm { 4u32 } else { 0u32 };
+                        let flags = (if tex.repeat { 1u32 } else { 0u32 }) | bc5_flag | ((mc & 0xFF) << 8);
+                        metas.push(GpuTextureMeta {
+                            width: tex.width,
+                            height: tex.height,
+                            offset,
+                            flags,
+                        });
+                        self.tex_layout.push((tex.width, tex.height, offset, 0));
+                        if self.hw_tmu.enabled {
+                            tmu_pyramids.push((Vec::new(), mc));
+                        }
+                        continue;
+                    }
                     let (pyr, mip_count) = build_mip_pyramid_u32(tex.width, tex.height, &tex.rgba);
                     if !pyr.is_empty() {
                         let pyr_len = pyr.len() as u32;
@@ -372,8 +394,13 @@ impl GpuSceneBuffers {
                     }
                 }
                 if self.hw_tmu.enabled {
-                    self.hw_tmu
-                        .sync_all(device, queue, &scene.textures, &tmu_pyramids);
+                    self.hw_tmu.sync_all(
+                        device,
+                        queue,
+                        &scene.textures,
+                        &scene.texture_formats,
+                        &tmu_pyramids,
+                    );
                 }
                 rebind |= upload_slice_inplace(
                     device,

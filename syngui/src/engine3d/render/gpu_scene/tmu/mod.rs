@@ -1,3 +1,5 @@
+use crate::engine3d::materials::TextureFormat3D;
+use crate::engine3d::render::gpu_scene::bc_compress::bc_mip_level_bytes;
 use crate::engine3d::Texture3D;
 use std::num::NonZeroU32;
 
@@ -29,12 +31,17 @@ fn max_mip_levels(width: u32, height: u32) -> u32 {
     32 - m.leading_zeros()
 }
 
-fn mip_offset_u32(width: u32, height: u32, skip_mips: u32) -> (usize, u32, u32) {
+fn mip_offset(
+    width: u32,
+    height: u32,
+    skip_mips: u32,
+    level_size: impl Fn(u32, u32) -> usize,
+) -> (usize, u32, u32) {
     let mut cur_w = width.max(1);
     let mut cur_h = height.max(1);
     let mut off = 0usize;
     for _ in 0..skip_mips {
-        off += (cur_w as usize) * (cur_h as usize);
+        off += level_size(cur_w, cur_h);
         cur_w = (cur_w >> 1).max(1);
         cur_h = (cur_h >> 1).max(1);
     }
@@ -93,7 +100,7 @@ fn upload_mip_chain_from(
     skip_mips: u32,
     mip_count: u32,
 ) {
-    let (mut off, mut cur_w, mut cur_h) = mip_offset_u32(width, height, skip_mips);
+    let (mut off, mut cur_w, mut cur_h) = mip_offset(width, height, skip_mips, |w, h| (w as usize) * (h as usize));
     for mip in 0..mip_count {
         let count = (cur_w as usize) * (cur_h as usize);
         if off + count > pyr.len() {
@@ -136,7 +143,7 @@ fn create_tmu_texture_checked(
     let max_dim = device.limits().max_texture_dimension_2d.max(1);
     let total_mips = mip_count.max(1).min(max_mip_levels(width, height));
     for skip in 0..total_mips {
-        let (off, cur_w, cur_h) = mip_offset_u32(width, height, skip);
+        let (off, cur_w, cur_h) = mip_offset(width, height, skip, |w, h| (w as usize) * (h as usize));
         if cur_w > max_dim || cur_h > max_dim {
             continue;
         }
@@ -172,6 +179,122 @@ fn create_tmu_texture_checked(
             let bad = pollster::block_on(scope_v.pop());
             if let Some(err) = oom.or(bad) {
                 log::warn!("e3d_tmu_tex {}x{} (skip {}): {}", cur_w, cur_h, skip, err);
+                continue;
+            }
+        }
+        return Some((
+            tex,
+            view,
+            TmuSlotMeta {
+                skip_mips: skip,
+                width: cur_w,
+                height: cur_h,
+                mip_count: sub_mips,
+                is_dummy: false,
+            },
+        ));
+    }
+    None
+}
+
+fn upload_bc_mip_chain_from(
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    bc_bytes: &[u8],
+    skip_mips: u32,
+    mip_count: u32,
+) {
+    let (mut off, mut cur_w, mut cur_h) = mip_offset(width, height, skip_mips, bc_mip_level_bytes);
+    for mip in 0..mip_count {
+        let bx = cur_w.div_ceil(4).max(1);
+        let by = cur_h.div_ceil(4).max(1);
+        let sz = (bx as usize) * (by as usize) * 16;
+        if off + sz > bc_bytes.len() {
+            break;
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: tex,
+                mip_level: mip,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &bc_bytes[off..off + sz],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bx * 16),
+                rows_per_image: Some(by),
+            },
+            wgpu::Extent3d {
+                width: bx * 4,
+                height: by * 4,
+                depth_or_array_layers: 1,
+            },
+        );
+        off += sz;
+        cur_w = (cur_w >> 1).max(1);
+        cur_h = (cur_h >> 1).max(1);
+    }
+}
+
+fn create_tmu_bc_texture_checked(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    width: u32,
+    height: u32,
+    bc_bytes: &[u8],
+    mip_count: u32,
+    format: TextureFormat3D,
+) -> Option<(wgpu::Texture, wgpu::TextureView, TmuSlotMeta)> {
+    if !device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
+        return None;
+    }
+    let wgpu_fmt = match format {
+        TextureFormat3D::Bc7RgbaUnorm => wgpu::TextureFormat::Bc7RgbaUnorm,
+        TextureFormat3D::Bc5RgUnorm => wgpu::TextureFormat::Bc5RgUnorm,
+        TextureFormat3D::Rgba8Unorm => return None,
+    };
+    let max_dim = device.limits().max_texture_dimension_2d.max(1);
+    let total_mips = mip_count.max(1).min(max_mip_levels(width, height));
+    for skip in 0..total_mips {
+        let (off, cur_w, cur_h) = mip_offset(width, height, skip, bc_mip_level_bytes);
+        if cur_w > max_dim || cur_h > max_dim || (cur_w % 4) != 0 || (cur_h % 4) != 0 {
+            continue;
+        }
+        if off + bc_mip_level_bytes(cur_w, cur_h) > bc_bytes.len() {
+            break;
+        }
+        let sub_mips = (total_mips - skip).min(max_mip_levels(cur_w, cur_h)).max(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        let scope_v = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        #[cfg(not(target_arch = "wasm32"))]
+        let scope_oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("e3d_tmu_bc_tex"),
+            size: wgpu::Extent3d {
+                width: cur_w,
+                height: cur_h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: sub_mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu_fmt,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        upload_bc_mip_chain_from(queue, &tex, width, height, bc_bytes, skip, sub_mips);
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let oom = pollster::block_on(scope_oom.pop());
+            let bad = pollster::block_on(scope_v.pop());
+            if let Some(err) = oom.or(bad) {
+                log::warn!("e3d_tmu_bc_tex {}x{} (skip {}): {}", cur_w, cur_h, skip, err);
                 continue;
             }
         }
@@ -312,6 +435,7 @@ impl HwTmuPool {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scene_textures: &[Texture3D],
+        formats: &[(TextureFormat3D, u32)],
         pyramids: &[(Vec<u32>, u32)],
     ) {
         if !self.enabled {
@@ -327,6 +451,17 @@ impl HwTmuPool {
 
         for i in 0..count {
             let t = &scene_textures[i];
+            let (fmt, bc_mips) = formats.get(i).copied().unwrap_or((TextureFormat3D::Rgba8Unorm, 0));
+            if fmt != TextureFormat3D::Rgba8Unorm && t.width > 0 && t.height > 0 && !t.rgba.is_empty() {
+                if let Some((tex, view, meta)) = create_tmu_bc_texture_checked(
+                    device, queue, t.width, t.height, &t.rgba, bc_mips, fmt,
+                ) {
+                    self.textures.push(tex);
+                    self.views.push(view);
+                    self.metas.push(meta);
+                    continue;
+                }
+            }
             let (pyr, mip_count) = &pyramids[i];
             if t.width > 0 && t.height > 0 && !pyr.is_empty() {
                 if let Some((tex, view, meta)) =
@@ -370,7 +505,7 @@ impl HwTmuPool {
         if meta.is_dummy {
             return;
         }
-        let (_, expected_w, expected_h) = mip_offset_u32(width, height, meta.skip_mips);
+        let (_, expected_w, expected_h) = mip_offset(width, height, meta.skip_mips, |w, h| (w as usize) * (h as usize));
         if expected_w != meta.width || expected_h != meta.height {
             return;
         }

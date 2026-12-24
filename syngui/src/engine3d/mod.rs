@@ -21,7 +21,8 @@ pub use geometry::{
     decimate_watertight, decimate_with_options, decimate_with_report, DecimateOptions,
     DecimateReport, DecimateStageStats, Mesh3D, MeshLibrary, TetMesh, Vertex3D,
 };
-pub use materials::{Material3D, OpticalMaterial, PhysicalMaterial, Texture3D};
+pub use materials::{Material3D, OpticalMaterial, PhysicalMaterial, Texture3D, TextureFormat3D};
+pub use render::gpu_scene::bc_compress::{bc_mip_level_bytes, bc_mipchain_bytes, GpuBcCompressor};
 pub use math::{DMat3, DQuat, DVec3, Mat3, Mat4, Quat, Ray, Vec2, Vec3, Vec4};
 pub use physics::cloth::ClothSim;
 pub use physics::fem::FemSoftBody;

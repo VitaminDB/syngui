@@ -37,6 +37,14 @@ pub struct OpticalMaterial {
     pub height_scale: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextureFormat3D {
+    #[default]
+    Rgba8Unorm,
+    Bc7RgbaUnorm,
+    Bc5RgUnorm,
+}
+
 #[derive(Clone, Debug)]
 pub struct Texture3D {
     pub width: u32,

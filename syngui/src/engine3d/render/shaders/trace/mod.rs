@@ -153,7 +153,11 @@ fn apply_surface_normal(hit: HitInfo, mat: Material, uv: vec2<f32>, rd: vec3<f32
     let b = normalize(cross(n, t)) * hit.tangent.w;
     if mat.tex_indices.y >= 0 {
         let nm_raw = sample_tex_aniso(mat.tex_indices.y, uv, hit, rd, cone_rad, false) * 2.0 - vec3<f32>(1.0);
-        let nm = vec3<f32>(nm_raw.x, nm_raw.y, max(nm_raw.z, 0.15));
+        let is_bc5 = (tex_meta[u32(mat.tex_indices.y)].flags & 4u) != 0u;
+        let nx = nm_raw.x;
+        let ny = nm_raw.y;
+        let nz = select(max(nm_raw.z, 0.15), sqrt(max(1.0 - nx * nx - ny * ny, 0.02)), is_bc5);
+        let nm = vec3<f32>(nx, ny, nz);
         n = normalize(t * nm.x + b * nm.y + n * nm.z);
     } else if mat.tex_indices2.y >= 0 && mat.extra_params.x > 1e-5 && hit.t < 45.0 {
         let h_tex = mat.tex_indices2.y;
