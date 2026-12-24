@@ -209,6 +209,8 @@ pub fn sh(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+const OWN_GIT: &str = "git+https://github.com/VitaminDB/";
+
 /// Свои фреймворки (git-зависимости с `github.com/VitaminDB/`: syngui, synaptix…) всегда берутся
 /// последними: `Cargo.lock` закрепляет коммит git-зависимости и сам его не двигает, поэтому перед
 /// сборкой — `cargo update <их крейты>`. Отключить: `SYNGUI_NO_UPDATE=1`. Нет сети — предупреждение,
@@ -243,9 +245,46 @@ pub fn update_own_deps(manifest: Option<&Path>) {
     let mut c = Command::new("cargo");
     c.arg("update").arg("--manifest-path").arg(&ws_manifest).args(&names);
     match c.status() {
-        Ok(s) if s.success() => {}
+        Ok(s) if s.success() => keep_other_versions(&ws_manifest, &root.join("Cargo.lock"), &lock),
         _ => warn("cargo update не удался (нет сети?) — сборка с закреплёнными в Cargo.lock коммитами"),
     }
+}
+
+/// `cargo update <свой крейт>` заодно пересматривает зависимости, которым годятся две версии из
+/// `Cargo.lock` (windows-sys 0.60 и 0.61), и при каждом запуске переключает их туда-обратно. Поэтому
+/// берётся прежний файл, в нём сдвигаются только коммиты своих фреймворков, остальное дорешивает cargo.
+fn keep_other_versions(ws_manifest: &Path, path: &Path, before: &str) {
+    let Ok(after) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let moved = with_own_commits(before, &after);
+    if moved == after || std::fs::write(path, &moved).is_err() {
+        return;
+    }
+    let mut c = Command::new("cargo");
+    c.args(["metadata", "--format-version", "1", "--manifest-path"]).arg(ws_manifest);
+    c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let solved = moved == before || c.status().is_ok_and(|s| s.success());
+    let kept = std::fs::read_to_string(path).is_ok_and(|now| own_commits(&now) == own_commits(&after));
+    if !(solved && kept) {
+        let _ = std::fs::write(path, &after);
+    }
+}
+
+/// Источники своих фреймворков в `Cargo.lock`: адрес без коммита → коммит.
+fn own_commits(lock: &str) -> std::collections::BTreeMap<&str, &str> {
+    lock.lines()
+        .filter_map(|l| l.strip_prefix("source = \"")?.strip_suffix('"')?.split_once('#'))
+        .filter(|(url, _)| url.starts_with(OWN_GIT))
+        .collect()
+}
+
+fn with_own_commits(before: &str, after: &str) -> String {
+    let new = own_commits(after);
+    own_commits(before).iter().fold(before.to_string(), |text, (url, old)| match new.get(url) {
+        Some(rev) => text.replace(&format!("{url}#{old}"), &format!("{url}#{rev}")),
+        None => text,
+    })
 }
 
 /// Имена крейтов из `Cargo.lock`, взятых из git-репозиториев `github.com/VitaminDB/`.
@@ -262,7 +301,7 @@ fn own_git_crates(lock: &str) -> Vec<String> {
         let (Some(name), Some(src)) = (field("name"), field("source")) else {
             continue;
         };
-        if src.starts_with("git+https://github.com/VitaminDB/") && !names.contains(&name) {
+        if src.starts_with(OWN_GIT) && !names.contains(&name) {
             names.push(name);
         }
     }
@@ -271,6 +310,16 @@ fn own_git_crates(lock: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_own_commits_move_in_the_lock() {
+        let lock = |rev: &str, win: &str| {
+            format!("name = \"syngui\"\nsource = \"git+https://github.com/VitaminDB/syngui?branch=master#{rev}\"\nname = \"errno\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n \"windows-sys {win}\",\n")
+        };
+        let moved = super::with_own_commits(&lock("aaa", "0.61.2"), &lock("bbb", "0.60.2"));
+        assert_eq!(moved, lock("bbb", "0.61.2"));
+        assert_eq!(super::with_own_commits(&moved, &lock("bbb", "0.60.2")), moved);
+    }
+
     #[test]
     fn own_git_crates_only_vitamindb_git() {
         let lock = r#"

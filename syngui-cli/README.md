@@ -49,7 +49,7 @@ syngui init                            # заготовка [package.metadata.sy
 
 Свои фреймворки всегда последние: перед `build`, `package`, `run` (кроме `--no-build`) и `release --apply|--publish`
 утилита делает `cargo update` для git-зависимостей с `github.com/VitaminDB/` (syngui, synaptix…) —
-`Cargo.lock` сам закреплённый коммит не двигает. Отключить: `SYNGUI_NO_UPDATE=1`; нет сети — сборка с прежними коммитами.
+`Cargo.lock` сам закреплённый коммит не двигает. Версии остальных зависимостей при этом не меняются. Отключить: `SYNGUI_NO_UPDATE=1`; нет сети — сборка с прежними коммитами.
 
 После каждой упаковки в `target/syngui/dist/` обновляется общий `SHA256SUMS`.
 
