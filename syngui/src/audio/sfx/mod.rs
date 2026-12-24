@@ -122,18 +122,37 @@ pub fn load(path: impl AsRef<Path>) -> Result<Sound, AudioError> {
 
 struct Voice {
     pcm: Arc<[f32]>,
-    pos: usize,
+    frames: usize,
+    pos: f64,
+    step: f64,
     gain_l: f32,
     gain_r: f32,
+    lpf_alpha: f32,
+    lpf_l: f32,
+    lpf_r: f32,
+}
+
+struct LoopVoice {
+    id: u32,
+    sound_ptr: usize,
+    pcm: Arc<[f32]>,
+    frames: usize,
+    pos: usize,
+    cur_l: f32,
+    cur_r: f32,
+    target_l: f32,
+    target_r: f32,
+    stopping: bool,
 }
 
 struct Mixer {
     voices: Vec<Voice>,
+    loops: Vec<LoopVoice>,
     rate: u32,
     last_active: Instant,
 }
 
-const MAX_VOICES: usize = 32;
+const MAX_VOICES: usize = 64;
 const IDLE_CLOSE: Duration = Duration::from_secs(4);
 
 fn mixer() -> &'static Arc<Mutex<Mixer>> {
@@ -141,54 +160,132 @@ fn mixer() -> &'static Arc<Mutex<Mixer>> {
     M.get_or_init(|| {
         Arc::new(Mutex::new(Mixer {
             voices: Vec::new(),
+            loops: Vec::new(),
             rate: 0,
             last_active: Instant::now(),
         }))
     })
 }
 
-pub fn play(sound: &Sound, volume: f32) {
-    play_panned(sound, volume, volume);
-}
-
-pub fn play_panned(sound: &Sound, gain_l: f32, gain_r: f32) {
-    if gain_l <= 0.0 && gain_r <= 0.0 {
-        return;
-    }
+fn ensure_stream_rate() -> Option<u32> {
     let m = mixer();
     let rate = {
-        let mut g = match m.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
+        let mut g = m.lock().ok()?;
         g.last_active = Instant::now();
         g.rate
     };
-    let rate = if rate == 0 {
-        static OPENING: Mutex<()> = Mutex::new(());
-        let _g = OPENING.lock();
-        match m.lock().map(|g| g.rate).unwrap_or(0) {
-            0 => match open_stream() {
-                Some(r) => r,
-                None => return,
-            },
-            r => r,
-        }
-    } else {
-        rate
+    if rate != 0 {
+        return Some(rate);
+    }
+    static OPENING: Mutex<()> = Mutex::new(());
+    let _g = OPENING.lock();
+    match m.lock().map(|g| g.rate).unwrap_or(0) {
+        0 => open_stream(),
+        r => Some(r),
+    }
+}
+
+pub fn play(sound: &Sound, volume: f32) {
+    play_spatial(sound, volume, volume, 1.0, 0.0);
+}
+
+pub fn play_panned(sound: &Sound, gain_l: f32, gain_r: f32) {
+    play_spatial(sound, gain_l, gain_r, 1.0, 0.0);
+}
+
+pub fn play_spatial(sound: &Sound, gain_l: f32, gain_r: f32, pitch: f32, lpf_hz: f32) {
+    if gain_l <= 0.0 && gain_r <= 0.0 {
+        return;
+    }
+    let Some(rate) = ensure_stream_rate() else {
+        return;
     };
     let pcm = sound.resampled(rate);
-    if let Ok(mut g) = m.lock() {
+    let frames = pcm.len() / 2;
+    if frames == 0 {
+        return;
+    }
+    let lpf_alpha = if lpf_hz > 40.0 && lpf_hz < 18_000.0 {
+        let dt = 1.0 / rate.max(1) as f32;
+        let rc = 1.0 / (std::f32::consts::TAU * lpf_hz);
+        (dt / (rc + dt)).clamp(0.03, 1.0)
+    } else {
+        1.0
+    };
+    if let Ok(mut g) = mixer().lock() {
         if g.voices.len() >= MAX_VOICES {
             g.voices.remove(0);
         }
         g.voices.push(Voice {
             pcm,
-            pos: 0,
+            frames,
+            pos: 0.0,
+            step: (pitch as f64).clamp(0.45, 2.25),
             gain_l: gain_l.max(0.0),
             gain_r: gain_r.max(0.0),
+            lpf_alpha,
+            lpf_l: 0.0,
+            lpf_r: 0.0,
         });
         g.last_active = Instant::now();
+    }
+}
+
+pub fn play_loop(channel_id: u32, sound: &Sound, gain_l: f32, gain_r: f32) {
+    let Some(rate) = ensure_stream_rate() else {
+        return;
+    };
+    let sound_ptr = Arc::as_ptr(&sound.pcm) as *const f32 as usize;
+    if let Ok(mut g) = mixer().lock() {
+        if let Some(existing) = g.loops.iter_mut().find(|l| l.id == channel_id && l.sound_ptr == sound_ptr) {
+            existing.target_l = gain_l.max(0.0);
+            existing.target_r = gain_r.max(0.0);
+            existing.stopping = false;
+            g.last_active = Instant::now();
+            return;
+        }
+    }
+    let pcm = sound.resampled(rate);
+    let frames = pcm.len() / 2;
+    if frames == 0 {
+        return;
+    }
+    if let Ok(mut g) = mixer().lock() {
+        g.loops.retain(|l| l.id != channel_id);
+        g.loops.push(LoopVoice {
+            id: channel_id,
+            sound_ptr,
+            pcm,
+            frames,
+            pos: 0,
+            cur_l: 0.0,
+            cur_r: 0.0,
+            target_l: gain_l.max(0.0),
+            target_r: gain_r.max(0.0),
+            stopping: false,
+        });
+        g.last_active = Instant::now();
+    }
+}
+
+pub fn set_loop_gain(channel_id: u32, gain_l: f32, gain_r: f32) {
+    if let Ok(mut g) = mixer().lock() {
+        if let Some(lv) = g.loops.iter_mut().find(|l| l.id == channel_id) {
+            lv.target_l = gain_l.max(0.0);
+            lv.target_r = gain_r.max(0.0);
+            lv.stopping = false;
+            g.last_active = Instant::now();
+        }
+    }
+}
+
+pub fn stop_loop(channel_id: u32) {
+    if let Ok(mut g) = mixer().lock() {
+        for lv in g.loops.iter_mut().filter(|l| l.id == channel_id) {
+            lv.target_l = 0.0;
+            lv.target_r = 0.0;
+            lv.stopping = true;
+        }
     }
 }
 
@@ -207,17 +304,23 @@ fn open_stream() -> Option<u32> {
             let format = supported.sample_format();
             let config: cpal::StreamConfig = supported.into();
             let m = mixer().clone();
+            let ramp_step = 1.0 / (rate.max(1) as f32 * 0.45);
             let fill = move |out: &mut [f32]| {
                 out.iter_mut().for_each(|s| *s = 0.0);
                 let Ok(mut g) = m.try_lock() else { return };
                 let frames = out.len() / out_ch.max(1);
-                for v in g.voices.iter_mut() {
+                for lv in g.loops.iter_mut() {
+                    if lv.frames == 0 {
+                        continue;
+                    }
                     for f in 0..frames {
-                        let i = v.pos + f * 2;
-                        if i + 1 >= v.pcm.len() {
-                            break;
-                        }
-                        let (l, r) = (v.pcm[i] * v.gain_l, v.pcm[i + 1] * v.gain_r);
+                        let dl = lv.target_l - lv.cur_l;
+                        let dr = lv.target_r - lv.cur_r;
+                        lv.cur_l += dl.clamp(-ramp_step, ramp_step);
+                        lv.cur_r += dr.clamp(-ramp_step, ramp_step);
+                        let i = lv.pos * 2;
+                        let l = lv.pcm[i] * lv.cur_l;
+                        let r = lv.pcm[i + 1] * lv.cur_r;
                         match out_ch {
                             1 => out[f] += (l + r) * 0.5,
                             _ => {
@@ -225,14 +328,54 @@ fn open_stream() -> Option<u32> {
                                 out[f * out_ch + 1] += r;
                             }
                         }
+                        lv.pos += 1;
+                        if lv.pos >= lv.frames {
+                            lv.pos = 0;
+                        }
                     }
-                    v.pos += frames * 2;
                 }
-                g.voices.retain(|v| v.pos < v.pcm.len());
-                if !g.voices.is_empty() {
+                g.loops
+                    .retain(|lv| !(lv.stopping && lv.cur_l <= 1e-4 && lv.cur_r <= 1e-4));
+
+                for v in g.voices.iter_mut() {
+                    let max_pos = v.frames as f64;
+                    for f in 0..frames {
+                        if v.pos >= max_pos {
+                            break;
+                        }
+                        let j = v.pos as usize;
+                        let frac = (v.pos - j as f64) as f32;
+                        let i0 = j * 2;
+                        let i1 = ((j + 1).min(v.frames - 1)) * 2;
+                        let mut l = v.pcm[i0] + (v.pcm[i1] - v.pcm[i0]) * frac;
+                        let mut r = v.pcm[i0 + 1] + (v.pcm[i1 + 1] - v.pcm[i0 + 1]) * frac;
+                        if v.lpf_alpha < 0.999 {
+                            v.lpf_l += v.lpf_alpha * (l - v.lpf_l);
+                            v.lpf_r += v.lpf_alpha * (r - v.lpf_r);
+                            l = v.lpf_l;
+                            r = v.lpf_r;
+                        }
+                        l *= v.gain_l;
+                        r *= v.gain_r;
+                        match out_ch {
+                            1 => out[f] += (l + r) * 0.5,
+                            _ => {
+                                out[f * out_ch] += l;
+                                out[f * out_ch + 1] += r;
+                            }
+                        }
+                        v.pos += v.step;
+                    }
+                }
+                g.voices.retain(|v| v.pos < v.frames as f64);
+                if !g.voices.is_empty() || !g.loops.is_empty() {
                     g.last_active = Instant::now();
                 }
-                out.iter_mut().for_each(|s| *s = s.clamp(-1.0, 1.0));
+                for s in out.iter_mut() {
+                    if s.abs() > 0.85 {
+                        *s = s.tanh();
+                    }
+                }
             };
             let errf = |e| log::warn!("sfx error: {e}");
             let stream = match format {
@@ -277,11 +420,15 @@ fn open_stream() -> Option<u32> {
                 std::thread::sleep(Duration::from_millis(250));
                 let idle = mixer()
                     .lock()
-                    .map(|g| g.voices.is_empty() && g.last_active.elapsed() > IDLE_CLOSE)
+                    .map(|g| {
+                        g.voices.is_empty()
+                            && g.loops.is_empty()
+                            && g.last_active.elapsed() > IDLE_CLOSE
+                    })
                     .unwrap_or(true);
                 if idle {
                     if let Ok(mut g) = mixer().lock() {
-                        if g.voices.is_empty() {
+                        if g.voices.is_empty() && g.loops.is_empty() {
                             g.rate = 0;
                             break;
                         }
