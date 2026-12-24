@@ -42,7 +42,7 @@ fn trace_scene_raw(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any
             {
                 rayQueryConfirmIntersection(&rq);
                 if any_hit {
-                    rayQueryTerminate(&rq);
+                    break;
                 }
             }
         }
@@ -96,7 +96,7 @@ fn trace_shadow_any(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, side_mask: u32) ->
                 ) >= cutoff
             {
                 rayQueryConfirmIntersection(&rq);
-                rayQueryTerminate(&rq);
+                break;
             }
         }
     }

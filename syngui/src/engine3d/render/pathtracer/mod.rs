@@ -1300,3 +1300,16 @@ fn lin_to_srgb_u8(c: f32) -> u8 {
     };
     (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }
+
+#[cfg(all(test, feature = "image"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_engine3d_pipelines_compile() {
+        let gpu = crate::shot::gpu_renderer_with((64, 64), 1.0, true, None).expect("gpu").0;
+        let sb = GpuSceneBuffers::empty(&gpu.device);
+        let _vp = VisBufferPass::new(&gpu.device, sb.hw_tmu.bgl.as_ref());
+        let _r = Engine3dRenderer::new(&gpu.device, RenderQuality::default());
+    }
+}
