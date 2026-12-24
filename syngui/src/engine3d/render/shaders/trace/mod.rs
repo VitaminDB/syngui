@@ -588,7 +588,7 @@ fn trace_realtime_pathtrace(
             let is_demod_surface = trans < 0.2;
             *first_albedo = select(
                 vec3<f32>(1.0),
-                max(base_col, vec3<f32>(0.16)),
+                max(base_col, vec3<f32>(0.02)),
                 is_demod_surface,
             );
             *first_normal = hit.normal;
@@ -858,7 +858,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             sum_rad += min(max(rad, vec3<f32>(0.0)), vec3<f32>(32.0));
         }
         let raw_rad = sum_rad / f32(spp_per_dispatch);
-        let demod_rad = min(raw_rad / max(first_albedo, vec3<f32>(0.16)), vec3<f32>(4.2));
+        let demod_rad = min(raw_rad / max(first_albedo, vec3<f32>(0.02)), vec3<f32>(24.0));
         let cur_luma = dot(demod_rad, vec3<f32>(0.2126, 0.7152, 0.0722));
 
         var out_rad = demod_rad;
@@ -898,10 +898,10 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let ty = clamp(y0 + offs[ti].y, 0, i32(height) - 1);
                     let pidx = u32(ty) * width + u32(tx);
                     let pnd = prev_aov_normal_depth[pidx];
-                    let norm_thr = select(0.84, 0.68, first_depth < 1.2);
+                    let norm_thr = select(0.90, 0.80, first_depth < 1.2);
                     let norm_ok = dot(pnd.xyz, first_normal) > norm_thr;
                     let depth_diff = abs(pnd.w - first_prev_depth) / max(first_prev_depth, 0.25);
-                    let depth_ok = depth_diff < 0.032;
+                    let depth_ok = depth_diff < 0.020;
                     let pc = prev_accum_radiance[pidx];
                     if norm_ok && depth_ok && pc.w > 0.5 {
                         let w = bws[ti];
@@ -916,25 +916,22 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
 
                 if w_acc > 0.05 {
                     let p_rad = prev_sum / w_acc;
-                    let p_len = min(prev_h / w_acc, 24.0);
+                    let p_len = min(prev_h / w_acc, 16.0);
                     let p_m1 = prev_m1 / w_acc;
                     let p_m2 = prev_m2 / w_acc;
-                    hist_len = min(p_len + 1.0, 24.0);
-                    let alpha = max(1.0 / hist_len, temporal_alpha);
-                    let cur_clamped = select(
-                        demod_rad,
-                        clamp(
-                            demod_rad,
-                            p_rad * 0.60 - vec3<f32>(0.08),
-                            max(p_rad * 1.48 + vec3<f32>(0.16), vec3<f32>(0.85)),
-                        ),
-                        p_len >= 2.0,
+                    let motion_px = length(first_motion * vec2<f32>(f32(width), f32(height)));
+                    let luma_diff = abs(cur_luma - p_m1) / max(max(cur_luma, p_m1), 0.15);
+                    let reactive = clamp(
+                        max(smoothstep(0.35, 1.4, luma_diff) * 0.65, smoothstep(1.5, 18.0, motion_px) * 0.45),
+                        0.0,
+                        0.82,
                     );
-                    out_rad = mix(p_rad, cur_clamped, alpha);
-                    let cur_clamped_luma = dot(cur_clamped, vec3<f32>(0.2126, 0.7152, 0.0722));
-                    let alpha_m = max(1.0 / hist_len, 0.14);
-                    out_m1 = mix(p_m1, cur_clamped_luma, alpha_m);
-                    out_m2 = mix(p_m2, cur_clamped_luma * cur_clamped_luma, alpha_m);
+                    hist_len = min(p_len * (1.0 - reactive * 0.75) + 1.0, 16.0);
+                    let alpha = clamp(max(max(1.0 / hist_len, temporal_alpha), reactive), 0.08, 0.92);
+                    out_rad = mix(p_rad, demod_rad, alpha);
+                    let alpha_m = max(1.0 / hist_len, max(0.22, reactive));
+                    out_m1 = mix(p_m1, cur_luma, alpha_m);
+                    out_m2 = mix(p_m2, cur_luma * cur_luma, alpha_m);
                 }
             }
         }

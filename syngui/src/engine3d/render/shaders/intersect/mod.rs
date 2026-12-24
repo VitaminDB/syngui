@@ -777,9 +777,9 @@ fn sample_tex_aniso(
     if tinfo.width == 0u || tinfo.height == 0u {
         return vec3<f32>(1.0);
     }
-    let ndotv = max(abs(dot(hit.geo_normal, -rd)), 0.08);
-    let minor_w = max(hit.t * cone_rad * max(hit.uv_scale, 1e-4), 1e-5);
-    let major_w = min(minor_w / ndotv, minor_w * 16.0);
+    let ndotv = max(abs(dot(hit.geo_normal, -rd)), 0.16);
+    let minor_w = max(hit.t * cone_rad * max(hit.uv_scale, 1e-4) * 0.72, 1e-5);
+    let major_w = min(minor_w / ndotv, minor_w * 4.0);
     let t = hit.tangent.xyz;
     let b = cross(hit.normal, t) * hit.tangent.w;
     let view_proj = rd - hit.geo_normal * dot(rd, hit.geo_normal);

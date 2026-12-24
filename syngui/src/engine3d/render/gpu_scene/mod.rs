@@ -93,6 +93,7 @@ pub struct GpuSceneBuffers {
     pub blas_cache: Vec<(u64, Blas)>,
     blas_offsets: Vec<(u32, u32, Aabb)>,
     tex_layout: Vec<(u32, u32, u32, u32)>,
+    last_models: std::collections::HashMap<u32, [[f32; 4]; 4]>,
     pub uploaded_scene_rev: u64,
     pub uploaded_mesh_rev: u64,
     pub uploaded_texture_rev: u64,
@@ -251,6 +252,7 @@ impl GpuSceneBuffers {
             blas_cache: Vec::new(),
             blas_offsets: Vec::new(),
             tex_layout: Vec::new(),
+            last_models: std::collections::HashMap::new(),
             uploaded_scene_rev: 0,
             uploaded_mesh_rev: 0,
             uploaded_texture_rev: 0,
@@ -537,6 +539,7 @@ impl GpuSceneBuffers {
         let mut inst_aabbs: Vec<Aabb> = Vec::new();
         let mut hw_inst_specs: Vec<(usize, [[f32; 4]; 4], u32, u8)> = Vec::new();
         self.draw_spans.clear();
+        let mut next_models = std::collections::HashMap::with_capacity(self.last_models.len().max(64));
         for (entity, mi) in scene.components.meshes.iter() {
             if !mi.visible {
                 continue;
@@ -558,14 +561,19 @@ impl GpuSceneBuffers {
                 .get(entity)
                 .copied()
                 .unwrap_or_default();
-            let prev_world = scene
-                .components
-                .prev_worlds
-                .get(entity)
-                .copied()
-                .unwrap_or(world);
             let model = world.to_camera_relative_mat4(DVec3::ZERO);
-            let prev_model = prev_world.to_camera_relative_mat4(DVec3::ZERO);
+            let prev_model = if let Some(&m) = self.last_models.get(&entity.index) {
+                Mat4 { cols: m }
+            } else {
+                scene
+                    .components
+                    .prev_worlds
+                    .get(entity)
+                    .copied()
+                    .unwrap_or(world)
+                    .to_camera_relative_mat4(DVec3::ZERO)
+            };
+            next_models.insert(entity.index, model.cols);
             let inv_model = model.inverse().unwrap_or(Mat4::IDENTITY);
             let cur_aabb = transform_aabb(local_bounds, &model);
             let prev_aabb = transform_aabb(local_bounds, &prev_model);
@@ -597,6 +605,7 @@ impl GpuSceneBuffers {
                 entity_id: packed_entity,
             });
         }
+        self.last_models = next_models;
 
         let gpu_mats: Vec<GpuMaterial> = scene
             .materials

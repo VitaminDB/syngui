@@ -127,7 +127,7 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             var_est = max(mv.w - mv.z * mv.z, 0.0);
         }
     }
-    let disocc_boost = mix(2.4, 1.0, clamp((center_c.w - 1.0) / 3.0, 0.0, 1.0));
+    let disocc_boost = mix(1.55, 1.0, clamp((center_c.w - 1.0) / 3.0, 0.0, 1.0));
     let phi_c = select(
         max(u_dn.params.x / sqrt(max(center_c.w, 1.0)), 0.05),
         max(u_dn.params.x * sqrt(var_est + 0.018), 0.26) * disocc_boost,
@@ -160,11 +160,8 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             let d_denom = max(center_d * phi_d * f32(step_size), 0.06 * f32(step_size));
             let dz = abs(center_d - snd.w) / d_denom;
             let wd = exp(-dz * dz);
-            var wa = 1.0;
-            if !is_svgf {
-                let da = length(center_a.xyz - aov_albedo[s_idx].xyz);
-                wa = exp(-da * da * 18.0);
-            }
+            let da = length(center_a.xyz - aov_albedo[s_idx].xyz);
+            let wa = select(exp(-da * da * 18.0), exp(-da * da * 4.5), is_svgf);
             let sc_raw_l = luma(sc_raw);
             let sc = select(
                 sc_raw,
