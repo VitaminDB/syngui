@@ -295,6 +295,18 @@ impl ShmTransport {
         }
     }
 
+    pub fn wait_collect_answer(&mut self, timeout: Duration) -> Option<(u32, u32, &[u8])> {
+        let (req, _, _, _) = self.pending_req?;
+        let start = Instant::now();
+        while self.load_u32(OFF_SEQ_RESP) < req {
+            if start.elapsed() >= timeout {
+                return None;
+            }
+            std::thread::sleep(Duration::from_micros(250));
+        }
+        self.try_collect_answer()
+    }
+
     pub fn try_collect_answer(&mut self) -> Option<(u32, u32, &[u8])> {
         let (req, w, h, sent_at) = self.pending_req?;
         let resp = self.load_u32(OFF_SEQ_RESP);

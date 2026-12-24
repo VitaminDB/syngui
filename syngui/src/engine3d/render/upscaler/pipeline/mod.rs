@@ -25,7 +25,7 @@ impl Default for Dlss5Config {
             local_tone: 1.0,
             local_structure: 1.0,
             sharpness: 0.0,
-            working_scale: 0.67,
+            working_scale: 0.50,
         }
     }
 }

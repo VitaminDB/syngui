@@ -1,8 +1,7 @@
 use super::shm::ShmTransport;
 use crate::engine3d::render::upscaler::Dlss5Config;
 use bytemuck::{Pod, Zeroable};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::time::Duration;
 use wgpu::util::DeviceExt;
 
 const WGSL_DLSS5_ENCODE: &str = r#"
@@ -39,8 +38,11 @@ fn cs_dlss5_encode(@builtin(global_invocation_id) gid: vec3<u32>) {
 const WGSL_DLSS5_COMPOSE: &str = r#"
 struct ComposeUniform {
     dims: vec2<u32>,
+    proxy_dims: vec2<u32>,
     intensity: f32,
     direct_replace: u32,
+    _pad0: u32,
+    _pad1: u32,
 };
 
 @group(0) @binding(0) var<uniform> u_cmp: ComposeUniform;
@@ -75,38 +77,65 @@ fn cs_dlss5_compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     let orig_lin = max(textureLoad(orig_tex, p, 0).rgb, vec3<f32>(0.0));
     let orig_srgb = lin_to_srgb(orig_lin);
 
-    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(f32(w), f32(h));
-    let ref_srgb = textureSampleLevel(ref_tex, lin_sampler, uv, 0.0).rgb;
-    let ans_srgb = textureSampleLevel(ans_tex, lin_sampler, uv, 0.0).rgb;
-
-    let inv = vec2<f32>(1.0 / f32(w), 1.0 / f32(h));
-    let o_l = lin_to_srgb(max(textureLoad(orig_tex, clamp(p + vec2<i32>(-2, 0), vec2<i32>(0), vec2<i32>(i32(w) - 1, i32(h) - 1)), 0).rgb, vec3<f32>(0.0)));
-    let o_r = lin_to_srgb(max(textureLoad(orig_tex, clamp(p + vec2<i32>(2, 0), vec2<i32>(0), vec2<i32>(i32(w) - 1, i32(h) - 1)), 0).rgb, vec3<f32>(0.0)));
-    let o_u = lin_to_srgb(max(textureLoad(orig_tex, clamp(p + vec2<i32>(0, -2), vec2<i32>(0), vec2<i32>(i32(w) - 1, i32(h) - 1)), 0).rgb, vec3<f32>(0.0)));
-    let o_d = lin_to_srgb(max(textureLoad(orig_tex, clamp(p + vec2<i32>(0, 2), vec2<i32>(0), vec2<i32>(i32(w) - 1, i32(h) - 1)), 0).rgb, vec3<f32>(0.0)));
-    let r_l = textureSampleLevel(ref_tex, lin_sampler, uv + vec2<f32>(-2.0 * inv.x, 0.0), 0.0).rgb;
-    let r_r = textureSampleLevel(ref_tex, lin_sampler, uv + vec2<f32>(2.0 * inv.x, 0.0), 0.0).rgb;
-    let r_u = textureSampleLevel(ref_tex, lin_sampler, uv + vec2<f32>(0.0, -2.0 * inv.y), 0.0).rgb;
-    let r_d = textureSampleLevel(ref_tex, lin_sampler, uv + vec2<f32>(0.0, 2.0 * inv.y), 0.0).rgb;
-
     var composed_srgb: vec3<f32>;
     if u_cmp.direct_replace != 0u {
-        composed_srgb = ans_srgb;
+        let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(f32(w), f32(h));
+        composed_srgb = textureSampleLevel(ans_tex, lin_sampler, uv, 0.0).rgb;
     } else {
+        let pw = i32(u_cmp.proxy_dims.x);
+        let ph = i32(u_cmp.proxy_dims.y);
+        let p_coord = (vec2<f32>(gid.xy) + vec2<f32>(0.5))
+            * (vec2<f32>(f32(pw), f32(ph)) / vec2<f32>(f32(w), f32(h)))
+            - vec2<f32>(0.5);
+        let base = vec2<i32>(floor(p_coord));
+        let f = fract(p_coord);
+        let bws = array<f32, 4>(
+            (1.0 - f.x) * (1.0 - f.y),
+            f.x * (1.0 - f.y),
+            (1.0 - f.x) * f.y,
+            f.x * f.y,
+        );
+        let offs = array<vec2<i32>, 4>(
+            vec2<i32>(0, 0),
+            vec2<i32>(1, 0),
+            vec2<i32>(0, 1),
+            vec2<i32>(1, 1),
+        );
+        let max_p = vec2<i32>(pw - 1, ph - 1);
+        var ref_acc = vec3<f32>(0.0);
+        var ans_acc = vec3<f32>(0.0);
+        var w_acc = 0.0;
+        for (var i = 0; i < 4; i += 1) {
+            let sp = clamp(base + offs[i], vec2<i32>(0), max_p);
+            let r = textureLoad(ref_tex, sp, 0).rgb;
+            let a = textureLoad(ans_tex, sp, 0).rgb;
+            let diff = orig_srgb - r;
+            let w_bil = bws[i] * exp(-28.0 * dot(diff, diff));
+            ref_acc += r * w_bil;
+            ans_acc += a * w_bil;
+            w_acc += w_bil;
+        }
+        var ref_srgb: vec3<f32>;
+        var ans_srgb: vec3<f32>;
+        if w_acc > 1e-4 {
+            ref_srgb = ref_acc / w_acc;
+            ans_srgb = ans_acc / w_acc;
+        } else {
+            let sp = clamp(vec2<i32>(round(p_coord)), vec2<i32>(0), max_p);
+            ref_srgb = textureLoad(ref_tex, sp, 0).rgb;
+            ans_srgb = textureLoad(ans_tex, sp, 0).rgb;
+        }
+
         let luma_w = vec3<f32>(0.2126, 0.7152, 0.0722);
         let l_ref = dot(ref_srgb, luma_w);
         let l_ans = dot(ans_srgb, luma_w);
         let ratio = clamp((l_ans + 0.05) / (l_ref + 0.05), 0.55, 1.75);
         let scaled = orig_srgb * ratio;
-        let chroma_edit = (ans_srgb - ref_srgb * ratio) * 0.72;
+        let chroma_edit = (ans_srgb - ref_srgb * ratio) * 0.78;
         composed_srgb = clamp(scaled + chroma_edit, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
-    let d0 = length(orig_srgb - ref_srgb);
-    let d1 = max(max(length(o_l - r_l), length(o_r - r_r)), max(length(o_u - r_u), length(o_d - r_d)));
-    let disoccl = max(d0, d1 * 0.85);
-    let valid_w = 1.0 - smoothstep(0.035, 0.14, disoccl);
-    let blended = mix(orig_srgb, composed_srgb, clamp(u_cmp.intensity, 0.0, 1.0) * valid_w);
+    let blended = mix(orig_srgb, composed_srgb, clamp(u_cmp.intensity, 0.0, 1.0));
     textureStore(out_tex, p, vec4<f32>(srgb_to_lin(blended), 1.0));
 }
 "#;
@@ -122,21 +151,11 @@ struct EncodeUniform {
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
 struct ComposeUniform {
     dims: [u32; 2],
+    proxy_dims: [u32; 2],
     intensity: f32,
     direct_replace: u32,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StagingState {
-    Idle,
-    CopyEncoded,
-    Mapping,
-}
-
-struct StagingSlot {
-    buf: wgpu::Buffer,
-    state: StagingState,
-    ready: Arc<AtomicBool>,
+    _pad0: u32,
+    _pad1: u32,
 }
 
 struct Dlss5Targets {
@@ -151,9 +170,7 @@ struct Dlss5Targets {
     ans_view: wgpu::TextureView,
     final_tex: wgpu::Texture,
     final_view: wgpu::TextureView,
-    staging: [StagingSlot; 3],
-    pending_ref_bytes: Vec<u8>,
-    has_answer: bool,
+    staging_buf: wgpu::Buffer,
     generation: u64,
 }
 
@@ -312,7 +329,7 @@ impl Dlss5Pipeline {
     pub fn final_texture(&self) -> Option<&wgpu::Texture> {
         self.targets
             .as_ref()
-            .filter(|t| t.has_answer && self.active_passes > 0)
+            .filter(|_| self.active_passes > 0)
             .map(|t| &t.final_tex)
     }
 
@@ -320,9 +337,9 @@ impl Dlss5Pipeline {
         let sc = working_scale.clamp(0.40, 1.0);
         let mut pw = ((display_dims.0 as f32) * sc).round() as u32;
         let mut ph = ((display_dims.1 as f32) * sc).round() as u32;
-        if pw > 1920 {
-            let k = 1920.0 / (pw as f32);
-            pw = 1920;
+        if pw > 1280 {
+            let k = 1280.0 / (pw as f32);
+            pw = 1280;
             ph = ((ph as f32) * k).round() as u32;
         }
         pw = ((pw.max(320) + 7) & !7).min(display_dims.0.max(320));
@@ -396,17 +413,12 @@ impl Dlss5Pipeline {
         let final_view = final_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
         let padded_row = (pw * 4).div_ceil(256) * 256;
-        let buf_bytes = (padded_row as u64) * (ph as u64);
-        let mk_slot = |label: &str| StagingSlot {
-            buf: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: buf_bytes,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }),
-            state: StagingState::Idle,
-            ready: Arc::new(AtomicBool::new(false)),
-        };
+        let staging_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("e3d_dlss5_stg"),
+            size: (padded_row as u64) * (ph as u64),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
         let generation = self.next_gen;
         self.next_gen += 1;
         self.targets = Some(Dlss5Targets {
@@ -421,13 +433,7 @@ impl Dlss5Pipeline {
             ans_view,
             final_tex,
             final_view,
-            staging: [
-                mk_slot("e3d_dlss5_stg0"),
-                mk_slot("e3d_dlss5_stg1"),
-                mk_slot("e3d_dlss5_stg2"),
-            ],
-            pending_ref_bytes: Vec::with_capacity((pw as usize) * (ph as usize) * 4),
-            has_answer: false,
+            staging_buf,
             generation,
         });
     }
@@ -454,34 +460,95 @@ impl Dlss5Pipeline {
         self.transport.sync_config(cfg, proxy_dims.0, proxy_dims.1);
         self.ensure_targets(device, proxy_dims, display_dims);
 
-        let _ = device.poll(wgpu::PollType::Poll);
+        if self.transport.is_busy() && self.transport.try_collect_answer().is_none() {
+            return None;
+        }
 
         let t = self.targets.as_mut().unwrap();
         let (pw, ph) = t.proxy_dims;
         let (dw, dh) = t.display_dims;
 
-        if let Some((aw, ah, answer_bytes)) = self.transport.try_collect_answer() {
-            let need = (pw as usize) * (ph as usize) * 4;
-            if aw == pw && ah == ph && t.pending_ref_bytes.len() == need {
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &t.ans_tex,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    answer_bytes,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(pw * 4),
-                        rows_per_image: Some(ph),
-                    },
-                    wgpu::Extent3d {
-                        width: pw,
-                        height: ph,
-                        depth_or_array_layers: 1,
-                    },
-                );
+        let enc_u = EncodeUniform {
+            src_dims: [dw, dh],
+            dst_dims: [pw, ph],
+        };
+        queue.write_buffer(&self.enc_buf, 0, bytemuck::bytes_of(&enc_u));
+        let enc_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("e3d_dlss5_enc_bg"),
+            layout: &self.enc_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.enc_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(src_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&t.proxy_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("e3d_dlss5_encode"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.enc_pipe);
+            pass.set_bind_group(0, &enc_bg, &[]);
+            pass.dispatch_workgroups(pw.div_ceil(8), ph.div_ceil(8), 1);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &t.proxy_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &t.staging_buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(t.padded_row),
+                    rows_per_image: Some(ph),
+                },
+            },
+            wgpu::Extent3d {
+                width: pw,
+                height: ph,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let pre_enc = std::mem::replace(
+            encoder,
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("e3d_post_dlss5"),
+            }),
+        );
+        queue.submit(std::iter::once(pre_enc.finish()));
+
+        let slice = t.staging_buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if rx.recv().ok().and_then(Result::ok).is_none() {
+            return None;
+        }
+        let sent = {
+            let data = slice.get_mapped_range();
+            let ok = self
+                .transport
+                .submit_proxy_rows(pw, ph, &data, t.padded_row as usize);
+            if ok {
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &t.ref_tex,
@@ -489,10 +556,10 @@ impl Dlss5Pipeline {
                         origin: wgpu::Origin3d::ZERO,
                         aspect: wgpu::TextureAspect::All,
                     },
-                    &t.pending_ref_bytes,
+                    &data,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(pw * 4),
+                        bytes_per_row: Some(t.padded_row),
                         rows_per_image: Some(ph),
                     },
                     wgpu::Extent3d {
@@ -501,139 +568,51 @@ impl Dlss5Pipeline {
                         depth_or_array_layers: 1,
                     },
                 );
-                t.has_answer = true;
             }
-        }
-
-        for slot in &mut t.staging {
-            if slot.state == StagingState::CopyEncoded {
-                slot.state = StagingState::Mapping;
-                slot.ready.store(false, Ordering::Release);
-                let flag = Arc::clone(&slot.ready);
-                slot.buf.slice(..).map_async(wgpu::MapMode::Read, move |res| {
-                    if res.is_ok() {
-                        flag.store(true, Ordering::Release);
-                    }
-                });
-            }
-        }
-        let _ = device.poll(wgpu::PollType::Poll);
-
-        if !self.transport.is_busy() {
-            for slot in &mut t.staging {
-                if slot.state == StagingState::Mapping && slot.ready.load(Ordering::Acquire) {
-                    let slice = slot.buf.slice(..);
-                    let data = slice.get_mapped_range();
-                    let sent = self.transport.submit_proxy_rows(
-                        pw,
-                        ph,
-                        &data,
-                        t.padded_row as usize,
-                    );
-                    if sent {
-                        let row_bytes = (pw as usize) * 4;
-                        let padded = t.padded_row as usize;
-                        t.pending_ref_bytes.resize(row_bytes * (ph as usize), 0);
-                        if padded == row_bytes {
-                            t.pending_ref_bytes.copy_from_slice(&data[..row_bytes * (ph as usize)]);
-                        } else {
-                            for y in 0..ph as usize {
-                                let src = &data[y * padded..y * padded + row_bytes];
-                                let dst = &mut t.pending_ref_bytes[y * row_bytes..(y + 1) * row_bytes];
-                                dst.copy_from_slice(src);
-                            }
-                        }
-                    }
-                    drop(data);
-                    slot.buf.unmap();
-                    slot.state = StagingState::Idle;
-                    slot.ready.store(false, Ordering::Release);
-                    if sent {
-                        break;
-                    }
-                }
-            }
-        }
-
-        let idle_idx = t
-            .staging
-            .iter()
-            .position(|s| s.state == StagingState::Idle);
-        if let Some(pick) = idle_idx {
-            let enc_u = EncodeUniform {
-                src_dims: [dw, dh],
-                dst_dims: [pw, ph],
-            };
-            queue.write_buffer(&self.enc_buf, 0, bytemuck::bytes_of(&enc_u));
-            let enc_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("e3d_dlss5_enc_bg"),
-                layout: &self.enc_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.enc_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(src_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&t.proxy_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("e3d_dlss5_encode"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.enc_pipe);
-                pass.set_bind_group(0, &enc_bg, &[]);
-                pass.dispatch_workgroups(pw.div_ceil(8), ph.div_ceil(8), 1);
-            }
-            encoder.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &t.proxy_tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &t.staging[pick].buf,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(t.padded_row),
-                        rows_per_image: Some(ph),
-                    },
-                },
-                wgpu::Extent3d {
-                    width: pw,
-                    height: ph,
-                    depth_or_array_layers: 1,
-                },
-            );
-            t.staging[pick].state = StagingState::CopyEncoded;
-        }
-
-        if !t.has_answer {
-            self.active_passes = if self.transport.model_active() {
-                cfg.passes
-            } else {
-                0
-            };
+            ok
+        };
+        t.staging_buf.unmap();
+        if !sent {
             return None;
         }
+
+        let Some((aw, ah, answer_bytes)) =
+            self.transport.wait_collect_answer(Duration::from_millis(80))
+        else {
+            return None;
+        };
+        if aw != pw || ah != ph {
+            return None;
+        }
+
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &t.ans_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            answer_bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pw * 4),
+                rows_per_image: Some(ph),
+            },
+            wgpu::Extent3d {
+                width: pw,
+                height: ph,
+                depth_or_array_layers: 1,
+            },
+        );
 
         self.active_passes = cfg.passes.clamp(1, 8);
         let cmp_u = ComposeUniform {
             dims: [dw, dh],
+            proxy_dims: [pw, ph],
             intensity: cfg.intensity.clamp(0.0, 1.0),
             direct_replace: if pw == dw && ph == dh { 1 } else { 0 },
+            _pad0: 0,
+            _pad1: 0,
         };
         queue.write_buffer(&self.cmp_buf, 0, bytemuck::bytes_of(&cmp_u));
         let cmp_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -713,16 +692,10 @@ mod tests {
             }
         }
         assert!(tr.submit_proxy_rows(w, h, &img, (w * 4) as usize));
-        let start = std::time::Instant::now();
-        let mut got = None;
-        while start.elapsed() < std::time::Duration::from_secs(12) {
-            if let Some((aw, ah, bytes)) = tr.try_collect_answer() {
-                got = Some((aw, ah, bytes.to_vec()));
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let (aw, ah, out) = got.expect("dlss5 helper answer");
+        let (aw, ah, out) = tr
+            .wait_collect_answer(Duration::from_secs(12))
+            .map(|(aw, ah, b)| (aw, ah, b.to_vec()))
+            .expect("dlss5 helper answer");
         assert_eq!((aw, ah), (w, h));
         let mut diff_sum = 0u64;
         for (a, b) in img.iter().zip(out.iter()) {
