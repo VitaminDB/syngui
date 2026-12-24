@@ -63,6 +63,21 @@ pub struct MarkdownView {
 
     on_link_click: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     base_url: Option<String>,
+    extra_menu: Option<ExtraMenu>,
+}
+
+/// Пункты приложения в контекстном меню текста — после встроенных.
+#[derive(Clone)]
+struct ExtraMenu {
+    items: Vec<MenuItem>,
+    on_select: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+impl ExtraMenu {
+    fn labels(menu: &Option<Self>) -> Vec<(&str, &str, bool)> {
+        let items = menu.iter().flat_map(|m| &m.items);
+        items.map(|i| (i.id.as_str(), i.label.as_str(), i.disabled)).collect()
+    }
 }
 
 impl MarkdownView {
@@ -85,11 +100,18 @@ impl MarkdownView {
             code_font_family: Some("monospace".into()),
             on_link_click: None,
             base_url: None,
+            extra_menu: None,
         }
     }
 
     pub fn on_link_click<F: Fn(&str) + Send + Sync + 'static>(mut self, cb: F) -> Self {
         self.on_link_click = Some(Arc::new(cb));
+        self
+    }
+
+    /// Свои пункты контекстного меню: добавляются под «Копировать всё» через разделитель.
+    pub fn menu_items<F: Fn(&str) + Send + Sync + 'static>(mut self, items: Vec<MenuItem>, on_select: F) -> Self {
+        self.extra_menu = Some(ExtraMenu { items, on_select: Arc::new(on_select) });
         self
     }
 
@@ -346,6 +368,7 @@ impl Widget for MarkdownView {
             on_link_click: self.on_link_click.clone(),
             pending_link: None,
             base_url: self.base_url.clone(),
+            extra_menu: self.extra_menu.clone(),
         })
     }
 
@@ -367,9 +390,9 @@ fn context_menu(
     menu_open: RwSignal<bool>,
     menu_pos: RwSignal<Point>,
     menu_action: RwSignal<Option<MdMenuAction>>,
+    extra: Option<ExtraMenu>,
 ) -> PopupMenu {
-    PopupMenu::new()
-        .items(vec![
+    let mut items = vec![
             MenuItem::new("copy", crate::i18n::builtin("markdown_view.copy", "Copy"))
                 .icon(ICON_CONTENT_COPY)
                 .shortcut("Ctrl+C"),
@@ -384,7 +407,13 @@ fn context_menu(
                 crate::i18n::builtin("markdown_view.copy_all", "Copy all"),
             )
             .icon(ICON_CONTENT_COPY),
-        ])
+        ];
+    if let Some(extra) = &extra {
+        items.push(MenuItem::separator());
+        items.extend(extra.items.iter().cloned());
+    }
+    PopupMenu::new()
+        .items(items)
         .is_open(menu_open)
         .position(menu_pos)
         .on_select(move |id| {
@@ -392,7 +421,12 @@ fn context_menu(
                 "copy" => Some(MdMenuAction::CopySelection),
                 "select_all" => Some(MdMenuAction::SelectAll),
                 "copy_all" => Some(MdMenuAction::CopyAll),
-                _ => None,
+                _ => {
+                    if let Some(extra) = &extra {
+                        (extra.on_select)(id);
+                    }
+                    None
+                }
             };
             if let Some(a) = action {
                 menu_action.set(Some(a));
@@ -481,6 +515,7 @@ pub struct MarkdownViewElement {
     on_link_click: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     pending_link: Option<(String, Point)>,
     base_url: Option<String>,
+    extra_menu: Option<ExtraMenu>,
 }
 
 const LINK_DRAG_THRESHOLD_PX: f32 = 3.0;
@@ -788,6 +823,10 @@ impl Element for MarkdownViewElement {
             // Тот же документ с теми же настройками: не трогаем ни
             // раскладку, ни выделение, ни меню. Раньше любая пересборка
             // ленты перемеряла все пузырьки и сбрасывала выделение.
+            if ExtraMenu::labels(&self.extra_menu) != ExtraMenu::labels(&w.extra_menu) {
+                self.menu_mounted = false;
+            }
+            self.extra_menu = w.extra_menu.clone();
             let same_highlighter = match (&self.requested_highlighter, &w.highlighter) {
                 (None, None) => true,
                 (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
@@ -864,6 +903,7 @@ impl Element for MarkdownViewElement {
                 self.menu_open,
                 self.menu_pos,
                 self.menu_action,
+                self.extra_menu.clone(),
             ))]
         } else {
             vec![]
@@ -1577,6 +1617,28 @@ mod rebuild_tests {
         tick.set(1);
         harness.rebuild();
         assert_eq!(harness.find_by_type_name("PopupMenu").len(), 1);
+    }
+
+    #[test]
+    fn own_items_follow_the_builtin_ones() {
+        use crate::input::{Event, Key, MouseButton};
+        use std::sync::Mutex;
+        let chosen = Arc::new(Mutex::new(String::new()));
+        let sink = chosen.clone();
+        let view = MarkdownView::new("hello").menu_items(vec![MenuItem::new("clear", "Clear chat")], move |id| {
+            *sink.lock().unwrap() = id.to_string();
+        });
+        let mut h = TestHarness::new(Box::new(view));
+        h.rebuild();
+        h.layout(400.0, 400.0);
+        h.send_event(&Event::MouseDown { button: MouseButton::Right, position: Point::new(5.0, 5.0) });
+        h.rebuild();
+        h.layout(400.0, 400.0);
+        assert!(format!("{:?}", h.paint()).contains("Clear chat"));
+        for key in [Key::Down, Key::Down, Key::Down, Key::Down, Key::Enter] {
+            h.send_event(&Event::KeyDown(key));
+        }
+        assert_eq!(*chosen.lock().unwrap(), "clear");
     }
 
     #[test]
