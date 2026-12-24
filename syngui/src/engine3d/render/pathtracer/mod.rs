@@ -1,3 +1,6 @@
+mod helpers;
+
+use helpers::{create_scene_bg, f16_bits_to_f32, hash_camera, lin_to_srgb_u8, precompute_sky_sun};
 use crate::engine3d::animation::GpuSkinBlasPipeline;
 use crate::engine3d::geometry::MeshLibrary;
 use crate::engine3d::math::Vec3;
@@ -8,6 +11,9 @@ use crate::engine3d::render::gbuffer::{VisBufferPass, VisCameraUniform};
 use crate::engine3d::render::gpu_scene::{GpuCameraUniform, GpuSceneBuffers, GpuVolumeHeader};
 use crate::engine3d::render::particles::{GpuParticleSystem, ParticleSpawn};
 use crate::engine3d::render::shaders;
+use crate::engine3d::render::upscaler::{
+    halton_jitter_px, ResolvedUpscaler, UpscalerMode, UpscalerPipeline,
+};
 use crate::engine3d::scene::Scene3D;
 use crate::gpu::GpuShared;
 use wgpu::util::DeviceExt;
@@ -67,6 +73,7 @@ pub struct RenderQuality {
     pub temporal_blend_alpha: f32,
     pub lock_noise_seed: bool,
     pub render_scale: f32,
+    pub upscaler: UpscalerMode,
     pub denoiser: DenoiserConfig,
     pub post: PostProcessConfig,
 }
@@ -82,6 +89,7 @@ impl Default for RenderQuality {
             temporal_blend_alpha: 0.14,
             lock_noise_seed: false,
             render_scale: 1.0,
+            upscaler: UpscalerMode::Auto,
             denoiser: DenoiserConfig::default(),
             post: PostProcessConfig::default(),
         }
@@ -91,13 +99,15 @@ impl Default for RenderQuality {
 struct FrameTargets {
     width: u32,
     height: u32,
+    display_width: u32,
+    display_height: u32,
     generation: u64,
-    _accum_bufs: [wgpu::Buffer; 2],
-    _denoise_a: wgpu::Buffer,
-    _denoise_b: wgpu::Buffer,
-    _aov_albedo: wgpu::Buffer,
-    _nd_bufs: [wgpu::Buffer; 2],
-    _mv_bufs: [wgpu::Buffer; 2],
+    accum_bufs: [wgpu::Buffer; 2],
+    denoise_a: wgpu::Buffer,
+    denoise_b: wgpu::Buffer,
+    aov_albedo: wgpu::Buffer,
+    nd_bufs: [wgpu::Buffer; 2],
+    mv_bufs: [wgpu::Buffer; 2],
     output_tex: wgpu::Texture,
     output_view: wgpu::TextureView,
     _vis_tex: wgpu::Texture,
@@ -129,12 +139,17 @@ pub struct Engine3dRenderer {
     pt_target_bgl: wgpu::BindGroupLayout,
     dn_bgl: wgpu::BindGroupLayout,
     post_bgl: wgpu::BindGroupLayout,
+    post_tex_bgl: wgpu::BindGroupLayout,
     scene_bg: wgpu::BindGroup,
     pt_pipeline: wgpu::ComputePipeline,
     pt_rt_pipeline: wgpu::ComputePipeline,
     vis_pass: VisBufferPass,
     dn_pipeline: wgpu::ComputePipeline,
     post_pipeline: wgpu::ComputePipeline,
+    post_tex_pipeline: wgpu::ComputePipeline,
+    upscaler: UpscalerPipeline,
+    upscaler_reset: bool,
+    last_frame_ms: f32,
     particles: GpuParticleSystem,
     gpu_skin_blas: GpuSkinBlasPipeline,
     uploaded_skin_rev: u64,
@@ -288,6 +303,33 @@ impl Engine3dRenderer {
             ],
         });
 
+        let post_tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("e3d_post_tex_bgl"),
+            entries: &[
+                uniform_entry(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
         let hw_tmu = scene_buffers.hw_tmu.enabled;
         let pt_src = shaders::build_pathtrace_shader(hw_rt, hw_tmu);
         let pt_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -366,6 +408,25 @@ impl Engine3dRenderer {
             cache: None,
         });
 
+        let post_tex_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("e3d_post_tex"),
+            source: wgpu::ShaderSource::Wgsl(shaders::build_post_tex_shader().into()),
+        });
+        let post_tex_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("e3d_post_tex_pl"),
+            bind_group_layouts: &[&post_tex_bgl],
+            immediate_size: 0,
+        });
+        let post_tex_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("e3d_post_tex_pipe"),
+            layout: Some(&post_tex_pl),
+            module: &post_tex_mod,
+            entry_point: Some("cs_post_tex"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let upscaler = UpscalerPipeline::new(device);
+
         let scene_bg = create_scene_bg(device, &scene_bgl, &cam_buf, &scene_buffers);
 
         Self {
@@ -381,12 +442,17 @@ impl Engine3dRenderer {
             pt_target_bgl,
             dn_bgl,
             post_bgl,
+            post_tex_bgl,
             scene_bg,
             pt_pipeline,
             pt_rt_pipeline,
             vis_pass,
             dn_pipeline,
             post_pipeline,
+            post_tex_pipeline,
+            upscaler,
+            upscaler_reset: true,
+            last_frame_ms: 16.6,
             particles,
             gpu_skin_blas,
             uploaded_skin_rev: 0,
@@ -445,6 +511,15 @@ impl Engine3dRenderer {
 
     pub fn reset_accumulation(&mut self) {
         self.accumulated_samples = 0;
+        self.upscaler_reset = true;
+    }
+
+    pub fn set_frame_delta_ms(&mut self, dt_ms: f32) {
+        self.last_frame_ms = dt_ms.clamp(0.5, 200.0);
+    }
+
+    pub fn active_upscaler_name(&self) -> &'static str {
+        self.upscaler.active_label()
     }
 
     pub fn invalidate_scene(&mut self) {
@@ -458,6 +533,7 @@ impl Engine3dRenderer {
         self.uploaded_skin_rev = 0;
         self.gpu_fluid = None;
         self.accumulated_samples = 0;
+        self.upscaler_reset = true;
     }
 
     pub fn update_volume(
@@ -474,14 +550,21 @@ impl Engine3dRenderer {
         self.accumulated_samples = 0;
     }
 
-    fn ensure_targets(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    fn ensure_targets(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        display_width: u32,
+        display_height: u32,
+    ) {
         let w = width.max(1);
         let h = height.max(1);
-        if self
-            .targets
-            .as_ref()
-            .is_some_and(|t| t.width == w && t.height == h)
-        {
+        let dw = display_width.max(1);
+        let dh = display_height.max(1);
+        if self.targets.as_ref().is_some_and(|t| {
+            t.width == w && t.height == h && t.display_width == dw && t.display_height == dh
+        }) {
             return;
         }
         let px_bytes_16 = (w as u64) * (h as u64) * 16;
@@ -506,8 +589,8 @@ impl Engine3dRenderer {
         let output_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("e3d_output"),
             size: wgpu::Extent3d {
-                width: w,
-                height: h,
+                width: dw,
+                height: dh,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -665,17 +748,20 @@ impl Engine3dRenderer {
         self.next_generation += 1;
         self.accumulated_samples = 0;
         self.last_rendered_cam = None;
+        self.upscaler_reset = true;
 
         self.targets = Some(FrameTargets {
             width: w,
             height: h,
+            display_width: dw,
+            display_height: dh,
             generation,
-            _accum_bufs: accum_bufs,
-            _denoise_a: denoise_a,
-            _denoise_b: denoise_b,
-            _aov_albedo: aov_albedo,
-            _nd_bufs: nd_bufs,
-            _mv_bufs: mv_bufs,
+            accum_bufs,
+            denoise_a,
+            denoise_b,
+            aov_albedo,
+            nd_bufs,
+            mv_bufs,
             output_tex,
             output_view,
             _vis_tex: vis_tex,
@@ -704,7 +790,54 @@ impl Engine3dRenderer {
         width: u32,
         height: u32,
     ) -> (&wgpu::TextureView, u64) {
-        self.ensure_targets(&gpu.device, width, height);
+        self.render_frame_scaled(gpu, encoder, scene, meshes, width, height, width, height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_frame_scaled(
+        &mut self,
+        gpu: &GpuShared,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene3D,
+        meshes: &MeshLibrary,
+        render_width: u32,
+        render_height: u32,
+        display_width: u32,
+        display_height: u32,
+    ) -> (&wgpu::TextureView, u64) {
+        let is_diag = self.shading.is_diagnostic();
+        let is_realtime = self.quality.mode == RenderMode::Realtime || is_diag;
+        let rw = render_width.max(1);
+        let rh = render_height.max(1);
+        let req_dw = display_width.max(rw);
+        let req_dh = display_height.max(rh);
+
+        let prev_upscaler = self.upscaler.active();
+        let resolved_upscaler = if is_realtime
+            && !is_diag
+            && self.quality.upscaler != UpscalerMode::Off
+        {
+            self.upscaler.resolve_mode(
+                &gpu.device,
+                &gpu.queue,
+                self.quality.upscaler,
+                (rw, rh),
+                (req_dw, req_dh),
+            )
+        } else {
+            self.upscaler.set_off();
+            ResolvedUpscaler::Off
+        };
+        if resolved_upscaler != prev_upscaler {
+            self.upscaler_reset = true;
+        }
+        let (dw, dh) = if resolved_upscaler != ResolvedUpscaler::Off {
+            (req_dw, req_dh)
+        } else {
+            (rw, rh)
+        };
+
+        self.ensure_targets(&gpu.device, rw, rh, dw, dh);
         let (scene_changed, rebind) =
             self.scene_buffers
                 .sync_scene(&gpu.device, &gpu.queue, scene, meshes);
@@ -736,8 +869,6 @@ impl Engine3dRenderer {
             self.accumulated_samples = 0;
         }
 
-        let is_diag = self.shading.is_diagnostic();
-        let is_realtime = self.quality.mode == RenderMode::Realtime || is_diag;
         let cam_hash = hash_camera(
             &scene.camera,
             &scene.sky,
@@ -767,6 +898,8 @@ impl Engine3dRenderer {
         ];
         let half_h = (0.5 * scene.camera.fov_y_rad()).tan();
         let cur_squeeze = scene.camera.anamorphic_squeeze;
+        let aspect = t.width as f32 / (t.height.max(1) as f32);
+        let half_w = half_h * aspect * cur_squeeze;
 
         let (prev_pos, p_right, p_up, p_fwd, p_half_h, p_squeeze) = if is_realtime {
             self.last_rendered_cam
@@ -791,8 +924,16 @@ impl Engine3dRenderer {
         };
         let vol = self.scene_buffers.volume_header;
 
+        let is_dlss_rr = resolved_upscaler == ResolvedUpscaler::DlssRr;
+        let jitter_px = if resolved_upscaler != ResolvedUpscaler::Off {
+            halton_jitter_px(self.frame_index, t.width, t.display_width)
+        } else {
+            [0.0, 0.0]
+        };
+
         let temporal_alpha = if is_realtime
             && !is_diag
+            && !is_dlss_rr
             && self.quality.temporal_anti_flicker
             && !self.quality.lock_noise_seed
             && self.last_rendered_cam.is_some()
@@ -886,9 +1027,14 @@ impl Engine3dRenderer {
                 self.shading.as_u32() | if self.hide_coplanar_wire { 0x10000 } else { 0 },
                 (split_fp & 0x3FFF_FFFF) | vis_buf_bit | opaque_shadow_bit,
             ],
-            sky_zenith: [sky_zenith.x, sky_zenith.y, sky_zenith.z, 0.0],
-            sky_horizon: [sky_horizon.x, sky_horizon.y, sky_horizon.z, 0.0],
-            sun_rad: [sun_rad.x, sun_rad.y, sun_rad.z, 0.0],
+            sky_zenith: [sky_zenith.x, sky_zenith.y, sky_zenith.z, jitter_px[0]],
+            sky_horizon: [sky_horizon.x, sky_horizon.y, sky_horizon.z, jitter_px[1]],
+            sun_rad: [
+                sun_rad.x,
+                sun_rad.y,
+                sun_rad.z,
+                if is_dlss_rr { 1.0 } else { 0.0 },
+            ],
         };
         gpu.queue
             .write_buffer(&self.cam_buf, 0, bytemuck::bytes_of(&cam_uniform));
@@ -896,7 +1042,7 @@ impl Engine3dRenderer {
         let wg_x = t.width.div_ceil(8);
         let wg_y = t.height.div_ceil(8);
         let dn = self.quality.denoiser;
-        let iters = if is_diag {
+        let iters = if is_diag || is_dlss_rr {
             0
         } else if is_realtime {
             if dn.enabled {
@@ -922,15 +1068,17 @@ impl Engine3dRenderer {
             &t.pt_target_direct[slot]
         };
 
+        let near = scene.camera.near.max(0.01);
+        let far = scene.camera.far.max(10.0);
         if use_vis_buf {
-            let aspect = t.width as f32 / (t.height.max(1) as f32);
-            let half_w = half_h * aspect * cur_squeeze;
+            let jit_ndc_x = -2.0 * jitter_px[0] / (t.width.max(1) as f32);
+            let jit_ndc_y = 2.0 * jitter_px[1] / (t.height.max(1) as f32);
             let vis_cam = VisCameraUniform {
-                cam_pos: [cur_pos[0], cur_pos[1], cur_pos[2], 0.0],
-                cam_right: [right.x, right.y, right.z, 0.0],
+                cam_pos: [cur_pos[0], cur_pos[1], cur_pos[2], jit_ndc_x],
+                cam_right: [right.x, right.y, right.z, jit_ndc_y],
                 cam_up: [up.x, up.y, up.z, 0.0],
                 cam_forward: [fwd.x, fwd.y, fwd.z, 0.0],
-                proj_params: [half_w, half_h, scene.camera.near.max(0.01), scene.camera.far.max(10.0)],
+                proj_params: [half_w, half_h, near, far],
             };
             self.vis_pass.encode(
                 &gpu.queue,
@@ -987,8 +1135,12 @@ impl Engine3dRenderer {
                 .write_buffer(&self.dn_bufs[i as usize], 0, bytemuck::bytes_of(&u));
         }
 
-        let (final_particle_bg, final_post_bg) = if iters == 0 {
-            (&t.particle_bg_accum[slot], &t.post_bg_accum[slot])
+        let (final_particle_bg, final_post_bg, final_hdr_buf) = if iters == 0 {
+            (
+                &t.particle_bg_accum[slot],
+                &t.post_bg_accum[slot],
+                &t.accum_bufs[slot],
+            )
         } else {
             let chain = if feed_filtered_history {
                 &t.dn_bgs_filtered[slot]
@@ -1007,14 +1159,14 @@ impl Engine3dRenderer {
             }
             if feed_filtered_history {
                 if iters % 2 == 0 {
-                    (&t.particle_bg_a[slot], &t.post_bg_a)
+                    (&t.particle_bg_a[slot], &t.post_bg_a, &t.denoise_a)
                 } else {
-                    (&t.particle_bg_b[slot], &t.post_bg_b)
+                    (&t.particle_bg_b[slot], &t.post_bg_b, &t.denoise_b)
                 }
             } else if iters % 2 == 1 {
-                (&t.particle_bg_a[slot], &t.post_bg_a)
+                (&t.particle_bg_a[slot], &t.post_bg_a, &t.denoise_a)
             } else {
-                (&t.particle_bg_b[slot], &t.post_bg_b)
+                (&t.particle_bg_b[slot], &t.post_bg_b, &t.denoise_b)
             }
         };
 
@@ -1038,25 +1190,135 @@ impl Engine3dRenderer {
                 ToneMapMode::LinearHdr => 2u32,
             }
         };
-        let post_u = GpuPostUniform {
-            dims: [t.width, t.height, tm_mode, self.frame_index],
-            params0: [
-                exposure,
-                if is_diag { 0.0 } else { self.quality.post.bloom_strength },
-                if is_diag { 0.0 } else { self.quality.post.chromatic_aberration },
-                if is_diag { 0.0 } else { self.quality.post.vignette_strength },
-            ],
-            params1: [
-                if is_diag { 0.0 } else { self.quality.post.sensor_noise },
-                self.split_screen_x.unwrap_or(-1.0),
-                0.0,
-                0.0,
-            ],
-        };
-        gpu.queue
-            .write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_u));
 
-        {
+        if resolved_upscaler != ResolvedUpscaler::Off {
+            let reset = self.upscaler_reset || self.last_rendered_cam.is_none();
+            self.upscaler_reset = false;
+            let pos_v = Vec3::new(cur_pos[0], cur_pos[1], cur_pos[2]);
+            let world_to_view = [
+                right.x,
+                up.x,
+                fwd.x,
+                0.0,
+                right.y,
+                up.y,
+                fwd.y,
+                0.0,
+                right.z,
+                up.z,
+                fwd.z,
+                0.0,
+                -pos_v.dot(right),
+                -pos_v.dot(up),
+                -pos_v.dot(fwd),
+                1.0,
+            ];
+            let z_scale = far / (far - near).max(1e-3);
+            let view_to_clip = [
+                1.0 / half_w.max(1e-4),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0 / half_h.max(1e-4),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                z_scale,
+                1.0,
+                0.0,
+                0.0,
+                -near * z_scale,
+                0.0,
+            ];
+            let upscaled_view = self.upscaler.execute(
+                &gpu.device,
+                &gpu.queue,
+                encoder,
+                resolved_upscaler,
+                final_hdr_buf,
+                &t.aov_albedo,
+                &t.nd_bufs[slot],
+                &t.mv_bufs[slot],
+                false,
+                (t.width, t.height),
+                (t.display_width, t.display_height),
+                near,
+                far,
+                half_w,
+                half_h,
+                jitter_px,
+                reset,
+                self.last_frame_ms,
+                world_to_view,
+                view_to_clip,
+            );
+            let post_u = GpuPostUniform {
+                dims: [t.display_width, t.display_height, tm_mode, self.frame_index],
+                params0: [
+                    exposure,
+                    if is_diag { 0.0 } else { self.quality.post.bloom_strength },
+                    if is_diag { 0.0 } else { self.quality.post.chromatic_aberration },
+                    if is_diag { 0.0 } else { self.quality.post.vignette_strength },
+                ],
+                params1: [
+                    if is_diag { 0.0 } else { self.quality.post.sensor_noise },
+                    self.split_screen_x.unwrap_or(-1.0),
+                    0.0,
+                    0.0,
+                ],
+            };
+            gpu.queue
+                .write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_u));
+            let post_tex_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("e3d_post_tex_bg"),
+                layout: &self.post_tex_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.post_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(upscaled_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&t.output_view),
+                    },
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("e3d_post_tex_pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.post_tex_pipeline);
+            pass.set_bind_group(0, &post_tex_bg, &[]);
+            pass.dispatch_workgroups(
+                t.display_width.div_ceil(8),
+                t.display_height.div_ceil(8),
+                1,
+            );
+        } else {
+            let post_u = GpuPostUniform {
+                dims: [t.width, t.height, tm_mode, self.frame_index],
+                params0: [
+                    exposure,
+                    if is_diag { 0.0 } else { self.quality.post.bloom_strength },
+                    if is_diag { 0.0 } else { self.quality.post.chromatic_aberration },
+                    if is_diag { 0.0 } else { self.quality.post.vignette_strength },
+                ],
+                params1: [
+                    if is_diag { 0.0 } else { self.quality.post.sensor_noise },
+                    self.split_screen_x.unwrap_or(-1.0),
+                    0.0,
+                    0.0,
+                ],
+            };
+            gpu.queue
+                .write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_u));
+
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("e3d_post_pass"),
                 timestamp_writes: None,
@@ -1076,8 +1338,8 @@ impl Engine3dRenderer {
 
     pub fn readback_rgba8(&self, gpu: &GpuShared) -> Option<(u32, u32, Vec<u8>)> {
         let t = self.targets.as_ref()?;
-        let w = t.width;
-        let h = t.height;
+        let w = t.display_width;
+        let h = t.display_height;
         let bpp = 8u32;
         let unpadded_row = w * bpp;
         let padded_row = unpadded_row.div_ceil(256) * 256;
@@ -1147,158 +1409,6 @@ impl Engine3dRenderer {
         read_buf.unmap();
         Some((w, h, rgba))
     }
-}
-
-fn precompute_sky_sun(
-    sky: &crate::engine3d::scene::SkyConfig,
-    ambient: Vec3,
-) -> (Vec3, Vec3, Vec3) {
-    if !sky.enabled {
-        return (ambient, ambient, Vec3::ZERO);
-    }
-    let sun_dir = sky.sun_direction.normalize_or(Vec3::new(0.4, 0.7, -0.5));
-    let cos_s = sun_dir.y;
-    let sun_zen = cos_s.max(0.015);
-    let airmass =
-        1.0 / (sun_zen + 0.15 * (sun_zen * 57.2958 + 3.885).max(0.5).powf(-1.253));
-    let beta_r = Vec3::new(5.802e-6, 13.558e-6, 33.1e-6);
-    let beta_m = Vec3::splat(3.996e-6 * sky.turbidity);
-    let beta_o = Vec3::new(0.650e-6, 1.881e-6, 0.085e-6) * sky.ozone_density;
-    let sun_opt = (beta_r * 8000.0 + beta_m * 1200.0 + beta_o * 15000.0) * airmass;
-    let sun_trans = Vec3::new((-sun_opt.x).exp(), (-sun_opt.y).exp(), (-sun_opt.z).exp());
-    let sun_rad = sun_trans * (sky.sun_intensity * sky.exposure_multiplier);
-
-    let eval_dir = |rd: Vec3| -> Vec3 {
-        let cos_v = rd.y.max(0.025);
-        let cos_vs = rd.dot(sun_dir);
-        let v_air = 1.0 / (cos_v + 0.15 * (cos_v * 57.2958 + 3.885).max(0.5).powf(-1.253));
-        let v_opt = (beta_r * 8000.0 + beta_m * 1200.0 + beta_o * 15000.0) * v_air;
-        let v_trans = Vec3::new((-v_opt.x).exp(), (-v_opt.y).exp(), (-v_opt.z).exp());
-        let rayleigh_p = (3.0 / (16.0 * std::f32::consts::PI)) * (1.0 + cos_vs * cos_vs);
-        let g = 0.78f32;
-        let d = (1.0 + g * g - 2.0 * g * cos_vs).max(1e-4);
-        let mie_p = (1.0 - g * g) / (4.0 * std::f32::consts::PI * d * d.sqrt());
-        let in_s = beta_r * rayleigh_p + beta_m * mie_p;
-        let ext = (beta_r + beta_m * 1.11 + beta_o).max(Vec3::splat(1e-9));
-        let single = (in_s / ext) * (Vec3::ONE - v_trans) * sun_trans * sky.sun_intensity;
-        let multi = Vec3::new(0.24, 0.36, 0.62)
-            * (1.0 - v_trans.z * 0.65)
-            * (cos_s + 0.18).max(0.02)
-            * (sky.sun_intensity * 0.085);
-        (single + multi).max(Vec3::ZERO) * sky.exposure_multiplier
-    };
-
-    let zenith = eval_dir(Vec3::new(0.0, 0.92, 0.39).normalize());
-    let h0 = eval_dir(Vec3::new(1.0, 0.12, 0.0).normalize());
-    let h1 = eval_dir(Vec3::new(-1.0, 0.12, 0.0).normalize());
-    let h2 = eval_dir(Vec3::new(0.0, 0.12, 1.0).normalize());
-    let h3 = eval_dir(Vec3::new(0.0, 0.12, -1.0).normalize());
-    let horizon = (h0 + h1 + h2 + h3) * 0.25;
-    (zenith, horizon, sun_rad)
-}
-
-fn create_scene_bg(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    cam_buf: &wgpu::Buffer,
-    s: &GpuSceneBuffers,
-) -> wgpu::BindGroup {
-    let mut entries = vec![
-        wgpu::BindGroupEntry { binding: 0, resource: cam_buf.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 1, resource: s.tlas_buf.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 2, resource: s.inst_buf.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 3, resource: s.blas_buf.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 4, resource: s.tri_buf.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 5, resource: s.mat_buf.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 6, resource: s.light_buf.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 7, resource: s.vol_buf.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 8, resource: s.tex_meta_buf.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 9, resource: s.tex_data_buf.as_entire_binding() },
-        wgpu::BindGroupEntry { binding: 10, resource: s.decal_buf.as_entire_binding() },
-    ];
-    if let Some(tlas) = &s.hw_rt.tlas {
-        entries.push(wgpu::BindGroupEntry {
-            binding: 11,
-            resource: wgpu::BindingResource::AccelerationStructure(tlas),
-        });
-    }
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("e3d_scene_bg"),
-        layout,
-        entries: &entries,
-    })
-}
-
-fn hash_camera(
-    cam: &crate::engine3d::camera::Camera3D,
-    sky: &crate::engine3d::scene::SkyConfig,
-    shading: ShadingMode,
-    hide_coplanar_wire: bool,
-    split_screen_x: Option<f32>,
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    shading.hash(&mut h);
-    hide_coplanar_wire.hash(&mut h);
-    split_screen_x.map(f32::to_bits).hash(&mut h);
-    for v in [
-        cam.position.x,
-        cam.position.y,
-        cam.position.z,
-        cam.target.x,
-        cam.target.y,
-        cam.target.z,
-        cam.up.x,
-        cam.up.y,
-        cam.up.z,
-    ] {
-        v.to_bits().hash(&mut h);
-    }
-    for v in [
-        cam.focal_length_mm,
-        cam.f_stop,
-        cam.focus_distance_m,
-        sky.sun_direction.x,
-        sky.sun_direction.y,
-        sky.sun_direction.z,
-        sky.sun_intensity,
-    ] {
-        v.to_bits().hash(&mut h);
-    }
-    h.finish()
-}
-
-fn f16_bits_to_f32(bits: u16) -> f32 {
-    let sign = ((bits >> 15) as u32) << 31;
-    let exp = ((bits >> 10) & 0x1F) as u32;
-    let mant = (bits & 0x3FF) as u32;
-    if exp == 0 {
-        if mant == 0 {
-            return f32::from_bits(sign);
-        }
-        let mut m = mant;
-        let mut e = 127 - 14;
-        while (m & 0x400) == 0 {
-            m <<= 1;
-            e -= 1;
-        }
-        m &= 0x3FF;
-        return f32::from_bits(sign | (e << 23) | (m << 13));
-    }
-    if exp == 31 {
-        return f32::from_bits(sign | (0xFF << 23) | (mant << 13));
-    }
-    f32::from_bits(sign | ((exp + (127 - 15)) << 23) | (mant << 13))
-}
-
-fn lin_to_srgb_u8(c: f32) -> u8 {
-    let v = c.clamp(0.0, 1.0);
-    let s = if v <= 0.0031308 {
-        v * 12.92
-    } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
-    };
-    (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }
 
 #[cfg(all(test, feature = "image"))]

@@ -610,6 +610,8 @@ fn trace_realtime_pathtrace(
     first_depth: ptr<function, f32>,
     first_prev_depth: ptr<function, f32>,
     first_motion: ptr<function, vec2<f32>>,
+    first_roughness: ptr<function, f32>,
+    first_metallic: ptr<function, f32>,
     gid: vec2<u32>,
     width: u32,
     height: u32,
@@ -687,14 +689,17 @@ fn trace_realtime_pathtrace(
         let trans = mat.roughness_ior_trans_abbe.z;
 
         if bounce == 0u {
+            let raw_hdr_out = u_cam.sun_rad.w > 0.5;
             let is_demod_surface = trans < 0.2;
             *first_albedo = select(
                 vec3<f32>(1.0),
                 max(base_col, vec3<f32>(0.06)),
                 is_demod_surface,
             );
-            *first_normal = hit.normal;
+            *first_normal = select(hit.normal, hit_s.normal, raw_hdr_out);
             *first_depth = hit_s.t;
+            *first_roughness = rough;
+            *first_metallic = metallic;
             let prev_rel = hit.prev_pos - u_cam.prev_cam_pos.xyz;
             *first_prev_depth = length(prev_rel);
             let pz = dot(prev_rel, u_cam.prev_cam_forward.xyz);
@@ -706,7 +711,10 @@ fn trace_realtime_pathtrace(
                 let px_ndc = dot(prev_rel, u_cam.prev_cam_right.xyz) / (pz * p_half_w);
                 let py_ndc = dot(prev_rel, u_cam.prev_cam_up.xyz) / (pz * p_half_h);
                 let prev_uv = vec2<f32>(px_ndc * 0.5 + 0.5, 0.5 - py_ndc * 0.5);
-                let cur_uv = (vec2<f32>(f32(gid.x) + 0.5, f32(gid.y) + 0.5)) / vec2<f32>(f32(width), f32(height));
+                let cur_uv = (vec2<f32>(
+                    f32(gid.x) + 0.5 + u_cam.sky_zenith.w,
+                    f32(gid.y) + 0.5 + u_cam.sky_horizon.w,
+                )) / vec2<f32>(f32(width), f32(height));
                 *first_motion = cur_uv - prev_uv;
             } else {
                 *first_motion = vec2<f32>(2.0, 2.0);
@@ -901,12 +909,17 @@ fn cs_pathtrace_realtime(@builtin(global_invocation_id) gid: vec3<u32>) {
     var first_depth = 1e6;
     var first_prev_depth = 1e6;
     var first_motion = vec2<f32>(0.0);
+    var first_roughness = 0.5;
+    var first_metallic = 0.0;
 
+    let cam_jx = u_cam.sky_zenith.w;
+    let cam_jy = u_cam.sky_horizon.w;
+    let raw_hdr_out = u_cam.sun_rad.w > 0.5;
     let temporal_alpha = u_cam.vol_max.w;
     var sum_rad = vec3<f32>(0.0);
     for (var s = 0u; s < spp_per_dispatch; s += 1u) {
-        var jx = 0.5;
-        var jy = 0.5;
+        var jx = 0.5 + cam_jx;
+        var jy = 0.5 + cam_jy;
         if spp_per_dispatch > 1u {
             let halton_x = array<f32, 8>(0.5, 0.25, 0.75, 0.125, 0.625, 0.375, 0.875, 0.0625);
             let halton_y = array<f32, 8>(0.333, 0.667, 0.111, 0.444, 0.778, 0.222, 0.556, 0.889);
@@ -926,6 +939,8 @@ fn cs_pathtrace_realtime(@builtin(global_invocation_id) gid: vec3<u32>) {
         var sd = 1e6;
         var spd = 1e6;
         var sm = vec2<f32>(0.0);
+        var sr = 0.5;
+        var smet = 0.0;
         let rad = trace_realtime_pathtrace(
             u_cam.cam_pos.xyz,
             rd,
@@ -938,6 +953,8 @@ fn cs_pathtrace_realtime(@builtin(global_invocation_id) gid: vec3<u32>) {
             &sd,
             &spd,
             &sm,
+            &sr,
+            &smet,
             gid.xy,
             width,
             height,
@@ -950,10 +967,19 @@ fn cs_pathtrace_realtime(@builtin(global_invocation_id) gid: vec3<u32>) {
             first_depth = sd;
             first_prev_depth = spd;
             first_motion = sm;
+            first_roughness = sr;
+            first_metallic = smet;
         }
         sum_rad += min(max(rad, vec3<f32>(0.0)), vec3<f32>(32.0));
     }
     let raw_rad = sum_rad / f32(spp_per_dispatch);
+    if raw_hdr_out {
+        accum_radiance[px] = pack_f16x4(vec4<f32>(raw_rad, 1.0));
+        aov_albedo[px] = pack_f16x4(vec4<f32>(first_albedo, first_roughness));
+        aov_normal_depth[px] = vec4<f32>(first_normal, first_depth);
+        aov_motion_var[px] = pack_f16x4(vec4<f32>(first_motion.x, first_motion.y, first_metallic, 0.0));
+        return;
+    }
     let demod_rad = min(raw_rad / max(first_albedo, vec3<f32>(0.06)), vec3<f32>(8.0));
     let cur_luma = dot(demod_rad, vec3<f32>(0.2126, 0.7152, 0.0722));
 
@@ -1035,7 +1061,7 @@ fn cs_pathtrace_realtime(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     accum_radiance[px] = pack_f16x4(vec4<f32>(out_rad, hist_len));
-    aov_albedo[px] = pack_f16x4(vec4<f32>(first_albedo, 1.0));
+    aov_albedo[px] = pack_f16x4(vec4<f32>(first_albedo, first_roughness));
     aov_normal_depth[px] = vec4<f32>(first_normal, first_depth);
     aov_motion_var[px] = pack_f16x4(vec4<f32>(first_motion.x, first_motion.y, out_m1, out_m2));
 }

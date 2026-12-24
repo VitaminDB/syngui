@@ -53,8 +53,8 @@ fn vs_vis(
     let near = u_vis.proj_params.z;
     let far = u_vis.proj_params.w;
 
-    let clip_x = vx / half_w;
-    let clip_y = vy / half_h;
+    let clip_x = vx / half_w + vz * u_vis.cam_pos.w;
+    let clip_y = vy / half_h + vz * u_vis.cam_right.w;
     let clip_z = (vz - near) * (far / max(far - near, 1e-3));
 
     var bary = vec2<f32>(0.0, 0.0);

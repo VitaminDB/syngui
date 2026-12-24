@@ -39,7 +39,8 @@ pub use physics::{
 pub use post::{PostProcessConfig, ToneMapMode};
 pub use render::{
     Decal3D, DecalKind, DenoiserConfig, Engine3dRenderer, GpuDecal, GpuParticle,
-    GpuParticleSystem, GpuVolumeHeader, ParticleSpawn, RenderMode, RenderQuality, ShadingMode,
+    GpuParticleSystem, GpuVolumeHeader, ParticleSpawn, RenderMode, RenderQuality, ResolvedUpscaler,
+    ShadingMode, UpscalerMode,
 };
 pub use scene::{EntityId, Light3D, LightKind, Scene3D, SkyConfig, Transform3D};
 pub use video_export::{CinemaExporter, VideoExportConfig};

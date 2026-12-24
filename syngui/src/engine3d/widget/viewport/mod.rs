@@ -13,6 +13,7 @@ use crate::widget::{
     DirtyFlags, Element, ElementId, ElementTree, EventContext, UpdateContext, Widget,
 };
 use std::any::Any;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 struct OpaqueRenderer(Box<dyn Any + Send>);
@@ -40,6 +41,8 @@ pub struct ViewportTelemetry {
     pub triangles: u32,
     pub instances: u32,
     pub resolution: (u32, u32),
+    pub render_resolution: (u32, u32),
+    pub upscaler_name: &'static str,
 }
 
 struct OpaqueGpu(Box<dyn Any + Send>);
@@ -76,6 +79,7 @@ pub struct Viewport3DState {
     pub gpu_fluid_paused: bool,
     pub pending_snapshot_path: Option<String>,
     pub telemetry: ViewportTelemetry,
+    pub upscaler_code: Arc<AtomicU8>,
     renderer: Option<OpaqueRenderer>,
     gpu_device_queue: Option<OpaqueGpu>,
     viewport_px: (u32, u32),
@@ -104,6 +108,7 @@ impl Viewport3DState {
             gpu_fluid_paused: false,
             pending_snapshot_path: None,
             telemetry: ViewportTelemetry::default(),
+            upscaler_code: Arc::new(AtomicU8::new(0)),
             renderer: None,
             gpu_device_queue: None,
             viewport_px: (640, 360),
@@ -207,13 +212,26 @@ impl GpuTextureProducer for ViewportProducer {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (lw, lh) = st.viewport_px;
         let rs = st.quality.render_scale.clamp(0.35, 2.0);
-        let eff_scale = if st.quality.mode == crate::engine3d::render::RenderMode::Realtime {
-            (scale * rs).min(1.0 * rs)
+        let use_upscaler = st.quality.mode == crate::engine3d::render::RenderMode::Realtime
+            && st.quality.upscaler != crate::engine3d::render::UpscalerMode::Off
+            && !st.shading.is_diagnostic();
+        let (rw, rh, dw, dh) = if use_upscaler {
+            let dw = ((lw as f32) * scale).round().max(1.0) as u32;
+            let dh = ((lh as f32) * scale).round().max(1.0) as u32;
+            let eff_rs = rs.min(1.0);
+            let rw = ((dw as f32) * eff_rs).round().max(64.0).min(dw as f32) as u32;
+            let rh = ((dh as f32) * eff_rs).round().max(64.0).min(dh as f32) as u32;
+            (rw, rh, dw, dh)
         } else {
-            scale * rs
+            let eff_scale = if st.quality.mode == crate::engine3d::render::RenderMode::Realtime {
+                (scale * rs).min(1.0 * rs)
+            } else {
+                scale * rs
+            };
+            let pw = ((lw as f32) * eff_scale).round().max(1.0) as u32;
+            let ph = ((lh as f32) * eff_scale).round().max(1.0) as u32;
+            (pw, ph, pw, ph)
         };
-        let pw = ((lw as f32) * eff_scale).round().max(1.0) as u32;
-        let ph = ((lh as f32) * eff_scale).round().max(1.0) as u32;
         let now = web_time::Instant::now();
         let dt_sec = now.duration_since(st.last_frame_instant).as_secs_f32().clamp(0.0005, 0.2);
         st.last_frame_instant = now;
@@ -228,7 +246,8 @@ impl GpuTextureProducer for ViewportProducer {
             st.telemetry.fps * 0.88 + inst_fps * 0.12
         };
         st.telemetry.frame_ms = dt_sec * 1000.0;
-        st.telemetry.resolution = (pw, ph);
+        st.telemetry.resolution = (dw, dh);
+        st.telemetry.render_resolution = (rw, rh);
 
         if st.gpu_device_queue.is_none() {
             st.gpu_device_queue = Some(OpaqueGpu::new(gpu.device.clone(), gpu.queue.clone()));
@@ -257,6 +276,7 @@ impl GpuTextureProducer for ViewportProducer {
             hide_coplanar_wire,
             split_screen_x,
             telemetry,
+            upscaler_code,
             ..
         } = &mut *st;
         let r = renderer.as_mut()?.as_mut();
@@ -278,11 +298,20 @@ impl GpuTextureProducer for ViewportProducer {
         } else {
             r.scene_buffers.volume_header.enabled = false;
         }
-        let (view, generation) = r.render_frame(gpu, encoder, scene, meshes, pw, ph);
+        r.set_frame_delta_ms(dt_sec * 1000.0);
+        let (view, generation) = r.render_frame_scaled(gpu, encoder, scene, meshes, rw, rh, dw, dh);
         let view_clone = view.clone();
         telemetry.spp_accumulated = r.accumulated_samples * r.quality.spp_per_frame;
         telemetry.triangles = r.scene_buffers.triangle_count;
         telemetry.instances = r.scene_buffers.instance_count;
+        telemetry.upscaler_name = r.active_upscaler_name();
+        let code = match telemetry.upscaler_name {
+            "DLSS RR" => 3,
+            "DLSS SR" => 2,
+            "TAAU" => 1,
+            _ => 0,
+        };
+        upscaler_code.store(code, Ordering::Relaxed);
         #[cfg(feature = "image")]
         if let Some(path) = snap_path {
             let mut enc2 = gpu
@@ -290,7 +319,7 @@ impl GpuTextureProducer for ViewportProducer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("e3d_snap_flush"),
                 });
-            let _ = r.render_frame(gpu, &mut enc2, scene, meshes, pw, ph);
+            let _ = r.render_frame_scaled(gpu, &mut enc2, scene, meshes, rw, rh, dw, dh);
             gpu.queue.submit(std::iter::once(enc2.finish()));
             if let Some((sw, sh, rgba)) = r.readback_rgba8(gpu) {
                 let _ = image::save_buffer(&path, &rgba, sw, sh, image::ColorType::Rgba8);
@@ -300,8 +329,8 @@ impl GpuTextureProducer for ViewportProducer {
         let _ = snap_path;
         Some(GpuProducedFrame {
             view: view_clone,
-            width: pw,
-            height: ph,
+            width: dw,
+            height: dh,
             generation,
         })
     }

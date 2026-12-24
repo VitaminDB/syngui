@@ -477,13 +477,16 @@ pub(crate) fn gpu_renderer_with(size: (u32, u32), scale: f64, high_performance: 
     } else {
         wgpu::ExperimentalFeatures::disabled()
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("syngui offscreen"),
-        required_features,
-        required_limits,
-        experimental_features: exp_features,
-        ..Default::default()
-    }))
+    let (device, queue) = pollster::block_on(crate::gpu::vk_device::request_device_for_adapter(
+        &adapter,
+        &wgpu::DeviceDescriptor {
+            label: Some("syngui offscreen"),
+            required_features,
+            required_limits,
+            experimental_features: exp_features,
+            ..Default::default()
+        },
+    ))
     .map_err(|e| format!("не создать устройство: {e}"))?;
     // ошибки GPU (нехватка видеопамяти под нейросетями и т. п.) — в журнал, не
     // паника: Offscreen ставит свой обработчик и возвращает их ошибкой кадра

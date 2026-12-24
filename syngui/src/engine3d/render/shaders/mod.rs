@@ -41,3 +41,7 @@ pub fn build_denoise_shader() -> &'static str {
 pub fn build_post_shader() -> &'static str {
     post::WGSL_POST
 }
+
+pub fn build_post_tex_shader() -> &'static str {
+    post::WGSL_POST_TEX
+}

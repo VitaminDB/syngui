@@ -837,27 +837,31 @@ impl AppHandler {
                 wgpu::ExperimentalFeatures::disabled()
             };
             async move {
-                let r = adapter
-                    .request_device(&wgpu::DeviceDescriptor {
+                let r = crate::gpu::vk_device::request_device_for_adapter(
+                    &adapter,
+                    &wgpu::DeviceDescriptor {
                         required_features: features,
                         required_limits: limits.clone(),
                         label: Some("GPU Device"),
                         memory_hints: wgpu::MemoryHints::Performance,
                         trace: wgpu::Trace::Off,
                         experimental_features: exp_features,
-                    })
-                    .await;
+                    },
+                )
+                .await;
                 let r = if r.is_err() && has_rt {
-                    adapter
-                        .request_device(&wgpu::DeviceDescriptor {
+                    crate::gpu::vk_device::request_device_for_adapter(
+                        &adapter,
+                        &wgpu::DeviceDescriptor {
                             required_features: features - wgpu::Features::EXPERIMENTAL_RAY_QUERY,
                             required_limits: limits,
                             label: Some("GPU Device"),
                             memory_hints: wgpu::MemoryHints::Performance,
                             trace: wgpu::Trace::Off,
                             experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                        })
-                        .await
+                        },
+                    )
+                    .await
                 } else {
                     r
                 };
