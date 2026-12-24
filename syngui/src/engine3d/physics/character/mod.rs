@@ -19,7 +19,7 @@ impl Default for CharacterConfig {
             crouch_height: 1.18,
             stand_eye_height: 1.62,
             crouch_eye_height: 1.02,
-            step_height: 0.55,
+            step_height: 0.78,
             max_slope_cos: 0.70,
         }
     }
@@ -121,17 +121,44 @@ impl CharacterCapsule {
 
         if hit_wall && can_step && self.config.step_height > 0.01 {
             let disp_len = (disp_xz.x * disp_xz.x + disp_xz.z * disp_xz.z).sqrt();
-            let probe_disp = if disp_len > 1e-5 && disp_len < 0.03 {
-                let s = 0.03 / disp_len;
+            let probe_min = 0.06f32;
+            let probe_disp = if disp_len > 1e-5 && disp_len < probe_min {
+                let s = probe_min / disp_len;
                 Vec3::new(disp_xz.x * s, 0.0, disp_xz.z * s)
             } else {
                 disp_xz
             };
-            let mut stepped = Vec3::new(
-                pos.x + probe_disp.x,
-                pos.y + self.config.step_height + 0.01,
-                pos.z + probe_disp.z,
+
+            let probe_aabb = Aabb::new(
+                Vec3::new(
+                    pos.x + probe_disp.x - self.config.radius,
+                    pos.y + 0.02,
+                    pos.z + probe_disp.z - self.config.radius,
+                ),
+                Vec3::new(
+                    pos.x + probe_disp.x + self.config.radius,
+                    pos.y + self.config.step_height + 0.02,
+                    pos.z + probe_disp.z + self.config.radius,
+                ),
             );
+            let mut max_step_top: Option<f32> = None;
+            for b in world_boxes {
+                if aabb_overlaps(probe_aabb, b.aabb)
+                    && b.aabb.max.y > pos.y + 0.01
+                    && b.aabb.max.y <= pos.y + self.config.step_height + 0.02
+                {
+                    max_step_top = Some(match max_step_top {
+                        Some(cur) => cur.max(b.aabb.max.y),
+                        None => b.aabb.max.y,
+                    });
+                }
+            }
+            let try_lift_y = match max_step_top {
+                Some(top) => top + 0.02,
+                None => pos.y + self.config.step_height + 0.01,
+            };
+
+            let mut stepped = Vec3::new(pos.x + probe_disp.x, try_lift_y, pos.z + probe_disp.z);
             let mut step_vel = orig_vel;
             let mut step_hit = false;
             resolve_horizontal(
@@ -153,19 +180,19 @@ impl CharacterCapsule {
             if step_dist2 > base_dist2 + 1e-8 && headroom_ok {
                 let floor_y = find_floor_below(
                     stepped,
-                    self.config.radius * 1.04,
-                    self.config.step_height + 0.08,
+                    self.config.radius * 1.05,
+                    (try_lift_y - pos.y) + 0.08,
                     world_boxes,
                 );
                 if let Some(fy) = floor_y {
                     if fy > pos.y + 0.005 && fy <= pos.y + self.config.step_height + 0.02 {
-                        let actual_x = if disp_len > 1e-5 && disp_len < 0.03 {
-                            pos.x + (stepped.x - pos.x) * (disp_len / 0.03).clamp(0.35, 1.0)
+                        let actual_x = if disp_len > 1e-5 && disp_len < probe_min {
+                            pos.x + (stepped.x - pos.x) * (disp_len / probe_min).clamp(0.40, 1.0)
                         } else {
                             stepped.x
                         };
-                        let actual_z = if disp_len > 1e-5 && disp_len < 0.03 {
-                            pos.z + (stepped.z - pos.z) * (disp_len / 0.03).clamp(0.35, 1.0)
+                        let actual_z = if disp_len > 1e-5 && disp_len < probe_min {
+                            pos.z + (stepped.z - pos.z) * (disp_len / probe_min).clamp(0.40, 1.0)
                         } else {
                             stepped.z
                         };
@@ -206,7 +233,7 @@ impl CharacterCapsule {
             if !aabb_overlaps(cap, b.aabb) {
                 continue;
             }
-            if vel.y <= 0.0 && landing_ref_y >= b.aabb.max.y - 0.25 {
+            if vel.y <= 0.0 && landing_ref_y >= b.aabb.max.y - 0.35 {
                 pos.y = pos.y.max(b.aabb.max.y);
                 vel.y = 0.0;
                 grounded = true;
@@ -376,6 +403,36 @@ mod tests {
         assert!(
             cap.feet_pos.z > 3.5 && (cap.feet_pos.y - 1.2).abs() < 0.03,
             "failed to climb stairs: pos={:?} grounded={}",
+            cap.feet_pos,
+            cap.grounded
+        );
+    }
+
+    #[test]
+    fn capsule_climbs_tall_step_automatically() {
+        let boxes = vec![
+            StaticColliderBox {
+                aabb: Aabb::new(Vec3::new(-10.0, -0.5, -10.0), Vec3::new(10.0, 0.0, 10.0)),
+                penetration_resistance: 1.0,
+                surface_kind: 0,
+            },
+            StaticColliderBox {
+                aabb: Aabb::new(Vec3::new(-3.0, 0.0, 1.0), Vec3::new(3.0, 0.70, 5.0)),
+                penetration_resistance: 1.0,
+                surface_kind: 0,
+            },
+        ];
+        let mut cap = CharacterCapsule::new(Vec3::new(0.0, 0.0, 0.0), CharacterConfig::default());
+        cap.grounded = true;
+        let dt = 1.0 / 240.0;
+        for _ in 0..240 {
+            cap.velocity.z = 3.2;
+            cap.velocity.y -= 18.5 * dt;
+            cap.move_and_slide(dt, &boxes);
+        }
+        assert!(
+            cap.feet_pos.z > 2.0 && (cap.feet_pos.y - 0.70).abs() < 0.03,
+            "failed to climb 0.70m step: pos={:?} grounded={}",
             cap.feet_pos,
             cap.grounded
         );
