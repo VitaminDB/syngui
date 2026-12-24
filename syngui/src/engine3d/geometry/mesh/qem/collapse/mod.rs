@@ -255,6 +255,11 @@ pub fn run_fast_manifold_precollapse(
             if !norm_ok {
                 continue;
             }
+            if let (Some(ur), Some(vr)) = (u_ref_uv, v_uv_at_shared) {
+                if uv_dist_sq(ur, vr) > 0.0025 {
+                    continue;
+                }
+            }
 
             let dst_uv = v_uv_at_shared.or(u_ref_uv).unwrap_or([0.0, 0.0]);
             for &uti in u_ts {
@@ -333,11 +338,13 @@ fn find_matching_uv(
         }
         if let (Some(us), Some(ud)) = (uv_s, uv_d) {
             let d2 = uv_dist_sq(us, ref_uv);
-            if d2 < 1e-4 && best.map_or(true, |b| d2 < b.1) {
-                best = Some((ud, d2));
-            }
-            if relaxed && fallback.map_or(true, |b| d2 < b.1) {
-                fallback = Some((ud, d2));
+            if uv_dist_sq(us, ud) < 0.02 {
+                if d2 < 1e-4 && best.map_or(true, |b| d2 < b.1) {
+                    best = Some((ud, d2));
+                }
+                if relaxed && fallback.map_or(true, |b| d2 < b.1) {
+                    fallback = Some((ud, d2));
+                }
             }
         }
     }
@@ -993,6 +1000,10 @@ fn run_qem_pass(
                             t.uv[k][0] * (1.0 - tf) + uv_d[0] * tf,
                             t.uv[k][1] * (1.0 - tf) + uv_d[1] * tf,
                         ];
+                        if uv_dist_sq(t.uv[k], uv_n) > 0.02 {
+                            uv_ok = false;
+                            break;
+                        }
                         src_uv_updates.push((ti, k, uv_n));
                     }
                 }
@@ -1022,6 +1033,10 @@ fn run_qem_pass(
                                 uv_s[0] * (1.0 - tf) + t.uv[k][0] * tf,
                                 uv_s[1] * (1.0 - tf) + t.uv[k][1] * tf,
                             ];
+                            if uv_dist_sq(t.uv[k], uv_n) > 0.02 {
+                                uv_ok = false;
+                                break;
+                            }
                             dst_uv_updates.push((ti, k, uv_n));
                         }
                     }

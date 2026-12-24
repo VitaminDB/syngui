@@ -42,11 +42,27 @@ pub struct ViewportTelemetry {
     pub resolution: (u32, u32),
 }
 
+struct OpaqueGpu(Box<dyn Any + Send>);
+
+impl OpaqueGpu {
+    fn new(dev: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self(Box::new((dev, queue)))
+    }
+
+    fn clone_pair(&self) -> (wgpu::Device, wgpu::Queue) {
+        self.0
+            .downcast_ref::<(wgpu::Device, wgpu::Queue)>()
+            .unwrap()
+            .clone()
+    }
+}
+
 pub struct Viewport3DState {
     pub scene: Scene3D,
     pub meshes: MeshLibrary,
     pub quality: RenderQuality,
     pub shading: ShadingMode,
+    pub hide_coplanar_wire: bool,
     pub split_screen_x: Option<f32>,
     pub orbit: OrbitController,
     pub interactive_camera: bool,
@@ -61,6 +77,7 @@ pub struct Viewport3DState {
     pub pending_snapshot_path: Option<String>,
     pub telemetry: ViewportTelemetry,
     renderer: Option<OpaqueRenderer>,
+    gpu_device_queue: Option<OpaqueGpu>,
     viewport_px: (u32, u32),
     last_frame_instant: web_time::Instant,
 }
@@ -73,6 +90,7 @@ impl Viewport3DState {
             meshes,
             quality,
             shading: ShadingMode::Pbr,
+            hide_coplanar_wire: false,
             split_screen_x: None,
             orbit,
             interactive_camera: true,
@@ -87,6 +105,7 @@ impl Viewport3DState {
             pending_snapshot_path: None,
             telemetry: ViewportTelemetry::default(),
             renderer: None,
+            gpu_device_queue: None,
             viewport_px: (640, 360),
             last_frame_instant: web_time::Instant::now(),
         }
@@ -168,6 +187,10 @@ impl Viewport3DState {
     pub fn renderer_mut(&mut self) -> Option<&mut Engine3dRenderer> {
         self.renderer.as_mut().map(|r| r.as_mut())
     }
+
+    pub fn gpu_device_queue(&self) -> Option<(wgpu::Device, wgpu::Queue)> {
+        self.gpu_device_queue.as_ref().map(OpaqueGpu::clone_pair)
+    }
 }
 
 struct ViewportProducer {
@@ -207,6 +230,9 @@ impl GpuTextureProducer for ViewportProducer {
         st.telemetry.frame_ms = dt_sec * 1000.0;
         st.telemetry.resolution = (pw, ph);
 
+        if st.gpu_device_queue.is_none() {
+            st.gpu_device_queue = Some(OpaqueGpu::new(gpu.device.clone(), gpu.queue.clone()));
+        }
         let quality = st.quality;
         if st.renderer.is_none() {
             st.renderer = Some(OpaqueRenderer::new(Engine3dRenderer::new(
@@ -228,6 +254,7 @@ impl GpuTextureProducer for ViewportProducer {
             renderer,
             quality,
             shading,
+            hide_coplanar_wire,
             split_screen_x,
             telemetry,
             ..
@@ -235,6 +262,7 @@ impl GpuTextureProducer for ViewportProducer {
         let r = renderer.as_mut()?.as_mut();
         r.quality = *quality;
         r.shading = *shading;
+        r.hide_coplanar_wire = *hide_coplanar_wire;
         r.split_screen_x = *split_screen_x;
         if !scene.pending_particles.is_empty() {
             let spawns = std::mem::take(&mut scene.pending_particles);

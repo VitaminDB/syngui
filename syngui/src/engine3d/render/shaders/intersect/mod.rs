@@ -472,7 +472,22 @@ fn finalize_hit(hit_in: HitInfo, ro: vec3<f32>, rd: vec3<f32>) -> HitInfo {
         let h0 = area2 / max(le0, 1e-7);
         let h1 = area2 / max(le1, 1e-7);
         let h2 = area2 / max(le2, 1e-7);
-        hit.edge_dist = min(w * h0, min(hit.u * h1, hit.v * h2)) * avg_scale;
+        var d0 = w * h0;
+        var d1 = hit.u * h1;
+        var d2 = hit.v * h2;
+        if (u_cam.scene_extra.z & 0x10000u) != 0u {
+            let emask = bitcast<u32>(tri.v0.w);
+            if (emask & 1u) != 0u {
+                d0 = 1e6;
+            }
+            if (emask & 2u) != 0u {
+                d1 = 1e6;
+            }
+            if (emask & 4u) != 0u {
+                d2 = 1e6;
+            }
+        }
+        hit.edge_dist = min(d0, min(d1, d2)) * avg_scale;
         hit.has_vcol = tri.uv2_mat.w > 0.5;
         if hit.has_vcol {
             let vc0 = unpack_rgba8_f32(tri.n0.w);

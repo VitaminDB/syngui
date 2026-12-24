@@ -120,6 +120,7 @@ struct FrameTargets {
 pub struct Engine3dRenderer {
     pub quality: RenderQuality,
     pub shading: ShadingMode,
+    pub hide_coplanar_wire: bool,
     pub split_screen_x: Option<f32>,
     pub scene_buffers: GpuSceneBuffers,
     cam_buf: wgpu::Buffer,
@@ -355,6 +356,7 @@ impl Engine3dRenderer {
         Self {
             quality,
             shading: ShadingMode::Pbr,
+            hide_coplanar_wire: false,
             split_screen_x: None,
             scene_buffers,
             cam_buf,
@@ -704,7 +706,13 @@ impl Engine3dRenderer {
 
         let is_diag = self.shading.is_diagnostic();
         let is_realtime = self.quality.mode == RenderMode::Realtime || is_diag;
-        let cam_hash = hash_camera(&scene.camera, &scene.sky, self.shading, self.split_screen_x);
+        let cam_hash = hash_camera(
+            &scene.camera,
+            &scene.sky,
+            self.shading,
+            self.hide_coplanar_wire,
+            self.split_screen_x,
+        );
         if cam_hash != self.last_cam_hash || is_realtime {
             self.last_cam_hash = cam_hash;
             self.accumulated_samples = 0;
@@ -842,7 +850,7 @@ impl Engine3dRenderer {
             scene_extra: [
                 self.scene_buffers.decal_count,
                 self.particles.active_high_water,
-                self.shading.as_u32(),
+                self.shading.as_u32() | if self.hide_coplanar_wire { 0x10000 } else { 0 },
                 (split_fp & 0x3FFF_FFFF) | vis_buf_bit | opaque_shadow_bit,
             ],
             sky_zenith: [sky_zenith.x, sky_zenith.y, sky_zenith.z, 0.0],
@@ -1177,11 +1185,13 @@ fn hash_camera(
     cam: &crate::engine3d::camera::Camera3D,
     sky: &crate::engine3d::scene::SkyConfig,
     shading: ShadingMode,
+    hide_coplanar_wire: bool,
     split_screen_x: Option<f32>,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     shading.hash(&mut h);
+    hide_coplanar_wire.hash(&mut h);
     split_screen_x.map(f32::to_bits).hash(&mut h);
     for v in [
         cam.position.x,

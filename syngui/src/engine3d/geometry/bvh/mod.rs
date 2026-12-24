@@ -1,5 +1,6 @@
 use super::mesh::Mesh3D;
 use crate::engine3d::math::{Aabb, Mat4, Ray, Triangle, Vec3};
+use std::collections::HashMap;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
@@ -71,7 +72,75 @@ pub struct Tlas {
     pub bounds: Aabb,
 }
 
-fn pack_gpu_triangle(mesh: &Mesh3D, t: usize) -> (GpuTriangle, Aabb, Vec3) {
+fn compute_coplanar_edge_masks(mesh: &Mesh3D) -> Vec<u32> {
+    let tri_count = mesh.indices.len() / 3;
+    let mut masks = vec![0u32; tri_count];
+    if tri_count == 0 || mesh.vertices.is_empty() {
+        return masks;
+    }
+    let ext = (mesh.bounds.max - mesh.bounds.min).length().max(1e-4);
+    let inv_q = 1.0 / (ext * 1e-5).max(1e-6);
+    let mut pos_map: HashMap<(i64, i64, i64), u32> = HashMap::with_capacity(mesh.vertices.len());
+    let mut v_qid = Vec::with_capacity(mesh.vertices.len());
+    let mut next_q = 0u32;
+    for v in &mesh.vertices {
+        let key = (
+            (v.position[0] * inv_q).round() as i64,
+            (v.position[1] * inv_q).round() as i64,
+            (v.position[2] * inv_q).round() as i64,
+        );
+        let id = *pos_map.entry(key).or_insert_with(|| {
+            let cur = next_q;
+            next_q += 1;
+            cur
+        });
+        v_qid.push(id);
+    }
+
+    let mut tri_norms = Vec::with_capacity(tri_count);
+    let mut edge_map: HashMap<u64, (u32, u8, u8)> = HashMap::with_capacity(tri_count * 3 / 2);
+    let cos_thresh = 1.0_f32.to_radians().cos();
+
+    for t in 0..tri_count {
+        let i0 = mesh.indices[t * 3] as usize;
+        let i1 = mesh.indices[t * 3 + 1] as usize;
+        let i2 = mesh.indices[t * 3 + 2] as usize;
+        let p0 = mesh.vertices[i0].pos();
+        let p1 = mesh.vertices[i1].pos();
+        let p2 = mesh.vertices[i2].pos();
+        let n = (p1 - p0).cross(p2 - p0).normalize_or(Vec3::Y);
+        tri_norms.push(n);
+
+        let q = [v_qid[i0], v_qid[i1], v_qid[i2]];
+        let edges = [(q[1], q[2], 0u8), (q[2], q[0], 1u8), (q[0], q[1], 2u8)];
+        for (a, b, bit) in edges {
+            if a == b {
+                continue;
+            }
+            let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+            let ek = ((lo as u64) << 32) | (hi as u64);
+            if let Some(entry) = edge_map.get_mut(&ek) {
+                if entry.2 == 1 {
+                    let other_t = entry.0 as usize;
+                    if tri_norms[other_t].dot(n) >= cos_thresh {
+                        masks[other_t] |= 1u32 << entry.1;
+                        masks[t] |= 1u32 << bit;
+                    }
+                    entry.2 = 2;
+                } else {
+                    let other_t = entry.0 as usize;
+                    masks[other_t] &= !(1u32 << entry.1);
+                    entry.2 = 3;
+                }
+            } else {
+                edge_map.insert(ek, (t as u32, bit, 1));
+            }
+        }
+    }
+    masks
+}
+
+fn pack_gpu_triangle(mesh: &Mesh3D, t: usize, coplanar_mask: u32) -> (GpuTriangle, Aabb, Vec3) {
     let i0 = mesh.indices[t * 3] as usize;
     let i1 = mesh.indices[t * 3 + 1] as usize;
     let i2 = mesh.indices[t * 3 + 2] as usize;
@@ -94,7 +163,7 @@ fn pack_gpu_triangle(mesh: &Mesh3D, t: usize) -> (GpuTriangle, Aabb, Vec3) {
     let uv_area = (du1 * dv2 - du2 * dv1).abs();
     let uv_world_scale = (uv_area / world_area).sqrt();
     let tri = GpuTriangle {
-        v0: [p0.x, p0.y, p0.z, 0.0],
+        v0: [p0.x, p0.y, p0.z, f32::from_bits(coplanar_mask)],
         v1: [p1.x, p1.y, p1.z, 0.0],
         v2: [p2.x, p2.y, p2.z, 0.0],
         n0: [v0.normal[0], v0.normal[1], v0.normal[2], 0.0],
@@ -114,10 +183,11 @@ pub fn build_blas_flat(mesh: &Mesh3D) -> Blas {
     if tri_count == 0 {
         return Blas::default();
     }
+    let coplanar_masks = compute_coplanar_edge_masks(mesh);
     let mut triangles = Vec::with_capacity(tri_count);
     let mut bounds = Aabb::EMPTY;
     for t in 0..tri_count {
-        let (tri, b, _) = pack_gpu_triangle(mesh, t);
+        let (tri, b, _) = pack_gpu_triangle(mesh, t, coplanar_masks[t]);
         bounds.grow_point(b.min);
         bounds.grow_point(b.max);
         triangles.push(tri);
@@ -142,13 +212,14 @@ pub fn build_blas_sah(mesh: &Mesh3D) -> Blas {
         return Blas::default();
     }
 
+    let coplanar_masks = compute_coplanar_edge_masks(mesh);
     let mut triangles = Vec::with_capacity(tri_count);
     let mut centroids = Vec::with_capacity(tri_count);
     let mut tri_aabbs = Vec::with_capacity(tri_count);
     let mut prim_indices: Vec<u32> = (0..tri_count as u32).collect();
 
     for t in 0..tri_count {
-        let (tri, b, c) = pack_gpu_triangle(mesh, t);
+        let (tri, b, c) = pack_gpu_triangle(mesh, t, coplanar_masks[t]);
         tri_aabbs.push(b);
         centroids.push(c);
         triangles.push(tri);

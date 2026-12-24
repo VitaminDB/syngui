@@ -773,7 +773,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     var first_prev_depth = 1e6;
     var first_motion = vec2<f32>(0.0);
 
-    let shading_mode = u_cam.scene_extra.z;
+    let shading_mode = u_cam.scene_extra.z & 0xFFFFu;
     let split_fp = u_cam.scene_extra.w & 0x3FFFFFFFu;
     var side_mask = 0u;
     if split_fp > 0u {
