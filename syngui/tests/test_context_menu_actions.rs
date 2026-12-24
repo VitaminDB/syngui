@@ -9,6 +9,7 @@ use syngui::core::Point;
 use syngui::input::{Event, MouseButton};
 use syngui::testing::*;
 use syngui::widgets::containers::Stack;
+use syngui::widgets::overlay::{ContextMenu, MenuItem};
 use syngui::widgets::visual::MarkdownView;
 
 #[test]
@@ -296,4 +297,37 @@ fn code_editor_runs_menu_commands() {
     if let Some(text) = copied {
         assert_eq!(text, "скопируй меня");
     }
+}
+
+/// Правый щелчок меняет выбор, от которого зависит само меню: `Reactive`
+/// пересобирает его с новыми сигналами, но открытое меню остаётся открытым
+/// и показывает новые пункты.
+#[test]
+fn menu_stays_open_when_the_click_rebuilds_it() {
+    let chosen = syngui::signal::use_signal(String::new());
+    let mut h = TestHarness::new(Box::new(Stack::new().child(syngui::prelude::Reactive::new(
+        move || -> Vec<Box<dyn syngui::prelude::Widget>> {
+            let now = chosen.get();
+            let tree = syngui::prelude::TreeView::new(vec![syngui::prelude::TreeNode::leaf(
+                "row", "row",
+            )])
+            .on_context(move |id| chosen.set(id.to_string()));
+            vec![Box::new(
+                ContextMenu::new()
+                    .child(tree)
+                    .items(vec![MenuItem::new("act", format!("act:{now}"))]),
+            )]
+        },
+    ))));
+    h.layout(400.0, 300.0);
+    h.rebuild();
+    h.layout(400.0, 300.0);
+    h.paint();
+    h.send_event(&Event::MouseDown {
+        button: MouseButton::Right,
+        position: Point::new(60.0, 10.0),
+    });
+    h.rebuild();
+    h.layout(400.0, 300.0);
+    assert!(format!("{:?}", h.paint()).contains("act:row"));
 }

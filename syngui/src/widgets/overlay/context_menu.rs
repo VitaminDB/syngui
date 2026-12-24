@@ -133,6 +133,10 @@ struct ContextMenuElement {
 impl Element for ContextMenuElement {
     fn update(&mut self, widget: &dyn Widget, _ctx: &mut UpdateContext) {
         if let Some(cm) = widget.as_any().downcast_ref::<ContextMenu>() {
+            if cm.menu_open != self.menu_open && self.menu_open.get_untracked() {
+                cm.menu_pos.set(self.menu_pos.get_untracked());
+                cm.menu_open.set(true);
+            }
             self.menu_items = cm.menu_items.clone();
             self.on_select = cm.on_select.clone();
             self.menu_open = cm.menu_open;
