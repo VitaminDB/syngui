@@ -11,8 +11,10 @@ use crate::engine3d::render::gbuffer::{VisBufferPass, VisCameraUniform};
 use crate::engine3d::render::gpu_scene::{GpuCameraUniform, GpuSceneBuffers, GpuVolumeHeader};
 use crate::engine3d::render::particles::{GpuParticleSystem, ParticleSpawn};
 use crate::engine3d::render::shaders;
+#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+use crate::engine3d::render::upscaler::Dlss5Pipeline;
 use crate::engine3d::render::upscaler::{
-    halton_jitter_px, ResolvedUpscaler, UpscalerMode, UpscalerPipeline,
+    halton_jitter_px, Dlss5Config, ResolvedUpscaler, UpscalerMode, UpscalerPipeline,
 };
 use crate::engine3d::scene::Scene3D;
 use crate::gpu::GpuShared;
@@ -74,6 +76,7 @@ pub struct RenderQuality {
     pub lock_noise_seed: bool,
     pub render_scale: f32,
     pub upscaler: UpscalerMode,
+    pub dlss5: Dlss5Config,
     pub denoiser: DenoiserConfig,
     pub post: PostProcessConfig,
 }
@@ -90,6 +93,7 @@ impl Default for RenderQuality {
             lock_noise_seed: false,
             render_scale: 1.0,
             upscaler: UpscalerMode::Auto,
+            dlss5: Dlss5Config::default(),
             denoiser: DenoiserConfig::default(),
             post: PostProcessConfig::default(),
         }
@@ -148,6 +152,8 @@ pub struct Engine3dRenderer {
     post_pipeline: wgpu::ComputePipeline,
     post_tex_pipeline: wgpu::ComputePipeline,
     upscaler: UpscalerPipeline,
+    #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+    dlss5: Dlss5Pipeline,
     upscaler_reset: bool,
     last_frame_ms: f32,
     particles: GpuParticleSystem,
@@ -426,6 +432,8 @@ impl Engine3dRenderer {
             cache: None,
         });
         let upscaler = UpscalerPipeline::new(device);
+        #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+        let dlss5 = Dlss5Pipeline::new(device);
 
         let scene_bg = create_scene_bg(device, &scene_bgl, &cam_buf, &scene_buffers);
 
@@ -451,6 +459,8 @@ impl Engine3dRenderer {
             post_pipeline,
             post_tex_pipeline,
             upscaler,
+            #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+            dlss5,
             upscaler_reset: true,
             last_frame_ms: 16.6,
             particles,
@@ -520,6 +530,17 @@ impl Engine3dRenderer {
 
     pub fn active_upscaler_name(&self) -> &'static str {
         self.upscaler.active_label()
+    }
+
+    pub fn active_dlss5_passes(&self) -> u32 {
+        #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+        {
+            self.dlss5.active_passes()
+        }
+        #[cfg(not(all(target_os = "linux", not(target_arch = "wasm32"))))]
+        {
+            0
+        }
     }
 
     pub fn invalidate_scene(&mut self) {
@@ -1329,15 +1350,38 @@ impl Engine3dRenderer {
         }
 
         self.last_rendered_cam = Some((cur_pos, right, up, fwd, half_h, cur_squeeze));
-        (&t.output_view, t.generation)
+        #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+        if is_realtime && !is_diag && self.quality.dlss5.passes > 0 {
+            let t_ref = self.targets.as_ref().unwrap();
+            let out_dims = (t_ref.display_width, t_ref.display_height);
+            if let Some(pair) = self.dlss5.process(
+                &gpu.device,
+                &gpu.queue,
+                encoder,
+                self.quality.dlss5,
+                &t_ref.output_view,
+                out_dims,
+            ) {
+                return pair;
+            }
+        } else {
+            self.dlss5.clear_active();
+        }
+        let t_final = self.targets.as_ref().unwrap();
+        (&t_final.output_view, t_final.generation)
     }
 
     pub fn output_texture(&self) -> Option<&wgpu::Texture> {
+        #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+        if let Some(tex) = self.dlss5.final_texture() {
+            return Some(tex);
+        }
         self.targets.as_ref().map(|t| &t.output_tex)
     }
 
     pub fn readback_rgba8(&self, gpu: &GpuShared) -> Option<(u32, u32, Vec<u8>)> {
         let t = self.targets.as_ref()?;
+        let src_tex = self.output_texture()?;
         let w = t.display_width;
         let h = t.display_height;
         let bpp = 8u32;
@@ -1356,7 +1400,7 @@ impl Engine3dRenderer {
             });
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &t.output_tex,
+                texture: src_tex,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,

@@ -5,6 +5,31 @@ use super::taau;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dlss5Config {
+    pub passes: u32,
+    pub style: u32,
+    pub intensity: f32,
+    pub local_tone: f32,
+    pub local_structure: f32,
+    pub sharpness: f32,
+    pub working_scale: f32,
+}
+
+impl Default for Dlss5Config {
+    fn default() -> Self {
+        Self {
+            passes: 0,
+            style: 0,
+            intensity: 1.0,
+            local_tone: 1.0,
+            local_structure: 1.0,
+            sharpness: 0.0,
+            working_scale: 0.67,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum UpscalerMode {
     #[default]

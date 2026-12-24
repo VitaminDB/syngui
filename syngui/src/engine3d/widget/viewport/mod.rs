@@ -80,6 +80,7 @@ pub struct Viewport3DState {
     pub pending_snapshot_path: Option<String>,
     pub telemetry: ViewportTelemetry,
     pub upscaler_code: Arc<AtomicU8>,
+    pub dlss5_passes_active: Arc<AtomicU8>,
     renderer: Option<OpaqueRenderer>,
     gpu_device_queue: Option<OpaqueGpu>,
     viewport_px: (u32, u32),
@@ -109,6 +110,7 @@ impl Viewport3DState {
             pending_snapshot_path: None,
             telemetry: ViewportTelemetry::default(),
             upscaler_code: Arc::new(AtomicU8::new(0)),
+            dlss5_passes_active: Arc::new(AtomicU8::new(0)),
             renderer: None,
             gpu_device_queue: None,
             viewport_px: (640, 360),
@@ -277,6 +279,7 @@ impl GpuTextureProducer for ViewportProducer {
             split_screen_x,
             telemetry,
             upscaler_code,
+            dlss5_passes_active,
             ..
         } = &mut *st;
         let r = renderer.as_mut()?.as_mut();
@@ -312,6 +315,7 @@ impl GpuTextureProducer for ViewportProducer {
             _ => 0,
         };
         upscaler_code.store(code, Ordering::Relaxed);
+        dlss5_passes_active.store(r.active_dlss5_passes().min(255) as u8, Ordering::Relaxed);
         #[cfg(feature = "image")]
         if let Some(path) = snap_path {
             let mut enc2 = gpu

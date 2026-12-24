@@ -38,7 +38,7 @@ pub use physics::{
 };
 pub use post::{PostProcessConfig, ToneMapMode};
 pub use render::{
-    Decal3D, DecalKind, DenoiserConfig, Engine3dRenderer, GpuDecal, GpuParticle,
+    Decal3D, DecalKind, DenoiserConfig, Dlss5Config, Engine3dRenderer, GpuDecal, GpuParticle,
     GpuParticleSystem, GpuVolumeHeader, ParticleSpawn, RenderMode, RenderQuality, ResolvedUpscaler,
     ShadingMode, UpscalerMode,
 };

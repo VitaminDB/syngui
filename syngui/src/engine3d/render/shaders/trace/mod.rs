@@ -315,15 +315,13 @@ fn trace_shadow_transmittance(ro_init: vec3<f32>, rd: vec3<f32>, t_max: f32, sid
     return tr;
 }
 
-fn ign2d(p: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
-}
-
 fn r2_blue_noise(gid: vec2<u32>, frame: u32, salt: f32) -> vec2<f32> {
     let f = f32(frame & 1023u);
-    let p = vec2<f32>(gid) + vec2<f32>(salt * 17.0, salt * 31.0);
-    let n0 = ign2d(p);
-    let n1 = ign2d(p + vec2<f32>(5.588238, 11.176476));
+    let salt_u = u32(salt * 4096.0);
+    let h0 = pcg_hash(gid.x * 374761393u ^ gid.y * 668265263u ^ (salt_u * 2246822519u));
+    let h1 = pcg_hash(h0 ^ 0x9E3779B9u);
+    let n0 = f32(h0 & 0x00FFFFFFu) * (1.0 / 16777216.0);
+    let n1 = f32(h1 & 0x00FFFFFFu) * (1.0 / 16777216.0);
     return vec2<f32>(
         fract(n0 + f * 0.7548776662),
         fract(n1 + f * 0.5698402909),
