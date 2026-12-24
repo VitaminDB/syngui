@@ -79,6 +79,16 @@ fn cs_dlss5_compose(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ref_srgb = textureSampleLevel(ref_tex, lin_sampler, uv, 0.0).rgb;
     let ans_srgb = textureSampleLevel(ans_tex, lin_sampler, uv, 0.0).rgb;
 
+    let inv = vec2<f32>(1.0 / f32(w), 1.0 / f32(h));
+    let o_l = lin_to_srgb(max(textureLoad(orig_tex, clamp(p + vec2<i32>(-2, 0), vec2<i32>(0), vec2<i32>(i32(w) - 1, i32(h) - 1)), 0).rgb, vec3<f32>(0.0)));
+    let o_r = lin_to_srgb(max(textureLoad(orig_tex, clamp(p + vec2<i32>(2, 0), vec2<i32>(0), vec2<i32>(i32(w) - 1, i32(h) - 1)), 0).rgb, vec3<f32>(0.0)));
+    let o_u = lin_to_srgb(max(textureLoad(orig_tex, clamp(p + vec2<i32>(0, -2), vec2<i32>(0), vec2<i32>(i32(w) - 1, i32(h) - 1)), 0).rgb, vec3<f32>(0.0)));
+    let o_d = lin_to_srgb(max(textureLoad(orig_tex, clamp(p + vec2<i32>(0, 2), vec2<i32>(0), vec2<i32>(i32(w) - 1, i32(h) - 1)), 0).rgb, vec3<f32>(0.0)));
+    let r_l = textureSampleLevel(ref_tex, lin_sampler, uv + vec2<f32>(-2.0 * inv.x, 0.0), 0.0).rgb;
+    let r_r = textureSampleLevel(ref_tex, lin_sampler, uv + vec2<f32>(2.0 * inv.x, 0.0), 0.0).rgb;
+    let r_u = textureSampleLevel(ref_tex, lin_sampler, uv + vec2<f32>(0.0, -2.0 * inv.y), 0.0).rgb;
+    let r_d = textureSampleLevel(ref_tex, lin_sampler, uv + vec2<f32>(0.0, 2.0 * inv.y), 0.0).rgb;
+
     var composed_srgb: vec3<f32>;
     if u_cmp.direct_replace != 0u {
         composed_srgb = ans_srgb;
@@ -86,14 +96,16 @@ fn cs_dlss5_compose(@builtin(global_invocation_id) gid: vec3<u32>) {
         let luma_w = vec3<f32>(0.2126, 0.7152, 0.0722);
         let l_ref = dot(ref_srgb, luma_w);
         let l_ans = dot(ans_srgb, luma_w);
-        let ratio = clamp((l_ans + 0.05) / (l_ref + 0.05), 0.50, 1.85);
+        let ratio = clamp((l_ans + 0.05) / (l_ref + 0.05), 0.55, 1.75);
         let scaled = orig_srgb * ratio;
-        let chroma_edit = (ans_srgb - ref_srgb * ratio) * 0.78;
+        let chroma_edit = (ans_srgb - ref_srgb * ratio) * 0.72;
         composed_srgb = clamp(scaled + chroma_edit, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
-    let disoccl = length(orig_srgb - ref_srgb);
-    let valid_w = 1.0 - smoothstep(0.06, 0.24, disoccl);
+    let d0 = length(orig_srgb - ref_srgb);
+    let d1 = max(max(length(o_l - r_l), length(o_r - r_r)), max(length(o_u - r_u), length(o_d - r_d)));
+    let disoccl = max(d0, d1 * 0.85);
+    let valid_w = 1.0 - smoothstep(0.035, 0.14, disoccl);
     let blended = mix(orig_srgb, composed_srgb, clamp(u_cmp.intensity, 0.0, 1.0) * valid_w);
     textureStore(out_tex, p, vec4<f32>(srgb_to_lin(blended), 1.0));
 }
@@ -140,6 +152,7 @@ struct Dlss5Targets {
     final_tex: wgpu::Texture,
     final_view: wgpu::TextureView,
     staging: [StagingSlot; 3],
+    pending_ref_bytes: Vec<u8>,
     has_answer: bool,
     generation: u64,
 }
@@ -413,6 +426,7 @@ impl Dlss5Pipeline {
                 mk_slot("e3d_dlss5_stg1"),
                 mk_slot("e3d_dlss5_stg2"),
             ],
+            pending_ref_bytes: Vec::with_capacity((pw as usize) * (ph as usize) * 4),
             has_answer: false,
             generation,
         });
@@ -447,7 +461,8 @@ impl Dlss5Pipeline {
         let (dw, dh) = t.display_dims;
 
         if let Some((aw, ah, answer_bytes)) = self.transport.try_collect_answer() {
-            if aw == pw && ah == ph {
+            let need = (pw as usize) * (ph as usize) * 4;
+            if aw == pw && ah == ph && t.pending_ref_bytes.len() == need {
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &t.ans_tex,
@@ -456,6 +471,25 @@ impl Dlss5Pipeline {
                         aspect: wgpu::TextureAspect::All,
                     },
                     answer_bytes,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(pw * 4),
+                        rows_per_image: Some(ph),
+                    },
+                    wgpu::Extent3d {
+                        width: pw,
+                        height: ph,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &t.ref_tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &t.pending_ref_bytes,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(pw * 4),
@@ -497,25 +531,18 @@ impl Dlss5Pipeline {
                         t.padded_row as usize,
                     );
                     if sent {
-                        queue.write_texture(
-                            wgpu::TexelCopyTextureInfo {
-                                texture: &t.ref_tex,
-                                mip_level: 0,
-                                origin: wgpu::Origin3d::ZERO,
-                                aspect: wgpu::TextureAspect::All,
-                            },
-                            &data,
-                            wgpu::TexelCopyBufferLayout {
-                                offset: 0,
-                                bytes_per_row: Some(t.padded_row),
-                                rows_per_image: Some(ph),
-                            },
-                            wgpu::Extent3d {
-                                width: pw,
-                                height: ph,
-                                depth_or_array_layers: 1,
-                            },
-                        );
+                        let row_bytes = (pw as usize) * 4;
+                        let padded = t.padded_row as usize;
+                        t.pending_ref_bytes.resize(row_bytes * (ph as usize), 0);
+                        if padded == row_bytes {
+                            t.pending_ref_bytes.copy_from_slice(&data[..row_bytes * (ph as usize)]);
+                        } else {
+                            for y in 0..ph as usize {
+                                let src = &data[y * padded..y * padded + row_bytes];
+                                let dst = &mut t.pending_ref_bytes[y * row_bytes..(y + 1) * row_bytes];
+                                dst.copy_from_slice(src);
+                            }
+                        }
                     }
                     drop(data);
                     slot.buf.unmap();
