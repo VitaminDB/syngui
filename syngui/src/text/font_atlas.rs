@@ -1194,7 +1194,8 @@ impl FontAtlas {
         None
     }
 
-    /// Семейство моноширинное (по метрикам его обычного начертания).
+    /// Семейство моноширинное: буквы обычного начертания одной ширины. Пометка в самом
+    /// шрифте не годится — у Nerd Font с широкими значками она снята.
     fn family_is_monospace(&mut self, family: &str) -> bool {
         let Some((idx_regular, _)) = self.load_font_family(family) else {
             return false;
@@ -1203,7 +1204,15 @@ impl FontAtlas {
             .get(idx_regular as usize)
             .and_then(|f| f.as_ref())
             .and_then(|f| f.font_ref())
-            .is_some_and(|r| r.metrics(&[]).is_monospace)
+            .is_some_and(|r| {
+                let (charmap, metrics) = (r.charmap(), r.glyph_metrics(&[]));
+                let width = |c: char| match charmap.map(c) {
+                    0 => None,
+                    glyph => Some(metrics.advance_width(glyph)),
+                };
+                let first = width('i');
+                first.is_some_and(|w| w > 0.0) && ['l', 'M', 'W', '.'].into_iter().all(|c| width(c) == first)
+            })
     }
 
     fn ensure_glyph_family(
@@ -2301,14 +2310,16 @@ mod private_use_tests {
         };
         let mut atlas = FontAtlas::with_config(&device, &queue, Some("Inter".into()));
         atlas.set_icon_font_data(crate::text::icon_fonts::material::FONT_DATA.to_vec());
-        let family = "NotoMono Nerd Font Mono";
-        if !atlas.family_is_monospace(family) {
-            return; // Nerd Font на машине нет
+        // У обычного варианта значки шире буквы, и признак isFixedPitch в нём снят.
+        for family in ["NotoMono Nerd Font Mono", "NotoMono Nerd Font"] {
+            if atlas.load_font_family(family).is_none() {
+                continue; // Nerd Font на машине нет
+            }
+            let key = atlas
+                .ensure_glyph_weighted('\u{E0B0}', 20, FontWeight(400), Some(family))
+                .expect("глиф powerline");
+            assert_ne!(key.font_index, FONT_ICON, "{family}");
         }
-        let key = atlas
-            .ensure_glyph_weighted('\u{E0B0}', 20, FontWeight(400), Some(family))
-            .expect("глиф powerline");
-        assert_ne!(key.font_index, FONT_ICON);
         // Без семейства значок по-прежнему из иконочного шрифта.
         let key = atlas
             .ensure_glyph_weighted('\u{E0B0}', 20, FontWeight(400), None)
