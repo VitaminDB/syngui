@@ -462,6 +462,9 @@ pub(crate) fn gpu_renderer_with(size: (u32, u32), scale: f64, high_performance: 
             | wgpu::Features::FLOAT32_FILTERABLE
             | wgpu::Features::TIMESTAMP_QUERY
             | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+            | wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+            | wgpu::Features::TEXTURE_COMPRESSION_BC
             | wgpu::Features::EXPERIMENTAL_RAY_QUERY);
     #[cfg(not(feature = "engine3d"))]
     let required_features = wgpu::Features::empty();

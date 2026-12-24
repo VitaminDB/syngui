@@ -23,10 +23,9 @@ fn sample_hg(wo: vec3<f32>, g: f32, u: vec2<f32>) -> vec3<f32> {
     return normalize(onb * vec3<f32>(sin_t * cos(phi), sin_t * sin(phi), cos_t));
 }
 
-fn cloud_grad(ix: i32, iy: i32) -> vec2<f32> {
+fn cloud_val(ix: i32, iy: i32) -> f32 {
     let h = pcg_hash(bitcast<u32>(ix * 374761393 + iy * 668265263));
-    let a = f32(h & 1023u) * (TAU / 1024.0);
-    return vec2<f32>(cos(a), sin(a));
+    return f32(h & 1023u) * (1.0 / 1023.0);
 }
 
 fn cloud_noise(p: vec2<f32>) -> f32 {
@@ -34,24 +33,23 @@ fn cloud_noise(p: vec2<f32>) -> f32 {
     let ix = i32(fi.x);
     let iy = i32(fi.y);
     let f = p - fi;
-    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let n00 = dot(cloud_grad(ix, iy), f);
-    let n10 = dot(cloud_grad(ix + 1, iy), f - vec2<f32>(1.0, 0.0));
-    let n01 = dot(cloud_grad(ix, iy + 1), f - vec2<f32>(0.0, 1.0));
-    let n11 = dot(cloud_grad(ix + 1, iy + 1), f - vec2<f32>(1.0, 1.0));
-    let v = mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y);
-    return v * 0.5 + 0.5;
+    let u = f * f * (vec2<f32>(3.0) - 2.0 * f);
+    let n00 = cloud_val(ix, iy);
+    let n10 = cloud_val(ix + 1, iy);
+    let n01 = cloud_val(ix, iy + 1);
+    let n11 = cloud_val(ix + 1, iy + 1);
+    return mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y);
 }
 
 fn cloud_fbm(p_in: vec2<f32>) -> f32 {
     var p = p_in;
     var v = 0.0;
-    var a = 0.52;
+    var a = 0.56;
     let rot = mat2x2<f32>(0.80, 0.60, -0.60, 0.80);
-    for (var i = 0; i < 5; i += 1) {
+    for (var i = 0; i < 3; i += 1) {
         v += a * cloud_noise(p);
-        p = rot * p * 2.08 + vec2<f32>(17.3, -11.7);
-        a *= 0.48;
+        p = rot * p * 2.12 + vec2<f32>(17.3, -11.7);
+        a *= 0.46;
     }
     return v;
 }
@@ -108,14 +106,13 @@ fn eval_physical_sky(rd: vec3<f32>, include_sun_disk: bool) -> vec3<f32> {
     if include_sun_disk && cos_v > 0.03 && cos_s > -0.05 {
         let wind = f32(u_cam.render_dims.z) * 0.00012;
         let dome_uv = rd.xz / max(cos_v + 0.22, 0.22) * 1.15 + vec2<f32>(wind, wind * 0.35);
-        let warp = vec2<f32>(cloud_fbm(dome_uv * 0.9 + vec2<f32>(4.2, 1.7)), cloud_fbm(dome_uv * 0.9 + vec2<f32>(-3.1, 6.4)));
-        let n1 = cloud_fbm(dome_uv + warp * 0.75);
-        let n2 = cloud_fbm(dome_uv + warp * 0.75 + sun_dir.xz * 0.14);
+        let n1 = cloud_fbm(dome_uv);
         let cov = smoothstep(0.52, 0.78, n1) * smoothstep(0.03, 0.24, cos_v);
         if cov > 0.005 {
-            let shade = clamp(0.62 + (n1 - n2) * 2.6 + max(cos_vs, 0.0) * 0.40, 0.28, 1.38);
+            let n2 = cloud_noise(dome_uv + sun_dir.xz * 0.14);
+            let shade = clamp(0.66 + (n1 - n2) * 1.8 + max(cos_vs, 0.0) * 0.40, 0.30, 1.38);
             let cloud_lit = (sun_trans * sun_intensity * 0.22 * shade + vec3<f32>(0.22, 0.28, 0.38) * max(cos_s, 0.08) * 0.45);
-            sky = mix(sky, cloud_lit, cov * 0.85);
+            sky = mix(sky, cloud_lit, cov * 0.82);
         }
     }
 
@@ -245,8 +242,14 @@ fn eval_sky_irradiance(n: vec3<f32>) -> vec3<f32> {
 }
 
 fn eval_sky_prefiltered(r: vec3<f32>, roughness: f32) -> vec3<f32> {
-    let sharp = eval_physical_sky(r, false);
     let blur = eval_sky_irradiance(r);
+    if roughness >= 0.45 || u_cam.sky_params.w < 0.5 {
+        let up_s = mix(u_cam.sky_horizon.xyz, u_cam.sky_zenith.xyz, clamp(r.y, 0.0, 1.0));
+        let gnd_s = u_cam.sky_ground.xyz * (max(u_cam.sky_sun_dir.y, 0.08) * 0.9 + 0.22) * u_cam.sky_ground.w;
+        let approx = mix(gnd_s, up_s, smoothstep(-0.15, 0.20, r.y));
+        return mix(approx, blur, clamp(roughness * roughness, 0.0, 1.0));
+    }
+    let sharp = eval_physical_sky(r, false);
     return mix(sharp, blur, clamp(roughness * roughness, 0.0, 1.0));
 }
 

@@ -78,7 +78,7 @@ fn skin_vertex(idx: u32) -> SkinnedVert {
     return SkinnedVert(p, n, vec4<f32>(t, v.tangent.w));
 }
 
-@compute @workgroup_size(64, 1, 1)
+@compute @workgroup_size(128, 1, 1)
 fn cs_skin_tris(@builtin(global_invocation_id) gid: vec3<u32>) {
     let tid = gid.x;
     if tid >= params.tri_count {
@@ -156,13 +156,13 @@ struct GpuSkinnedBlasEntry {
     tri_count: u32,
     node_offset: u32,
     joints_buf: wgpu::Buffer,
-    verts_in_buf: wgpu::Buffer,
-    tri_indices_buf: wgpu::Buffer,
-    level_nodes_buf: wgpu::Buffer,
+    _verts_in_buf: wgpu::Buffer,
+    _tri_indices_buf: wgpu::Buffer,
+    _level_nodes_buf: wgpu::Buffer,
     level_ranges: Vec<(u32, u32)>,
-    level_param_bufs: Vec<wgpu::Buffer>,
+    _level_param_bufs: Vec<wgpu::Buffer>,
     level_bgs: Vec<wgpu::BindGroup>,
-    tri_param_buf: wgpu::Buffer,
+    _tri_param_buf: wgpu::Buffer,
     tri_bg: wgpu::BindGroup,
 }
 
@@ -348,7 +348,12 @@ impl GpuSkinBlasPipeline {
                 tri_indices.push([0, 0, 0, 0]);
             }
         }
-        let (level_nodes, level_ranges) = build_blas_levels(blas);
+        let hw_rt = scene_buffers.hw_rt.enabled;
+        let (level_nodes, level_ranges) = if hw_rt {
+            (vec![0u32], Vec::new())
+        } else {
+            build_blas_levels(blas)
+        };
         let joints_init: Vec<[[f32; 4]; 4]> = if skin.bone_matrices.is_empty() {
             vec![Mat4::IDENTITY.cols]
         } else {
@@ -442,13 +447,13 @@ impl GpuSkinBlasPipeline {
             tri_count,
             node_offset,
             joints_buf,
-            verts_in_buf,
-            tri_indices_buf,
-            level_nodes_buf,
+            _verts_in_buf: verts_in_buf,
+            _tri_indices_buf: tri_indices_buf,
+            _level_nodes_buf: level_nodes_buf,
             level_ranges,
-            level_param_bufs,
+            _level_param_bufs: level_param_bufs,
             level_bgs,
-            tri_param_buf,
+            _tri_param_buf: tri_param_buf,
             tri_bg,
         })
     }
@@ -511,7 +516,7 @@ impl GpuSkinBlasPipeline {
                 });
                 pass.set_pipeline(&self.skin_tris_pipe);
                 pass.set_bind_group(0, &entry.tri_bg, &[]);
-                pass.dispatch_workgroups(entry.tri_count.div_ceil(64), 1, 1);
+                pass.dispatch_workgroups(entry.tri_count.div_ceil(128), 1, 1);
             }
             if hw_rt {
                 dirty_hw_meshes.push(mi);

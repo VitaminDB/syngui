@@ -92,27 +92,26 @@ struct FrameTargets {
     width: u32,
     height: u32,
     generation: u64,
-    accum_buf: wgpu::Buffer,
-    prev_accum_buf: wgpu::Buffer,
+    _accum_bufs: [wgpu::Buffer; 2],
     _denoise_a: wgpu::Buffer,
     _denoise_b: wgpu::Buffer,
     _aov_albedo: wgpu::Buffer,
-    aov_normal_depth: wgpu::Buffer,
-    prev_aov_normal_depth: wgpu::Buffer,
-    aov_motion_var: wgpu::Buffer,
-    prev_aov_motion_var: wgpu::Buffer,
+    _nd_bufs: [wgpu::Buffer; 2],
+    _mv_bufs: [wgpu::Buffer; 2],
     output_tex: wgpu::Texture,
     output_view: wgpu::TextureView,
     _vis_tex: wgpu::Texture,
     vis_view: wgpu::TextureView,
     _depth_tex: wgpu::Texture,
     depth_view: wgpu::TextureView,
-    pt_target_bg: wgpu::BindGroup,
-    dn_bgs: Vec<wgpu::BindGroup>,
-    particle_bg_accum: wgpu::BindGroup,
-    particle_bg_a: wgpu::BindGroup,
-    particle_bg_b: wgpu::BindGroup,
-    post_bg_accum: wgpu::BindGroup,
+    pt_target_direct: [wgpu::BindGroup; 2],
+    pt_target_filtered: [wgpu::BindGroup; 2],
+    dn_bgs_direct: [Vec<wgpu::BindGroup>; 2],
+    dn_bgs_filtered: [Vec<wgpu::BindGroup>; 2],
+    particle_bg_accum: [wgpu::BindGroup; 2],
+    particle_bg_a: [wgpu::BindGroup; 2],
+    particle_bg_b: [wgpu::BindGroup; 2],
+    post_bg_accum: [wgpu::BindGroup; 2],
     post_bg_a: wgpu::BindGroup,
     post_bg_b: wgpu::BindGroup,
 }
@@ -132,6 +131,7 @@ pub struct Engine3dRenderer {
     post_bgl: wgpu::BindGroupLayout,
     scene_bg: wgpu::BindGroup,
     pt_pipeline: wgpu::ComputePipeline,
+    pt_rt_pipeline: wgpu::ComputePipeline,
     vis_pass: VisBufferPass,
     dn_pipeline: wgpu::ComputePipeline,
     post_pipeline: wgpu::ComputePipeline,
@@ -311,6 +311,14 @@ impl Engine3dRenderer {
             compilation_options: Default::default(),
             cache: None,
         });
+        let pt_rt_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("e3d_pt_rt_pipe"),
+            layout: Some(&pt_pl),
+            module: &pt_mod,
+            entry_point: Some("cs_pathtrace_realtime"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
 
         let mut vis_pass = VisBufferPass::new(device);
         vis_pass.rebind(device, &scene_buffers.inst_buf, &scene_buffers.hw_rt.rt_pos_buf);
@@ -368,6 +376,7 @@ impl Engine3dRenderer {
             post_bgl,
             scene_bg,
             pt_pipeline,
+            pt_rt_pipeline,
             vis_pass,
             dn_pipeline,
             post_pipeline,
@@ -468,26 +477,24 @@ impl Engine3dRenderer {
         {
             return;
         }
-        let px_bytes = (w as u64) * (h as u64) * 16;
-        let mk_buf = |label: &str| {
+        let px_bytes_16 = (w as u64) * (h as u64) * 16;
+        let px_bytes_8 = (w as u64) * (h as u64) * 8;
+        let mk_buf = |label: &str, bytes: u64| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: px_bytes,
+                size: bytes,
                 usage: wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
         };
-        let accum_buf = mk_buf("e3d_accum");
-        let prev_accum_buf = mk_buf("e3d_prev_accum");
-        let denoise_a = mk_buf("e3d_dn_a");
-        let denoise_b = mk_buf("e3d_dn_b");
-        let aov_albedo = mk_buf("e3d_aov_albedo");
-        let aov_normal_depth = mk_buf("e3d_aov_nd");
-        let prev_aov_normal_depth = mk_buf("e3d_prev_aov_nd");
-        let aov_motion_var = mk_buf("e3d_aov_mv");
-        let prev_aov_motion_var = mk_buf("e3d_prev_aov_mv");
+        let accum_bufs = [mk_buf("e3d_accum_0", px_bytes_8), mk_buf("e3d_accum_1", px_bytes_8)];
+        let denoise_a = mk_buf("e3d_dn_a", px_bytes_8);
+        let denoise_b = mk_buf("e3d_dn_b", px_bytes_8);
+        let aov_albedo = mk_buf("e3d_aov_albedo", px_bytes_8);
+        let nd_bufs = [mk_buf("e3d_aov_nd_0", px_bytes_16), mk_buf("e3d_aov_nd_1", px_bytes_16)];
+        let mv_bufs = [mk_buf("e3d_aov_mv_0", px_bytes_8), mk_buf("e3d_aov_mv_1", px_bytes_8)];
 
         let output_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("e3d_output"),
@@ -539,76 +546,92 @@ impl Engine3dRenderer {
         });
         let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let pt_target_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("e3d_pt_target_bg"),
-            layout: &self.pt_target_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: accum_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: aov_albedo.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: aov_normal_depth.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: aov_motion_var.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: prev_accum_buf.as_entire_binding() },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: prev_aov_normal_depth.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: prev_aov_motion_var.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&vis_view),
-                },
-            ],
-        });
-
-        let mk_dn_bg = |u_buf: &wgpu::Buffer, src: &wgpu::Buffer, dst: &wgpu::Buffer| {
+        let mk_pt_bg = |out_acc: &wgpu::Buffer, slot: usize| {
+            let prev = 1 - slot;
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("e3d_dn_bg"),
-                layout: &self.dn_bgl,
+                label: Some("e3d_pt_target_bg"),
+                layout: &self.pt_target_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: src.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: aov_albedo.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 0, resource: out_acc.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: aov_albedo.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: nd_bufs[slot].as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: mv_bufs[slot].as_entire_binding() },
                     wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: aov_normal_depth.as_entire_binding(),
+                        binding: 4,
+                        resource: accum_bufs[prev].as_entire_binding(),
                     },
-                    wgpu::BindGroupEntry { binding: 4, resource: dst.as_entire_binding() },
                     wgpu::BindGroupEntry {
                         binding: 5,
-                        resource: aov_motion_var.as_entire_binding(),
+                        resource: nd_bufs[prev].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: mv_bufs[prev].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&vis_view),
                     },
                 ],
             })
         };
-        let dn_bgs = vec![
-            mk_dn_bg(&self.dn_bufs[0], &accum_buf, &denoise_a),
-            mk_dn_bg(&self.dn_bufs[1], &denoise_a, &denoise_b),
-            mk_dn_bg(&self.dn_bufs[2], &denoise_b, &denoise_a),
-            mk_dn_bg(&self.dn_bufs[3], &denoise_a, &denoise_b),
-            mk_dn_bg(&self.dn_bufs[4], &denoise_b, &denoise_a),
-        ];
+        let pt_target_direct = [mk_pt_bg(&accum_bufs[0], 0), mk_pt_bg(&accum_bufs[1], 1)];
+        let pt_target_filtered = [mk_pt_bg(&denoise_b, 0), mk_pt_bg(&denoise_b, 1)];
 
-        let particle_bg_accum = self.particles.create_composite_bg(
-            device,
-            &self.cam_buf,
-            &aov_normal_depth,
-            &accum_buf,
-        );
-        let particle_bg_a = self.particles.create_composite_bg(
-            device,
-            &self.cam_buf,
-            &aov_normal_depth,
-            &denoise_a,
-        );
-        let particle_bg_b = self.particles.create_composite_bg(
-            device,
-            &self.cam_buf,
-            &aov_normal_depth,
-            &denoise_b,
-        );
+        let mk_dn_bg =
+            |u_buf: &wgpu::Buffer, src: &wgpu::Buffer, dst: &wgpu::Buffer, slot: usize| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("e3d_dn_bg"),
+                    layout: &self.dn_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: src.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: aov_albedo.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: nd_bufs[slot].as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry { binding: 4, resource: dst.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: mv_bufs[slot].as_entire_binding(),
+                        },
+                    ],
+                })
+            };
+        let mk_dn_direct_chain = |slot: usize| {
+            vec![
+                mk_dn_bg(&self.dn_bufs[0], &accum_bufs[slot], &denoise_a, slot),
+                mk_dn_bg(&self.dn_bufs[1], &denoise_a, &denoise_b, slot),
+                mk_dn_bg(&self.dn_bufs[2], &denoise_b, &denoise_a, slot),
+                mk_dn_bg(&self.dn_bufs[3], &denoise_a, &denoise_b, slot),
+                mk_dn_bg(&self.dn_bufs[4], &denoise_b, &denoise_a, slot),
+            ]
+        };
+        let mk_dn_filtered_chain = |slot: usize| {
+            vec![
+                mk_dn_bg(&self.dn_bufs[0], &denoise_b, &accum_bufs[slot], slot),
+                mk_dn_bg(&self.dn_bufs[1], &accum_bufs[slot], &denoise_a, slot),
+                mk_dn_bg(&self.dn_bufs[2], &denoise_a, &denoise_b, slot),
+                mk_dn_bg(&self.dn_bufs[3], &denoise_b, &denoise_a, slot),
+                mk_dn_bg(&self.dn_bufs[4], &denoise_a, &denoise_b, slot),
+            ]
+        };
+        let dn_bgs_direct = [mk_dn_direct_chain(0), mk_dn_direct_chain(1)];
+        let dn_bgs_filtered = [mk_dn_filtered_chain(0), mk_dn_filtered_chain(1)];
+
+        let particle_bg_accum = [
+            self.particles.create_composite_bg(device, &self.cam_buf, &nd_bufs[0], &accum_bufs[0]),
+            self.particles.create_composite_bg(device, &self.cam_buf, &nd_bufs[1], &accum_bufs[1]),
+        ];
+        let particle_bg_a = [
+            self.particles.create_composite_bg(device, &self.cam_buf, &nd_bufs[0], &denoise_a),
+            self.particles.create_composite_bg(device, &self.cam_buf, &nd_bufs[1], &denoise_a),
+        ];
+        let particle_bg_b = [
+            self.particles.create_composite_bg(device, &self.cam_buf, &nd_bufs[0], &denoise_b),
+            self.particles.create_composite_bg(device, &self.cam_buf, &nd_bufs[1], &denoise_b),
+        ];
 
         let mk_post_bg = |src: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -627,7 +650,7 @@ impl Engine3dRenderer {
                 ],
             })
         };
-        let post_bg_accum = mk_post_bg(&accum_buf);
+        let post_bg_accum = [mk_post_bg(&accum_bufs[0]), mk_post_bg(&accum_bufs[1])];
         let post_bg_a = mk_post_bg(&denoise_a);
         let post_bg_b = mk_post_bg(&denoise_b);
 
@@ -640,23 +663,22 @@ impl Engine3dRenderer {
             width: w,
             height: h,
             generation,
-            accum_buf,
-            prev_accum_buf,
+            _accum_bufs: accum_bufs,
             _denoise_a: denoise_a,
             _denoise_b: denoise_b,
             _aov_albedo: aov_albedo,
-            aov_normal_depth,
-            prev_aov_normal_depth,
-            aov_motion_var,
-            prev_aov_motion_var,
+            _nd_bufs: nd_bufs,
+            _mv_bufs: mv_bufs,
             output_tex,
             output_view,
             _vis_tex: vis_tex,
             vis_view,
             _depth_tex: depth_tex,
             depth_view,
-            pt_target_bg,
-            dn_bgs,
+            pt_target_direct,
+            pt_target_filtered,
+            dn_bgs_direct,
+            dn_bgs_filtered,
             particle_bg_accum,
             particle_bg_a,
             particle_bg_b,
@@ -862,7 +884,32 @@ impl Engine3dRenderer {
 
         let wg_x = t.width.div_ceil(8);
         let wg_y = t.height.div_ceil(8);
-        let px_buf_sz = (t.width as u64) * (t.height as u64) * 16;
+        let dn = self.quality.denoiser;
+        let iters = if is_diag {
+            0
+        } else if is_realtime {
+            if dn.enabled {
+                dn.iterations.clamp(1, 5)
+            } else {
+                1
+            }
+        } else if dn.enabled {
+            dn.iterations.clamp(1, 3)
+        } else {
+            0
+        };
+        let slot = if is_realtime {
+            (self.frame_index & 1) as usize
+        } else {
+            0usize
+        };
+        let feed_filtered_history =
+            temporal_alpha > 0.0 && is_realtime && dn.enabled && iters >= 2;
+        let pt_bg = if feed_filtered_history {
+            &t.pt_target_filtered[slot]
+        } else {
+            &t.pt_target_direct[slot]
+        };
 
         if use_vis_buf {
             let aspect = t.width as f32 / (t.height.max(1) as f32);
@@ -889,46 +936,28 @@ impl Engine3dRenderer {
                 label: Some("e3d_pathtrace_pass"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.pt_pipeline);
+            pass.set_pipeline(if is_realtime && !is_diag {
+                &self.pt_rt_pipeline
+            } else {
+                &self.pt_pipeline
+            });
             pass.set_bind_group(0, &self.scene_bg, &[]);
-            pass.set_bind_group(1, &t.pt_target_bg, &[]);
+            pass.set_bind_group(1, pt_bg, &[]);
             if let Some(tmu_bg) = &self.scene_buffers.hw_tmu.bg {
                 pass.set_bind_group(2, tmu_bg, &[]);
             }
             pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
 
-        let dn = self.quality.denoiser;
-        let iters = if is_diag {
-            0
-        } else if is_realtime {
-            if dn.enabled {
-                dn.iterations.clamp(4, 5)
-            } else {
-                1
-            }
-        } else if dn.enabled {
-            dn.iterations.clamp(1, 3)
-        } else {
-            0
-        };
-
-        let feed_filtered_history = temporal_alpha > 0.0 && is_realtime && dn.enabled && iters >= 2;
-        if temporal_alpha > 0.0 {
-            encoder.copy_buffer_to_buffer(&t.aov_normal_depth, 0, &t.prev_aov_normal_depth, 0, px_buf_sz);
-            encoder.copy_buffer_to_buffer(&t.aov_motion_var, 0, &t.prev_aov_motion_var, 0, px_buf_sz);
-            if !feed_filtered_history {
-                encoder.copy_buffer_to_buffer(&t.accum_buf, 0, &t.prev_accum_buf, 0, px_buf_sz);
-            }
-        }
-
         for i in 0..iters {
-            let step = 1u32 << i;
+            let step = if iters == 2 && i == 1 {
+                3u32
+            } else {
+                1u32 << i
+            };
             let is_last = i + 1 == iters;
             let mode = if is_realtime {
-                if !dn.enabled {
-                    2u32
-                } else if is_last {
+                if !dn.enabled || is_last {
                     2u32
                 } else {
                     1u32
@@ -946,27 +975,33 @@ impl Engine3dRenderer {
         }
 
         let (final_particle_bg, final_post_bg) = if iters == 0 {
-            (&t.particle_bg_accum, &t.post_bg_accum)
+            (&t.particle_bg_accum[slot], &t.post_bg_accum[slot])
         } else {
-            for i in 0..iters {
-                let bg = &t.dn_bgs[i as usize];
-                {
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("e3d_denoise_pass"),
-                        timestamp_writes: None,
-                    });
-                    pass.set_pipeline(&self.dn_pipeline);
-                    pass.set_bind_group(0, bg, &[]);
-                    pass.dispatch_workgroups(wg_x, wg_y, 1);
-                }
-                if i == 0 && feed_filtered_history {
-                    encoder.copy_buffer_to_buffer(&t._denoise_a, 0, &t.prev_accum_buf, 0, px_buf_sz);
-                }
-            }
-            if iters % 2 == 1 {
-                (&t.particle_bg_a, &t.post_bg_a)
+            let chain = if feed_filtered_history {
+                &t.dn_bgs_filtered[slot]
             } else {
-                (&t.particle_bg_b, &t.post_bg_b)
+                &t.dn_bgs_direct[slot]
+            };
+            for i in 0..iters {
+                let bg = &chain[i as usize];
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("e3d_denoise_pass"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.dn_pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.dispatch_workgroups(wg_x, wg_y, 1);
+            }
+            if feed_filtered_history {
+                if iters % 2 == 0 {
+                    (&t.particle_bg_a[slot], &t.post_bg_a)
+                } else {
+                    (&t.particle_bg_b[slot], &t.post_bg_b)
+                }
+            } else if iters % 2 == 1 {
+                (&t.particle_bg_a[slot], &t.post_bg_a)
+            } else {
+                (&t.particle_bg_b[slot], &t.post_bg_b)
             }
         };
 

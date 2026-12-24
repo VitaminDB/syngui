@@ -331,7 +331,7 @@ impl HwTmuPool {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 16,
+            anisotropy_clamp: 4,
             ..Default::default()
         });
         let sampler_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -342,7 +342,7 @@ impl HwTmuPool {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 16,
+            anisotropy_clamp: 4,
             ..Default::default()
         });
         let (dummy_tex, dummy_view) = create_dummy_texture(device, None);

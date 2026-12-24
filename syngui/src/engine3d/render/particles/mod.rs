@@ -197,7 +197,15 @@ struct Particle {
 @group(0) @binding(0) var<uniform> u_cam: CameraUniform;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read> aov_normal_depth: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read_write> hdr_buf: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> hdr_buf: array<vec2<u32>>;
+
+fn pack_f16x4(v: vec4<f32>) -> vec2<u32> {
+    return vec2<u32>(pack2x16float(v.xy), pack2x16float(v.zw));
+}
+
+fn unpack_f16x4(p: vec2<u32>) -> vec4<f32> {
+    return vec4<f32>(unpack2x16float(p.x), unpack2x16float(p.y));
+}
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_composite_particles(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -275,8 +283,8 @@ fn cs_composite_particles(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if transmittance < 0.999 || any(add_light > vec3<f32>(1e-5)) {
-        let cur = hdr_buf[px];
-        hdr_buf[px] = vec4<f32>(cur.xyz * transmittance + add_light, cur.w);
+        let cur = unpack_f16x4(hdr_buf[px]);
+        hdr_buf[px] = pack_f16x4(vec4<f32>(cur.xyz * transmittance + add_light, cur.w));
     }
 }
 "#;

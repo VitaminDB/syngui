@@ -6,8 +6,12 @@ struct PostUniform {
 };
 
 @group(0) @binding(0) var<uniform> u_post: PostUniform;
-@group(0) @binding(1) var<storage, read> hdr_in: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> hdr_in: array<vec2<u32>>;
 @group(0) @binding(2) var out_tex: texture_storage_2d<rgba16float, write>;
+
+fn unpack_hdr(p: vec2<u32>) -> vec3<f32> {
+    return vec3<f32>(unpack2x16float(p.x), unpack2x16float(p.y).x);
+}
 
 fn agx_default_contrast_approx(x: vec3<f32>) -> vec3<f32> {
     let x2 = x * x;
@@ -55,7 +59,7 @@ fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
 fn sample_hdr_clamped(ix: i32, iy: i32, w: i32, h: i32) -> vec3<f32> {
     let cx = clamp(ix, 0, w - 1);
     let cy = clamp(iy, 0, h - 1);
-    return hdr_in[u32(cy) * u32(w) + u32(cx)].xyz;
+    return unpack_hdr(hdr_in[u32(cy) * u32(w) + u32(cx)]);
 }
 
 fn hash_noise(p: vec2<u32>, frame: u32) -> f32 {
@@ -93,27 +97,26 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cb = sample_hdr_clamped(i32(f32(gid.x) - shift.x), i32(f32(gid.y) - shift.y), iw, ih).z;
         col = vec3<f32>(cr, cg, cb);
     } else {
-        col = hdr_in[gid.y * w + gid.x].xyz;
+        col = unpack_hdr(hdr_in[gid.y * w + gid.x]);
     }
 
     if bloom_strength > 1e-4 {
-        var bloom = vec3<f32>(0.0);
-        let radii = array<i32, 3>(3, 9, 20);
-        let weights = array<f32, 3>(0.45, 0.35, 0.20);
-        for (var ri = 0; ri < 3; ri += 1) {
-            let r = radii[ri];
-            let rd = (r * 7) / 10;
-            let s0 = sample_hdr_clamped(i32(gid.x) + r, i32(gid.y), iw, ih);
-            let s1 = sample_hdr_clamped(i32(gid.x) - r, i32(gid.y), iw, ih);
-            let s2 = sample_hdr_clamped(i32(gid.x), i32(gid.y) + r, iw, ih);
-            let s3 = sample_hdr_clamped(i32(gid.x), i32(gid.y) - r, iw, ih);
-            let s4 = sample_hdr_clamped(i32(gid.x) + rd, i32(gid.y) + rd, iw, ih);
-            let s5 = sample_hdr_clamped(i32(gid.x) - rd, i32(gid.y) + rd, iw, ih);
-            let s6 = sample_hdr_clamped(i32(gid.x) + rd, i32(gid.y) - rd, iw, ih);
-            let s7 = sample_hdr_clamped(i32(gid.x) - rd, i32(gid.y) - rd, iw, ih);
-            let avg = (s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7) * 0.125;
-            bloom += max(avg - vec3<f32>(0.78), vec3<f32>(0.0)) * weights[ri];
-        }
+        let r0 = 4;
+        let r1 = 10;
+        let b0 = (
+            sample_hdr_clamped(i32(gid.x) + r0, i32(gid.y), iw, ih)
+            + sample_hdr_clamped(i32(gid.x) - r0, i32(gid.y), iw, ih)
+            + sample_hdr_clamped(i32(gid.x), i32(gid.y) + r0, iw, ih)
+            + sample_hdr_clamped(i32(gid.x), i32(gid.y) - r0, iw, ih)
+        ) * 0.25;
+        let b1 = (
+            sample_hdr_clamped(i32(gid.x) + r1, i32(gid.y) + r1, iw, ih)
+            + sample_hdr_clamped(i32(gid.x) - r1, i32(gid.y) + r1, iw, ih)
+            + sample_hdr_clamped(i32(gid.x) + r1, i32(gid.y) - r1, iw, ih)
+            + sample_hdr_clamped(i32(gid.x) - r1, i32(gid.y) - r1, iw, ih)
+        ) * 0.25;
+        let bloom = max(b0 - vec3<f32>(0.78), vec3<f32>(0.0)) * 0.58
+            + max(b1 - vec3<f32>(0.78), vec3<f32>(0.0)) * 0.42;
         col += bloom * bloom_strength * vec3<f32>(1.05, 0.99, 0.93);
     }
 

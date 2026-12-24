@@ -44,6 +44,28 @@ fn trace_scene_raw(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any
     }
     return hit;
 }
+
+fn trace_shadow_any(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, side_mask: u32) -> bool {
+    if u_cam.render_flags.z == 0u {
+        return false;
+    }
+    let mask = select(0xFFu, side_mask, side_mask != 0u);
+    var rq: ray_query;
+    rayQueryInitialize(
+        &rq,
+        hw_tlas,
+        RayDesc(
+            RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT,
+            mask,
+            EPS,
+            t_max,
+            ro,
+            rd,
+        ),
+    );
+    rayQueryProceed(&rq);
+    return rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
+}
 "#;
 
 pub const WGSL_TYPES_AND_BVH: &str = r#"
@@ -180,14 +202,22 @@ struct HitInfo {
 @group(0) @binding(9) var<storage, read> tex_data: array<u32>;
 @group(0) @binding(10) var<storage, read> decals: array<Decal>;
 
-@group(1) @binding(0) var<storage, read_write> accum_radiance: array<vec4<f32>>;
-@group(1) @binding(1) var<storage, read_write> aov_albedo: array<vec4<f32>>;
+@group(1) @binding(0) var<storage, read_write> accum_radiance: array<vec2<u32>>;
+@group(1) @binding(1) var<storage, read_write> aov_albedo: array<vec2<u32>>;
 @group(1) @binding(2) var<storage, read_write> aov_normal_depth: array<vec4<f32>>;
-@group(1) @binding(3) var<storage, read_write> aov_motion_var: array<vec4<f32>>;
-@group(1) @binding(4) var<storage, read> prev_accum_radiance: array<vec4<f32>>;
+@group(1) @binding(3) var<storage, read_write> aov_motion_var: array<vec2<u32>>;
+@group(1) @binding(4) var<storage, read> prev_accum_radiance: array<vec2<u32>>;
 @group(1) @binding(5) var<storage, read> prev_aov_normal_depth: array<vec4<f32>>;
-@group(1) @binding(6) var<storage, read> prev_aov_motion_var: array<vec4<f32>>;
+@group(1) @binding(6) var<storage, read> prev_aov_motion_var: array<vec2<u32>>;
 @group(1) @binding(7) var vis_tex: texture_2d<u32>;
+
+fn pack_f16x4(v: vec4<f32>) -> vec2<u32> {
+    return vec2<u32>(pack2x16float(v.xy), pack2x16float(v.zw));
+}
+
+fn unpack_f16x4(p: vec2<u32>) -> vec4<f32> {
+    return vec4<f32>(unpack2x16float(p.x), unpack2x16float(p.y));
+}
 
 fn pcg_hash(input: u32) -> u32 {
     let state = input * 747796405u + 2891336453u;
@@ -465,42 +495,84 @@ fn finalize_hit(hit_in: HitInfo, ro: vec3<f32>, rd: vec3<f32>) -> HitInfo {
         hit.tangent = vec4<f32>(wt, sign_w);
         hit.uv = tri.uv0_uv1.xy * w + tri.uv0_uv1.zw * hit.u + tri.uv2_mat.xy * hit.v;
         hit.uv_scale = tri.uv2_mat.z / avg_scale;
-        let le0 = length(tri.v1.xyz - tri.v2.xyz);
-        let le1 = length(tri.v2.xyz - tri.v0.xyz);
-        let le2 = length(tri.v0.xyz - tri.v1.xyz);
-        let area2 = length(cross(tri.v1.xyz - tri.v0.xyz, tri.v2.xyz - tri.v0.xyz));
-        let h0 = area2 / max(le0, 1e-7);
-        let h1 = area2 / max(le1, 1e-7);
-        let h2 = area2 / max(le2, 1e-7);
-        var d0 = w * h0;
-        var d1 = hit.u * h1;
-        var d2 = hit.v * h2;
-        if (u_cam.scene_extra.z & 0x10000u) != 0u {
-            let emask = bitcast<u32>(tri.v0.w);
-            if (emask & 1u) != 0u {
-                d0 = 1e6;
+        let smode = u_cam.scene_extra.z & 0xFFFFu;
+        if smode == 2u || smode == 3u || smode == 7u {
+            let le0 = length(tri.v1.xyz - tri.v2.xyz);
+            let le1 = length(tri.v2.xyz - tri.v0.xyz);
+            let le2 = length(tri.v0.xyz - tri.v1.xyz);
+            let area2 = length(cross(tri.v1.xyz - tri.v0.xyz, tri.v2.xyz - tri.v0.xyz));
+            let h0 = area2 / max(le0, 1e-7);
+            let h1 = area2 / max(le1, 1e-7);
+            let h2 = area2 / max(le2, 1e-7);
+            var d0 = w * h0;
+            var d1 = hit.u * h1;
+            var d2 = hit.v * h2;
+            if (u_cam.scene_extra.z & 0x10000u) != 0u {
+                let emask = bitcast<u32>(tri.v0.w);
+                if (emask & 1u) != 0u {
+                    d0 = 1e6;
+                }
+                if (emask & 2u) != 0u {
+                    d1 = 1e6;
+                }
+                if (emask & 4u) != 0u {
+                    d2 = 1e6;
+                }
             }
-            if (emask & 2u) != 0u {
-                d1 = 1e6;
-            }
-            if (emask & 4u) != 0u {
-                d2 = 1e6;
+            hit.edge_dist = min(d0, min(d1, d2)) * avg_scale;
+            if smode == 7u {
+                hit.has_vcol = tri.uv2_mat.w > 0.5;
+                if hit.has_vcol {
+                    let vc0 = unpack_rgba8_f32(tri.n0.w);
+                    let vc1 = unpack_rgba8_f32(tri.n1.w);
+                    let vc2 = unpack_rgba8_f32(tri.n2.w);
+                    hit.vertex_color = vc0 * w + vc1 * hit.u + vc2 * hit.v;
+                }
             }
         }
-        hit.edge_dist = min(d0, min(d1, d2)) * avg_scale;
-        hit.has_vcol = tri.uv2_mat.w > 0.5;
-        if hit.has_vcol {
-            let vc0 = unpack_rgba8_f32(tri.n0.w);
-            let vc1 = unpack_rgba8_f32(tri.n1.w);
-            let vc2 = unpack_rgba8_f32(tri.n2.w);
-            hit.vertex_color = vc0 * w + vc1 * hit.u + vc2 * hit.v;
+    }
+    return hit;
+}
+
+fn finalize_hit_secondary(hit_in: HitInfo, ro: vec3<f32>, rd: vec3<f32>) -> HitInfo {
+    var hit = hit_in;
+    if hit.inst_idx != 0xFFFFFFFFu {
+        let inst = instances[hit.inst_idx];
+        let tri = triangles[hit.tri_idx];
+        let w = 1.0 - hit.u - hit.v;
+        let local_n = normalize(tri.n0.xyz * w + tri.n1.xyz * hit.u + tri.n2.xyz * hit.v);
+        let local_gn = normalize(cross(tri.v1.xyz - tri.v0.xyz, tri.v2.xyz - tri.v0.xyz));
+        let n_mat = transpose(mat3x3<f32>(
+            inst.inv_model[0].xyz,
+            inst.inv_model[1].xyz,
+            inst.inv_model[2].xyz,
+        ));
+        var wn = normalize(n_mat * local_n);
+        var wgn = normalize(n_mat * local_gn);
+        hit.front_face = dot(rd, wgn) < 0.0;
+        if !hit.front_face {
+            wn = -wn;
+            wgn = -wgn;
         }
+        hit.pos = ro + rd * hit.t;
+        hit.normal = wn;
+        hit.geo_normal = wgn;
+        hit.uv = tri.uv0_uv1.xy * w + tri.uv0_uv1.zw * hit.u + tri.uv2_mat.xy * hit.v;
     }
     return hit;
 }
 "#;
 
 pub const WGSL_TRACE_DISPATCH_SW: &str = r#"
+fn trace_shadow_any(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, side_mask: u32) -> bool {
+    return trace_scene_sw(ro, rd, t_max, 1.0, true, side_mask).inst_idx != 0xFFFFFFFFu;
+}
+
+fn trace_scene_secondary(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, side_mask: u32) -> HitInfo {
+    let h = trace_scene_sw(ro, rd, t_max, 1.0, false, side_mask);
+    return finalize_hit_secondary(h, ro, rd);
+}
+
 fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit: bool, side_mask: u32) -> HitInfo {
     let h = trace_scene_sw(ro, rd, t_max, shutter_t, any_hit, side_mask);
     if any_hit {
@@ -511,6 +583,11 @@ fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit
 "#;
 
 pub const WGSL_TRACE_DISPATCH_HW: &str = r#"
+fn trace_scene_secondary(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, side_mask: u32) -> HitInfo {
+    let h = trace_scene_raw(ro, rd, t_max, 1.0, false, side_mask);
+    return finalize_hit_secondary(h, ro, rd);
+}
+
 fn trace_scene(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shutter_t: f32, any_hit: bool, side_mask: u32) -> HitInfo {
     let h = trace_scene_raw(ro, rd, t_max, shutter_t, any_hit, side_mask);
     if any_hit {
