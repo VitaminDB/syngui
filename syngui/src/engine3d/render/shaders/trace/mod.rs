@@ -858,7 +858,7 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
             sum_rad += min(max(rad, vec3<f32>(0.0)), vec3<f32>(32.0));
         }
         let raw_rad = sum_rad / f32(spp_per_dispatch);
-        let demod_rad = min(raw_rad / max(first_albedo, vec3<f32>(0.02)), vec3<f32>(24.0));
+        let demod_rad = min(raw_rad / max(first_albedo, vec3<f32>(0.02)), vec3<f32>(8.0));
         let cur_luma = dot(demod_rad, vec3<f32>(0.2126, 0.7152, 0.0722));
 
         var out_rad = demod_rad;
@@ -920,18 +920,19 @@ fn cs_pathtrace(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let p_m1 = prev_m1 / w_acc;
                     let p_m2 = prev_m2 / w_acc;
                     let motion_px = length(first_motion * vec2<f32>(f32(width), f32(height)));
-                    let luma_diff = abs(cur_luma - p_m1) / max(max(cur_luma, p_m1), 0.15);
-                    let reactive = clamp(
-                        max(smoothstep(0.35, 1.4, luma_diff) * 0.65, smoothstep(1.5, 18.0, motion_px) * 0.45),
-                        0.0,
-                        0.82,
+                    let reactive = clamp(smoothstep(2.5, 22.0, motion_px) * 0.42, 0.0, 0.42);
+                    hist_len = min(p_len * (1.0 - reactive * 0.5) + 1.0, 16.0);
+                    let alpha = clamp(max(max(1.0 / hist_len, temporal_alpha), reactive), 0.08, 0.65);
+                    let cur_safe = select(
+                        demod_rad,
+                        min(demod_rad, p_rad * 2.4 + vec3<f32>(0.85)),
+                        p_len >= 4.0,
                     );
-                    hist_len = min(p_len * (1.0 - reactive * 0.75) + 1.0, 16.0);
-                    let alpha = clamp(max(max(1.0 / hist_len, temporal_alpha), reactive), 0.08, 0.92);
-                    out_rad = mix(p_rad, demod_rad, alpha);
-                    let alpha_m = max(1.0 / hist_len, max(0.22, reactive));
-                    out_m1 = mix(p_m1, cur_luma, alpha_m);
-                    out_m2 = mix(p_m2, cur_luma * cur_luma, alpha_m);
+                    out_rad = mix(p_rad, cur_safe, alpha);
+                    let cur_safe_luma = dot(cur_safe, vec3<f32>(0.2126, 0.7152, 0.0722));
+                    let alpha_m = max(1.0 / hist_len, max(0.16, reactive));
+                    out_m1 = mix(p_m1, cur_safe_luma, alpha_m);
+                    out_m2 = mix(p_m2, cur_safe_luma * cur_safe_luma, alpha_m);
                 }
             }
         }
