@@ -1,3 +1,4 @@
+pub mod bloom;
 pub mod decals;
 pub mod denoiser;
 pub mod gbuffer;

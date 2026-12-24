@@ -1,11 +1,15 @@
 mod helpers;
 
-use helpers::{create_scene_bg, f16_bits_to_f32, hash_camera, lin_to_srgb_u8, precompute_sky_sun};
+use helpers::{
+    create_post_bgls, create_scene_bg, f16_bits_to_f32, hash_camera, lin_to_srgb_u8,
+    precompute_sky_sun,
+};
 use crate::engine3d::animation::GpuSkinBlasPipeline;
 use crate::engine3d::geometry::MeshLibrary;
 use crate::engine3d::math::Vec3;
 use crate::engine3d::physics::fluid_grid::{GpuFluidConfig, GpuFluidSolver};
 use crate::engine3d::post::{GpuPostUniform, PostProcessConfig, ToneMapMode};
+use crate::engine3d::render::bloom::{BloomPipeline, BloomSource};
 use crate::engine3d::render::denoiser::{DenoiserConfig, GpuDenoiseUniform};
 use crate::engine3d::render::gbuffer::{VisBufferPass, VisCameraUniform};
 use crate::engine3d::render::gpu_scene::{GpuCameraUniform, GpuSceneBuffers, GpuVolumeHeader};
@@ -125,9 +129,6 @@ struct FrameTargets {
     particle_bg_accum: [wgpu::BindGroup; 2],
     particle_bg_a: [wgpu::BindGroup; 2],
     particle_bg_b: [wgpu::BindGroup; 2],
-    post_bg_accum: [wgpu::BindGroup; 2],
-    post_bg_a: wgpu::BindGroup,
-    post_bg_b: wgpu::BindGroup,
 }
 
 pub struct Engine3dRenderer {
@@ -151,6 +152,7 @@ pub struct Engine3dRenderer {
     dn_pipeline: wgpu::ComputePipeline,
     post_pipeline: wgpu::ComputePipeline,
     post_tex_pipeline: wgpu::ComputePipeline,
+    bloom: BloomPipeline,
     upscaler: UpscalerPipeline,
     #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
     dlss5: Dlss5Pipeline,
@@ -291,50 +293,7 @@ impl Engine3dRenderer {
             ],
         });
 
-        let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("e3d_post_bgl"),
-            entries: &[
-                uniform_entry(0),
-                ro_storage(1),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-            ],
-        });
-
-        let post_tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("e3d_post_tex_bgl"),
-            entries: &[
-                uniform_entry(0),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-            ],
-        });
+        let (post_bgl, post_tex_bgl) = create_post_bgls(device);
 
         let hw_tmu = scene_buffers.hw_tmu.enabled;
         let pt_src = shaders::build_pathtrace_shader(hw_rt, hw_tmu);
@@ -431,6 +390,7 @@ impl Engine3dRenderer {
             compilation_options: Default::default(),
             cache: None,
         });
+        let bloom = BloomPipeline::new(device);
         let upscaler = UpscalerPipeline::new(device);
         #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
         let dlss5 = Dlss5Pipeline::new(device);
@@ -458,6 +418,7 @@ impl Engine3dRenderer {
             dn_pipeline,
             post_pipeline,
             post_tex_pipeline,
+            bloom,
             upscaler,
             #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
             dlss5,
@@ -744,27 +705,6 @@ impl Engine3dRenderer {
             self.particles.create_composite_bg(device, &self.cam_buf, &nd_bufs[1], &denoise_b),
         ];
 
-        let mk_post_bg = |src: &wgpu::Buffer| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("e3d_post_bg"),
-                layout: &self.post_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.post_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry { binding: 1, resource: src.as_entire_binding() },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&output_view),
-                    },
-                ],
-            })
-        };
-        let post_bg_accum = [mk_post_bg(&accum_bufs[0]), mk_post_bg(&accum_bufs[1])];
-        let post_bg_a = mk_post_bg(&denoise_a);
-        let post_bg_b = mk_post_bg(&denoise_b);
-
         let generation = self.next_generation;
         self.next_generation += 1;
         self.accumulated_samples = 0;
@@ -796,9 +736,6 @@ impl Engine3dRenderer {
             particle_bg_accum,
             particle_bg_a,
             particle_bg_b,
-            post_bg_accum,
-            post_bg_a,
-            post_bg_b,
         });
     }
 
@@ -1156,12 +1093,8 @@ impl Engine3dRenderer {
                 .write_buffer(&self.dn_bufs[i as usize], 0, bytemuck::bytes_of(&u));
         }
 
-        let (final_particle_bg, final_post_bg, final_hdr_buf) = if iters == 0 {
-            (
-                &t.particle_bg_accum[slot],
-                &t.post_bg_accum[slot],
-                &t.accum_bufs[slot],
-            )
+        let (final_particle_bg, final_hdr_buf) = if iters == 0 {
+            (&t.particle_bg_accum[slot], &t.accum_bufs[slot])
         } else {
             let chain = if feed_filtered_history {
                 &t.dn_bgs_filtered[slot]
@@ -1180,14 +1113,14 @@ impl Engine3dRenderer {
             }
             if feed_filtered_history {
                 if iters % 2 == 0 {
-                    (&t.particle_bg_a[slot], &t.post_bg_a, &t.denoise_a)
+                    (&t.particle_bg_a[slot], &t.denoise_a)
                 } else {
-                    (&t.particle_bg_b[slot], &t.post_bg_b, &t.denoise_b)
+                    (&t.particle_bg_b[slot], &t.denoise_b)
                 }
             } else if iters % 2 == 1 {
-                (&t.particle_bg_a[slot], &t.post_bg_a, &t.denoise_a)
+                (&t.particle_bg_a[slot], &t.denoise_a)
             } else {
-                (&t.particle_bg_b[slot], &t.post_bg_b, &t.denoise_b)
+                (&t.particle_bg_b[slot], &t.denoise_b)
             }
         };
 
@@ -1275,6 +1208,15 @@ impl Engine3dRenderer {
                 world_to_view,
                 view_to_clip,
             );
+            let bloom_enabled = !is_diag && self.quality.post.bloom_strength > 1e-4;
+            let (bloom_view, bloom_samp) = self.bloom.run(
+                &gpu.device,
+                &gpu.queue,
+                encoder,
+                BloomSource::Texture(upscaled_view),
+                (t.display_width, t.display_height),
+                bloom_enabled,
+            );
             let post_u = GpuPostUniform {
                 dims: [t.display_width, t.display_height, tm_mode, self.frame_index],
                 params0: [
@@ -1308,6 +1250,14 @@ impl Engine3dRenderer {
                         binding: 2,
                         resource: wgpu::BindingResource::TextureView(&t.output_view),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(bloom_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(bloom_samp),
+                    },
                 ],
             });
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1322,6 +1272,15 @@ impl Engine3dRenderer {
                 1,
             );
         } else {
+            let bloom_enabled = !is_diag && self.quality.post.bloom_strength > 1e-4;
+            let (bloom_view, bloom_samp) = self.bloom.run(
+                &gpu.device,
+                &gpu.queue,
+                encoder,
+                BloomSource::Buffer(final_hdr_buf),
+                (t.width, t.height),
+                bloom_enabled,
+            );
             let post_u = GpuPostUniform {
                 dims: [t.width, t.height, tm_mode, self.frame_index],
                 params0: [
@@ -1339,13 +1298,39 @@ impl Engine3dRenderer {
             };
             gpu.queue
                 .write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_u));
+            let post_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("e3d_post_bg"),
+                layout: &self.post_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.post_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: final_hdr_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&t.output_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(bloom_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(bloom_samp),
+                    },
+                ],
+            });
 
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("e3d_post_pass"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.post_pipeline);
-            pass.set_bind_group(0, final_post_bg, &[]);
+            pass.set_bind_group(0, &post_bg, &[]);
             pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
 

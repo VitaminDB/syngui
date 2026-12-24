@@ -8,6 +8,8 @@ struct PostUniform {
 @group(0) @binding(0) var<uniform> u_post: PostUniform;
 @group(0) @binding(1) var<storage, read> hdr_in: array<vec2<u32>>;
 @group(0) @binding(2) var out_tex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var bloom_tex: texture_2d<f32>;
+@group(0) @binding(4) var bloom_sampler: sampler;
 
 fn unpack_hdr(p: vec2<u32>) -> vec3<f32> {
     return vec3<f32>(unpack2x16float(p.x), unpack2x16float(p.y).x);
@@ -101,23 +103,8 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if bloom_strength > 1e-4 {
-        let r0 = 4;
-        let r1 = 10;
-        let b0 = (
-            sample_hdr_clamped(i32(gid.x) + r0, i32(gid.y), iw, ih)
-            + sample_hdr_clamped(i32(gid.x) - r0, i32(gid.y), iw, ih)
-            + sample_hdr_clamped(i32(gid.x), i32(gid.y) + r0, iw, ih)
-            + sample_hdr_clamped(i32(gid.x), i32(gid.y) - r0, iw, ih)
-        ) * 0.25;
-        let b1 = (
-            sample_hdr_clamped(i32(gid.x) + r1, i32(gid.y) + r1, iw, ih)
-            + sample_hdr_clamped(i32(gid.x) - r1, i32(gid.y) + r1, iw, ih)
-            + sample_hdr_clamped(i32(gid.x) + r1, i32(gid.y) - r1, iw, ih)
-            + sample_hdr_clamped(i32(gid.x) - r1, i32(gid.y) - r1, iw, ih)
-        ) * 0.25;
-        let bloom = max(b0 - vec3<f32>(0.78), vec3<f32>(0.0)) * 0.58
-            + max(b1 - vec3<f32>(0.78), vec3<f32>(0.0)) * 0.42;
-        col += bloom * bloom_strength * vec3<f32>(1.05, 0.99, 0.93);
+        let bloom = max(textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb, vec3<f32>(0.0));
+        col += bloom * bloom_strength * vec3<f32>(1.04, 0.99, 0.94);
     }
 
     let n_l = sample_hdr_clamped(i32(gid.x) - 1, i32(gid.y), iw, ih);
@@ -175,6 +162,8 @@ struct PostUniform {
 @group(0) @binding(0) var<uniform> u_post: PostUniform;
 @group(0) @binding(1) var hdr_tex: texture_2d<f32>;
 @group(0) @binding(2) var out_tex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var bloom_tex: texture_2d<f32>;
+@group(0) @binding(4) var bloom_sampler: sampler;
 
 fn agx_default_contrast_approx(x: vec3<f32>) -> vec3<f32> {
     let x2 = x * x;
@@ -264,23 +253,8 @@ fn cs_post_tex(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if bloom_strength > 1e-4 {
-        let r0 = 5;
-        let r1 = 12;
-        let b0 = (
-            sample_hdr_clamped(i32(gid.x) + r0, i32(gid.y), iw, ih)
-            + sample_hdr_clamped(i32(gid.x) - r0, i32(gid.y), iw, ih)
-            + sample_hdr_clamped(i32(gid.x), i32(gid.y) + r0, iw, ih)
-            + sample_hdr_clamped(i32(gid.x), i32(gid.y) - r0, iw, ih)
-        ) * 0.25;
-        let b1 = (
-            sample_hdr_clamped(i32(gid.x) + r1, i32(gid.y) + r1, iw, ih)
-            + sample_hdr_clamped(i32(gid.x) - r1, i32(gid.y) + r1, iw, ih)
-            + sample_hdr_clamped(i32(gid.x) + r1, i32(gid.y) - r1, iw, ih)
-            + sample_hdr_clamped(i32(gid.x) - r1, i32(gid.y) - r1, iw, ih)
-        ) * 0.25;
-        let bloom = max(b0 - vec3<f32>(0.78), vec3<f32>(0.0)) * 0.58
-            + max(b1 - vec3<f32>(0.78), vec3<f32>(0.0)) * 0.42;
-        col += bloom * bloom_strength * vec3<f32>(1.05, 0.99, 0.93);
+        let bloom = max(textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb, vec3<f32>(0.0));
+        col += bloom * bloom_strength * vec3<f32>(1.04, 0.99, 0.94);
     }
 
     let eff_exposure = select(exposure, exposure * 1.36, tonemap_mode != 2u);
