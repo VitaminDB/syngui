@@ -903,7 +903,7 @@ impl Engine3dRenderer {
             0
         } else if is_realtime {
             if dn.enabled {
-                dn.iterations.clamp(1, 5)
+                dn.iterations.clamp(4, 5)
             } else {
                 1
             }

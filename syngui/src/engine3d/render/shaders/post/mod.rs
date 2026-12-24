@@ -124,8 +124,8 @@ fn cs_post(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mn = min(col, min(min(n_l, n_r), min(n_u, n_d)));
     let mx = max(col, max(max(n_l, n_r), max(n_u, n_d)));
     let avg4 = (n_l + n_r + n_u + n_d) * 0.25;
-    let sharp = clamp(col + (col - avg4) * 0.42, mn, mx);
-    col = mix(col, sharp, 0.85);
+    let sharp = clamp(col + (col - avg4) * 0.12, mn, mx);
+    col = mix(col, sharp, 0.40);
 
     let eff_exposure = select(exposure, exposure * 1.36, tonemap_mode != 2u);
     col *= eff_exposure;

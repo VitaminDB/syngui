@@ -120,7 +120,7 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     let center_l = luma(center_rgb);
     var var_est = 0.0;
     if is_svgf {
-        if step_size <= 1 {
+        if step_size <= 2 {
             var_est = estimate_filtered_variance(gid.xy, w, h, center_c.w);
         } else {
             let mv = aov_motion_var[idx];
@@ -128,9 +128,10 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let disocc_boost = mix(1.9, 1.0, clamp((center_c.w - 1.0) / 3.0, 0.0, 1.0));
+    let phi_floor = select(0.28, 0.38, step_size <= 2);
     let phi_c = select(
         max(u_dn.params.x / sqrt(max(center_c.w, 1.0)), 0.05),
-        max(u_dn.params.x * sqrt(var_est + 0.018), 0.26) * disocc_boost,
+        max(u_dn.params.x * sqrt(var_est + 0.018), phi_floor) * disocc_boost,
         is_svgf,
     );
     let phi_n = max(u_dn.params.y, 1.0);
