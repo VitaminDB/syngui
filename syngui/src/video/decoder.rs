@@ -34,6 +34,9 @@ pub struct VideoFrame {
     /// Кадр в YUV для перевода цвета на GPU (`rgba` тогда пуст): только
     /// после [`VideoDecoder::set_yuv_frames`] и пока нет отвода кадров (tee).
     pub yuv: Option<Arc<crate::gpu::YuvFrame>>,
+    /// Кадр до обработки фильтром ([`FrameFilter`]) — для сравнения «до/после»
+    /// (`VideoView::compare`). Ставит сам фильтр; у кадров декодера — `None`.
+    pub before: Option<Arc<VideoFrame>>,
 }
 
 /// Выходной буфер аппаратного декодера, который показывает сам кодек
@@ -1875,6 +1878,7 @@ fn drain_video(
                 seek_generation,
                 surface: None,
                 yuv: Some(Arc::new(y)),
+                before: None,
             };
             let t_send = Instant::now();
             let sent = tx.send(frame);
@@ -1905,6 +1909,7 @@ fn drain_video(
                 seek_generation,
                 surface: Some(Arc::new(SurfaceBuffer::new(cloned))),
                 yuv: None,
+                before: None,
             };
             if let Some(t) = tee_tx {
                 let _ = t.try_send(Arc::new(frame.clone()));
@@ -1951,6 +1956,7 @@ fn drain_video(
                     seek_generation,
                     surface: None,
                     yuv: Some(Arc::new(y)),
+                    before: None,
                 };
                 let t_send = Instant::now();
                 let sent = tx.send(frame);
@@ -1977,6 +1983,7 @@ fn drain_video(
                     seek_generation,
                     surface: None,
                     yuv: None,
+                    before: None,
                 };
                 if let Some(t) = tee_tx {
                     let _ = t.try_send(Arc::new(frame.clone()));

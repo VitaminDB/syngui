@@ -56,6 +56,7 @@ mod tests {
             seek_generation: 0,
             surface: None,
             yuv: None,
+            before: None,
         })
     }
 

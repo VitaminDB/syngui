@@ -26,11 +26,19 @@ pub use player::{
 };
 pub use subtitles::{controls_top_slot, ControlsTop, SubtitleLayer, TopProbe};
 
+/// Место границы «до/после» (доля ширины кадра) или `None` — без сравнения.
+pub type CompareFn = Arc<dyn Fn() -> Option<f32> + Send + Sync>;
+
+/// Толщина границы «до/после» и её тёмной каймы, px.
+const COMPARE_LINE: f32 = 2.0;
+const COMPARE_EDGE: f32 = 1.0;
+
 pub struct VideoView {
     player: Arc<Mutex<VideoPlayer>>,
     fit: ImageFit,
     classes: Vec<String>,
     position_signal: Option<RwSignal<f32>>,
+    compare: Option<CompareFn>,
 }
 
 impl VideoView {
@@ -40,6 +48,7 @@ impl VideoView {
             fit: ImageFit::Contain,
             classes: Vec::new(),
             position_signal: None,
+            compare: None,
         }
     }
 
@@ -55,6 +64,15 @@ impl VideoView {
 
     pub fn position_signal(mut self, sig: RwSignal<f32>) -> Self {
         self.position_signal = Some(sig);
+        self
+    }
+
+    /// Сравнение «до/после»: слева от границы — исходный кадр
+    /// ([`VideoFrame::before`](crate::video::VideoFrame)), справа — обработанный.
+    /// Граница рисуется при показе, поэтому двигается сразу, в том числе на
+    /// паузе и у медленных фильтров; `f` опрашивается каждый кадр UI.
+    pub fn compare(mut self, f: CompareFn) -> Self {
+        self.compare = Some(f);
         self
     }
 }
@@ -74,6 +92,11 @@ impl Widget for VideoView {
             rotation: 0,
             mss: MssFields::new(),
             position_signal: self.position_signal,
+            compare: self.compare.clone(),
+            split: None,
+            before: None,
+            before_handle: None,
+            before_fresh: false,
             surface_mode: false,
             surface_rect_sent: std::cell::Cell::new(None),
         })
@@ -111,6 +134,14 @@ pub struct VideoViewElement {
     rotation: u32,
     mss: MssFields,
     position_signal: Option<RwSignal<f32>>,
+    compare: Option<CompareFn>,
+    /// Граница «до/после» на прошлом кадре UI.
+    split: Option<f32>,
+    /// Исходник показанного кадра: в текстуру — только пока идёт сравнение.
+    before: Option<Arc<crate::video::VideoFrame>>,
+    before_handle: Option<ImageHandle>,
+    /// `before` уже в текстуре.
+    before_fresh: bool,
     /// Кадры показывает сам кодек на системном Surface под окном
     /// (`HwAccel::MediaCodecSurface`): элемент ничего не рисует — оставляет
     /// прозрачную «дырку» — и сообщает платформе, где расположить видео.
@@ -121,6 +152,7 @@ pub struct VideoViewElement {
 
 impl Drop for VideoViewElement {
     fn drop(&mut self) {
+        self.release_textures();
         #[cfg(all(target_os = "android", feature = "ffmpeg"))]
         crate::video::android::set_keep_screen_on(false);
         if self.surface_mode {
@@ -135,6 +167,18 @@ impl VideoViewElement {
         format!("video:{:p}", Arc::as_ptr(&self.player))
     }
 
+    /// Отпустить текстуры кадра и исходника (кадр 8K — больше 100 МБ видеопамяти).
+    fn release_textures(&mut self) {
+        let handles = [self.image_handle.take(), self.before_handle.take()];
+        self.before = None;
+        self.before_fresh = false;
+        if let Some(mut s) = self.image_store.as_ref().and_then(|s| s.lock().ok()) {
+            for h in handles.into_iter().flatten() {
+                s.release(h);
+            }
+        }
+    }
+
     /// Текстура под кадры текущего плеера (натуральный размер из метаданных).
     fn bind_player(&mut self) {
         let (w, h, rot) = if let Ok(p) = self.player.lock() {
@@ -147,6 +191,7 @@ impl VideoViewElement {
         };
         self.rotation = rot;
         self.natural_size = (w, h);
+        self.release_textures();
         let starter = vec![0u8; (w as usize) * (h as usize) * 4];
         if let Some(store) = self.image_store.as_ref() {
             if let Ok(mut s) = store.lock() {
@@ -155,6 +200,76 @@ impl VideoViewElement {
                 self.image_handle = Some(handle);
             }
         }
+    }
+
+    /// Сравнение: место границы и текстура исходника. `true` — перерисовать.
+    fn sync_compare(&mut self) -> bool {
+        let split = self
+            .compare
+            .as_ref()
+            .and_then(|f| f())
+            .map(|v| v.clamp(0.0, 1.0));
+        let mut changed = split != self.split;
+        self.split = split;
+        if split.is_none() || self.before_fresh {
+            return changed;
+        }
+        let Some(b) = self.before.clone().filter(|b| !b.rgba.is_empty()) else {
+            return changed;
+        };
+        let key = format!("{}:before", self.key());
+        if let Some(mut s) = self.image_store.as_ref().and_then(|s| s.lock().ok()) {
+            let handle = *self.before_handle.get_or_insert_with(|| {
+                s.request_rgba(&key, 1, 1, vec![0u8; 4]).0
+            });
+            s.update_rgba(handle, b.width, b.height, b.rgba.clone());
+            self.before_fresh = true;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Кадр в прямоугольник показа с поворотом из метаданных.
+    fn push_frame(&self, list: &mut DisplayList, handle: ImageHandle, fit_rect: Rect) {
+        let uv_rect = Rect::new(Point::new(0.0, 0.0), Size::new(1.0, 1.0));
+        if self.rotation == 0 {
+            list.push_image(fit_rect, TextureId(handle.0), uv_rect, Color::WHITE);
+            return;
+        }
+        // кадр без поворота (стороны fit-прямоугольника — до поворота) вокруг центра
+        let c = fit_rect.center();
+        let (w, h) = if self.rotation % 180 == 90 {
+            (fit_rect.size.height, fit_rect.size.width)
+        } else {
+            (fit_rect.size.width, fit_rect.size.height)
+        };
+        let r = Rect::new(Point::new(c.x - w / 2.0, c.y - h / 2.0), Size::new(w, h));
+        let t = Transform::translation(-c.x, -c.y)
+            .then_rotate(euclid::Angle::degrees(self.rotation as f32))
+            .then_translate(euclid::Vector2D::new(c.x, c.y));
+        list.push_transform(t);
+        list.push_image(r, TextureId(handle.0), uv_rect, Color::WHITE);
+        list.pop_transform();
+    }
+
+    /// Исходный кадр слева от границы и сама граница.
+    fn push_compare(&self, list: &mut DisplayList, fit_rect: Rect) {
+        let (Some(split), Some(handle), true) =
+            (self.split, self.before_handle, self.before_fresh)
+        else {
+            return;
+        };
+        let (x, y, h) = (fit_rect.x(), fit_rect.y(), fit_rect.size.height);
+        let left = fit_rect.size.width * split;
+        if left > 0.0 {
+            list.push_clip(Rect::new(Point::new(x, y), Size::new(left, h)));
+            self.push_frame(list, handle, fit_rect);
+            list.pop_clip();
+        }
+        let line = |w: f32| Rect::new(Point::new(x + left - w / 2.0, y), Size::new(w, h));
+        let edge = COMPARE_LINE + COMPARE_EDGE * 2.0;
+        list.push_rect(line(edge), Color::from_hex("#00000066"), [0.0; 4]);
+        list.push_rect(line(COMPARE_LINE), Color::WHITE, [0.0; 4]);
     }
 
     /// Размер кадра на экране (после поворота).
@@ -209,6 +324,7 @@ impl Element for VideoViewElement {
             self.fit = v.fit;
             self.classes = v.classes.clone();
             self.position_signal = v.position_signal;
+            self.compare = v.compare.clone();
             // Виджет пересобрали с другим плеером (переоткрытие после
             // сворачивания, смена серии): старый Arc отпускаем, иначе его
             // декодер и аудио живут дальше и грузят CPU.
@@ -280,25 +396,8 @@ impl Element for VideoViewElement {
                 .unwrap_or_else(|| Color::from_hex("#000000"));
             list.push_rect(self.bounds, bg, [0.0; 4]);
             let fit_rect = self.compute_fit_rect();
-            let uv_rect = Rect::new(Point::new(0.0, 0.0), Size::new(1.0, 1.0));
-            if self.rotation == 0 {
-                list.push_image(fit_rect, TextureId(handle.0), uv_rect, Color::WHITE);
-            } else {
-                // кадр без поворота (стороны fit-прямоугольника — до поворота) вокруг центра
-                let c = fit_rect.center();
-                let (w, h) = if self.rotation % 180 == 90 {
-                    (fit_rect.size.height, fit_rect.size.width)
-                } else {
-                    (fit_rect.size.width, fit_rect.size.height)
-                };
-                let r = Rect::new(Point::new(c.x - w / 2.0, c.y - h / 2.0), Size::new(w, h));
-                let t = Transform::translation(-c.x, -c.y)
-                    .then_rotate(euclid::Angle::degrees(self.rotation as f32))
-                    .then_translate(euclid::Vector2D::new(c.x, c.y));
-                list.push_transform(t);
-                list.push_image(r, TextureId(handle.0), uv_rect, Color::WHITE);
-                list.pop_transform();
-            }
+            self.push_frame(list, handle, fit_rect);
+            self.push_compare(list, fit_rect);
         } else {
             let bg = Color::from_hex("#000000");
             list.push_rect(self.bounds, bg, [0.0; 4]);
@@ -331,7 +430,9 @@ impl Element for VideoViewElement {
         #[cfg(not(all(target_os = "android", feature = "ffmpeg")))]
         let _ = playing;
         let mut changed = false;
-        if let Some(frame) = frame_opt {
+        if let Some(mut frame) = frame_opt {
+            self.before = frame.before.take();
+            self.before_fresh = false;
             let new_size = (frame.width, frame.height);
             if frame.surface.is_some() {
                 if !self.surface_mode {
@@ -360,6 +461,10 @@ impl Element for VideoViewElement {
                 self.mark_dirty(DirtyFlags::RENDER);
             }
         }
+        let compared = self.sync_compare();
+        if compared {
+            self.mark_dirty(DirtyFlags::RENDER);
+        }
         if let Some(sig) = self.position_signal {
             if (sig.get_untracked() - pos_sec).abs() > 0.05 {
                 sig.set(pos_sec);
@@ -375,7 +480,7 @@ impl Element for VideoViewElement {
             }
             return changed;
         }
-        ticking
+        ticking || compared
     }
 
     fn wants_animate_tick(&self) -> bool {

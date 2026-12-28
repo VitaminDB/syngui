@@ -150,6 +150,16 @@ pub trait MediaSource: Send + Sync + 'static {
     fn has_audio(&self) -> bool;
     /// Холст с кадром. `pos` — позиция плеера в секундах.
     fn canvas(self: Arc<Self>, pos: RwSignal<f32>, fit: ImageFit) -> Box<dyn Widget>;
+    /// Холст со сравнением «до/после» (см. [`VideoPlayerView::compare`]);
+    /// источник без исходных кадров показывает обычный.
+    fn compare_canvas(
+        self: Arc<Self>,
+        pos: RwSignal<f32>,
+        fit: ImageFit,
+        _compare: super::CompareFn,
+    ) -> Box<dyn Widget> {
+        self.canvas(pos, fit)
+    }
     /// Холст сам пишет позицию в `pos` (как `VideoView`); иначе её раз в
     /// кадр переносят часы плеера ([`ClockTicker`]).
     fn drives_position(&self) -> bool;
@@ -234,6 +244,21 @@ impl MediaSource for FileSource {
             VideoView::new(self.0.clone())
                 .fit(fit)
                 .position_signal(pos)
+                .class("vp-canvas"),
+        )
+    }
+
+    fn compare_canvas(
+        self: Arc<Self>,
+        pos: RwSignal<f32>,
+        fit: ImageFit,
+        compare: super::CompareFn,
+    ) -> Box<dyn Widget> {
+        Box::new(
+            VideoView::new(self.0.clone())
+                .fit(fit)
+                .position_signal(pos)
+                .compare(compare)
                 .class("vp-canvas"),
         )
     }
@@ -572,6 +597,7 @@ pub struct VideoPlayerView {
     seek_step: f64,
     subtitles: Option<RwSignal<crate::video::SubtitleStyle>>,
     keys: Option<(Vec<Key>, KeyFn)>,
+    compare: Option<super::CompareFn>,
 }
 
 /// Свои клавиши владельца (см. [`VideoPlayerView::keys`]): `true` — нажатие
@@ -602,6 +628,7 @@ impl VideoPlayerView {
             seek_step: BUTTON_STEP,
             subtitles: None,
             keys: None,
+            compare: None,
         }
     }
 
@@ -707,6 +734,13 @@ impl VideoPlayerView {
     /// (заполнить, края обрезаются).
     pub fn fit(mut self, fit: ImageFit) -> Self {
         self.fit = fit;
+        self
+    }
+
+    /// Сравнение «до/после» фильтра кадров: `f` — место границы (доля ширины
+    /// кадра, 0..1) или `None`, когда сравнение выключено. См. [`super::VideoView::compare`].
+    pub fn compare(mut self, f: impl Fn() -> Option<f32> + Send + Sync + 'static) -> Self {
+        self.compare = Some(Arc::new(f));
         self
     }
 
@@ -908,7 +942,10 @@ fn build(view: VideoPlayerView) -> impl Widget {
                     dbl.toggle_fullscreen();
                 }
             })
-            .child(source.clone().canvas(ctl.pos, view_fit))
+            .child(match view.compare.clone() {
+                Some(c) => source.clone().compare_canvas(ctl.pos, view_fit, c),
+                None => source.clone().canvas(ctl.pos, view_fit),
+            })
     };
 
     let mut stage = Stack::new().fit(StackFit::Expand).child(video);
@@ -1963,6 +2000,7 @@ mod tests {
                         seek_generation: 0,
                         surface: None,
                         yuv: None,
+                        before: None,
                     })
                 })
                 .collect(),
