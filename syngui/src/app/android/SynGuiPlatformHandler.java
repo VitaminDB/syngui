@@ -16,7 +16,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
 import android.os.Build;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.Set;
 import android.os.ext.SdkExtensions;
 import android.media.MediaScannerConnection;
 import android.provider.DocumentsContract;
@@ -868,5 +875,97 @@ public class SynGuiPlatformHandler {
         if (t instanceof InvocationTargetException && t.getCause() != null) t = t.getCause();
         String msg = t.getMessage();
         return t.getClass().getSimpleName() + (msg != null ? ": " + msg : "");
+    }
+
+    private static volatile int sAdbPort = 0;
+    private static volatile boolean sAdbDiscoveryStarted = false;
+    private static NsdManager.DiscoveryListener sAdbDiscoveryListener;
+
+    public static int discoverAdbPort() {
+        ensureAdbDiscovery();
+        if (sAdbPort > 0) return sAdbPort;
+        return readTcpAdbProp();
+    }
+
+    private static int readTcpAdbProp() {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            Method get = sp.getMethod("get", String.class, String.class);
+            String v = (String) get.invoke(null, "service.adb.tcp.port", "");
+            if (v != null && !v.isEmpty()) {
+                int p = Integer.parseInt(v.trim());
+                if (p > 0 && p <= 65535) return p;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    private static Set<String> localIps() {
+        Set<String> out = new HashSet<>();
+        out.add("127.0.0.1");
+        out.add("::1");
+        try {
+            Enumeration<NetworkInterface> ifs = NetworkInterface.getNetworkInterfaces();
+            while (ifs != null && ifs.hasMoreElements()) {
+                NetworkInterface nif = ifs.nextElement();
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    String host = addrs.nextElement().getHostAddress();
+                    if (host != null) {
+                        int pct = host.indexOf('%');
+                        if (pct >= 0) host = host.substring(0, pct);
+                        out.add(host);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private static synchronized void ensureAdbDiscovery() {
+        if (sAdbDiscoveryStarted || sActivity == null) return;
+        try {
+            final NsdManager nsd = (NsdManager) sActivity.getSystemService(Context.NSD_SERVICE);
+            if (nsd == null) return;
+            sAdbDiscoveryStarted = true;
+            sAdbDiscoveryListener = new NsdManager.DiscoveryListener() {
+                @Override public void onDiscoveryStarted(String regType) {}
+                @Override public void onDiscoveryStopped(String serviceType) { sAdbDiscoveryStarted = false; }
+                @Override public void onStartDiscoveryFailed(String serviceType, int errorCode) { sAdbDiscoveryStarted = false; }
+                @Override public void onStopDiscoveryFailed(String serviceType, int errorCode) { sAdbDiscoveryStarted = false; }
+                @Override public void onServiceLost(NsdServiceInfo service) {}
+                @Override
+                public void onServiceFound(NsdServiceInfo service) {
+                    try {
+                        nsd.resolveService(service, new NsdManager.ResolveListener() {
+                            @Override public void onResolveFailed(NsdServiceInfo info, int err) {}
+                            @Override
+                            public void onServiceResolved(NsdServiceInfo info) {
+                                int port = info.getPort();
+                                InetAddress host = info.getHost();
+                                if (port <= 0 || port > 65535) return;
+                                if (host != null) {
+                                    String addr = host.getHostAddress();
+                                    if (addr != null) {
+                                        int pct = addr.indexOf('%');
+                                        if (pct >= 0) addr = addr.substring(0, pct);
+                                        if (localIps().contains(addr)) {
+                                            sAdbPort = port;
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    } catch (Throwable ignored) {
+                    }
+                }
+            };
+            nsd.discoverServices("_adb-tls-connect._tcp.", NsdManager.PROTOCOL_DNS_SD, sAdbDiscoveryListener);
+        } catch (Throwable t) {
+            sAdbDiscoveryStarted = false;
+            Log.w(TAG, "discoverAdbPort", t);
+        }
     }
 }

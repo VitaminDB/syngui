@@ -400,6 +400,19 @@ pub(super) fn open_url(url: &str) -> Result<(), String> {
     call_status("openUrl", "(Ljava/lang/String;)Ljava/lang/String;", &[url])
 }
 
+pub(super) fn discover_adb_port() -> Option<u16> {
+    with_env(|env, cls| {
+        let port = env
+            .call_static_method(cls, "discoverAdbPort", "()I", &[])
+            .map_err(|e| format!("discoverAdbPort: {e}"))?
+            .i()
+            .map_err(|e| format!("discoverAdbPort: {e}"))?;
+        Ok(u16::try_from(port).ok().filter(|&p| p > 0))
+    })
+    .ok()
+    .flatten()
+}
+
 /// Цвет панелей и значки — на UI-потоке активити (Java сама делает
 /// `runOnUiThread`).
 pub(crate) fn set_system_bars(bars: &super::SystemBars) -> Result<(), String> {

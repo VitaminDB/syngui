@@ -60,7 +60,15 @@ pub struct NotificationBuilder {
     channel_id: String,
     title: String,
     text: String,
+    big_title: Option<String>,
     big_text: Option<String>,
+    sub_text: Option<String>,
+    summary_text: Option<String>,
+    color: Option<u32>,
+    badge: Option<String>,
+    html: bool,
+    inbox_lines: Vec<String>,
+    group: Option<String>,
     priority: NotificationPriority,
     auto_cancel: bool,
     ongoing: bool,
@@ -76,7 +84,15 @@ impl NotificationBuilder {
             channel_id: channel_id.to_string(),
             title: title.to_string(),
             text: text.to_string(),
+            big_title: None,
             big_text: None,
+            sub_text: None,
+            summary_text: None,
+            color: None,
+            badge: None,
+            html: false,
+            inbox_lines: Vec::new(),
+            group: None,
             priority: NotificationPriority::Default,
             auto_cancel: true,
             ongoing: false,
@@ -86,8 +102,48 @@ impl NotificationBuilder {
         }
     }
 
+    pub fn big_title(mut self, title: &str) -> Self {
+        self.big_title = Some(title.to_string());
+        self
+    }
+
     pub fn big_text(mut self, text: &str) -> Self {
         self.big_text = Some(text.to_string());
+        self
+    }
+
+    pub fn sub_text(mut self, text: &str) -> Self {
+        self.sub_text = Some(text.to_string());
+        self
+    }
+
+    pub fn summary_text(mut self, text: &str) -> Self {
+        self.summary_text = Some(text.to_string());
+        self
+    }
+
+    pub fn color(mut self, argb: u32) -> Self {
+        self.color = Some(argb);
+        self
+    }
+
+    pub fn badge(mut self, text: &str) -> Self {
+        self.badge = Some(text.to_string());
+        self
+    }
+
+    pub fn html(mut self, enable: bool) -> Self {
+        self.html = enable;
+        self
+    }
+
+    pub fn inbox_lines(mut self, lines: Vec<String>) -> Self {
+        self.inbox_lines = lines;
+        self
+    }
+
+    pub fn group(mut self, key: &str) -> Self {
+        self.group = Some(key.to_string());
         self
     }
 
@@ -145,17 +201,29 @@ impl NotificationBuilder {
                 indeterminate,
             );
         } else {
-            post_notify_jni(
-                self.id,
-                &self.channel_id,
-                &self.title,
-                &self.text,
-                self.big_text.as_deref(),
-                self.priority as i32,
-                self.auto_cancel,
-                self.ongoing,
-                &self.actions,
-            );
+            let rich = self.big_title.is_some()
+                || self.sub_text.is_some()
+                || self.summary_text.is_some()
+                || self.color.is_some()
+                || self.badge.is_some()
+                || self.html
+                || !self.inbox_lines.is_empty()
+                || self.group.is_some();
+            if rich {
+                post_notify_rich_jni(&self);
+            } else {
+                post_notify_jni(
+                    self.id,
+                    &self.channel_id,
+                    &self.title,
+                    &self.text,
+                    self.big_text.as_deref(),
+                    self.priority as i32,
+                    self.auto_cancel,
+                    self.ongoing,
+                    &self.actions,
+                );
+            }
         }
     }
 }
@@ -251,6 +319,101 @@ pub fn start_foreground_timer(
 pub fn stop_foreground_timer() {
     let Some((vm, cls)) = get_ptrs() else { return };
     unsafe { stop_foreground_timer_jni(vm, cls) };
+}
+
+fn post_notify_rich_jni(b: &NotificationBuilder) {
+    let Some((vm, cls)) = get_ptrs() else { return };
+    unsafe {
+        let _ = post_notify_rich_jni_inner(vm, cls, b);
+    }
+}
+
+unsafe fn post_notify_rich_jni_inner(
+    vm: *mut std::ffi::c_void,
+    cls_ptr: *mut (),
+    b: &NotificationBuilder,
+) -> Result<(), String> {
+    with_env(vm, |env| {
+        let opt_str = |env: &mut jni::JNIEnv, s: Option<&str>| -> Result<jni::objects::JObject, String> {
+            match s {
+                Some(v) => Ok(env.new_string(v).map_err(|e| format!("{e}"))?.into()),
+                None => Ok(jni::objects::JObject::null()),
+            }
+        };
+        let j_channel = env.new_string(&b.channel_id).map_err(|e| format!("{e}"))?;
+        let j_title = env.new_string(&b.title).map_err(|e| format!("{e}"))?;
+        let j_text = env.new_string(&b.text).map_err(|e| format!("{e}"))?;
+        let j_big_title = opt_str(env, b.big_title.as_deref())?;
+        let j_big_text = opt_str(env, b.big_text.as_deref())?;
+        let j_sub = opt_str(env, b.sub_text.as_deref())?;
+        let j_summary = opt_str(env, b.summary_text.as_deref())?;
+        let j_badge = opt_str(env, b.badge.as_deref())?;
+        let j_group = opt_str(env, b.group.as_deref())?;
+
+        let str_cls = env
+            .find_class("java/lang/String")
+            .map_err(|e| format!("{e}"))?;
+
+        let j_inbox: jni::objects::JObject = if b.inbox_lines.is_empty() {
+            jni::objects::JObject::null()
+        } else {
+            let arr = env
+                .new_object_array(
+                    b.inbox_lines.len() as i32,
+                    &str_cls,
+                    &jni::objects::JObject::null(),
+                )
+                .map_err(|e| format!("{e}"))?;
+            for (i, line) in b.inbox_lines.iter().enumerate() {
+                let jl = env.new_string(line).map_err(|e| format!("{e}"))?;
+                env.set_object_array_element(&arr, i as i32, jl)
+                    .map_err(|e| format!("{e}"))?;
+            }
+            jni::objects::JObject::from_raw(arr.as_raw())
+        };
+
+        let action_arr = env
+            .new_object_array(
+                b.actions.len() as i32,
+                &str_cls,
+                &jni::objects::JObject::null(),
+            )
+            .map_err(|e| format!("{e}"))?;
+        for (i, label) in b.actions.iter().enumerate() {
+            let j_label = env.new_string(label).map_err(|e| format!("{e}"))?;
+            env.set_object_array_element(&action_arr, i as i32, j_label)
+                .map_err(|e| format!("{e}"))?;
+        }
+        let j_action_arr = jni::objects::JObject::from_raw(action_arr.as_raw());
+
+        let cls = jclass!(cls_ptr);
+        env.call_static_method(
+            &cls,
+            "notifyRich",
+            "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Z[Ljava/lang/String;Ljava/lang/String;IZZ[Ljava/lang/String;)V",
+            &[
+                jni::objects::JValue::Int(b.id),
+                jni::objects::JValue::Object(&j_channel),
+                jni::objects::JValue::Object(&j_title),
+                jni::objects::JValue::Object(&j_text),
+                jni::objects::JValue::Object(&j_big_title),
+                jni::objects::JValue::Object(&j_big_text),
+                jni::objects::JValue::Object(&j_sub),
+                jni::objects::JValue::Object(&j_summary),
+                jni::objects::JValue::Int(b.color.unwrap_or(0) as i32),
+                jni::objects::JValue::Object(&j_badge),
+                jni::objects::JValue::Bool(b.html as u8),
+                jni::objects::JValue::Object(&j_inbox),
+                jni::objects::JValue::Object(&j_group),
+                jni::objects::JValue::Int(b.priority as i32),
+                jni::objects::JValue::Bool(b.auto_cancel as u8),
+                jni::objects::JValue::Bool(b.ongoing as u8),
+                jni::objects::JValue::Object(&j_action_arr),
+            ],
+        )
+        .map_err(|e| format!("notifyRich: {e}"))?;
+        Ok(())
+    })
 }
 
 fn post_notify_jni(

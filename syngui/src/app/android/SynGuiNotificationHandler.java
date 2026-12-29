@@ -11,8 +11,18 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.SystemClock;
+import android.text.Html;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 public class SynGuiNotificationHandler {
@@ -125,21 +135,159 @@ public class SynGuiNotificationHandler {
 
         if (actionLabels != null) {
             for (int i = 0; i < actionLabels.length && i < 3; i++) {
-                Intent intent = new Intent(ACTION_NOTIFICATION);
-                intent.setPackage(sActivity.getPackageName());
-                intent.putExtra("notif_id", id);
-                intent.putExtra("action_idx", i);
-                PendingIntent pi = PendingIntent.getBroadcast(
-                        sActivity,
-                        id * 10 + i,
-                        intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-                );
-                builder.addAction(0, actionLabels[i], pi);
+                addActionButton(builder, id, i, actionLabels[i]);
             }
         }
 
         sManager.notify(id, builder.build());
+    }
+
+    public static void notifyRich(
+            int id, String channelId, String title, String text,
+            String bigTitle, String bigText, String subText, String summaryText,
+            int accentArgb, String badgeText, boolean richHtml,
+            String[] inboxLines, String groupKey,
+            int priority, boolean autoCancel, boolean ongoing, String[] actionLabels) {
+        if (sActivity == null || sManager == null) return;
+
+        int icon = sActivity.getApplicationInfo().icon;
+        Notification.Builder builder = new Notification.Builder(sActivity, channelId)
+                .setSmallIcon(icon)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setAutoCancel(autoCancel)
+                .setOngoing(ongoing)
+                .setShowWhen(true)
+                .setWhen(System.currentTimeMillis())
+                .setContentIntent(getLaunchIntent(sActivity));
+
+        if (subText != null && !subText.isEmpty()) {
+            builder.setSubText(subText);
+        }
+        if (accentArgb != 0) {
+            builder.setColor(accentArgb);
+        }
+        if (groupKey != null && !groupKey.isEmpty()) {
+            builder.setGroup(groupKey);
+        }
+        if (badgeText != null && !badgeText.isEmpty()) {
+            int bg = accentArgb != 0 ? accentArgb : 0xFFEE5E48;
+            Bitmap bmp = renderBadgeBitmap(badgeText, bg);
+            if (bmp != null) {
+                builder.setLargeIcon(Icon.createWithBitmap(bmp));
+            }
+        }
+
+        if (inboxLines != null && inboxLines.length > 0) {
+            Notification.InboxStyle inbox = new Notification.InboxStyle();
+            if (bigTitle != null && !bigTitle.isEmpty()) {
+                inbox.setBigContentTitle(bigTitle);
+            }
+            if (summaryText != null && !summaryText.isEmpty()) {
+                inbox.setSummaryText(summaryText);
+            }
+            for (String line : inboxLines) {
+                if (line != null) {
+                    inbox.addLine(richHtml ? fromHtml(line) : line);
+                }
+            }
+            builder.setStyle(inbox);
+        } else if (bigText != null && !bigText.isEmpty()) {
+            Notification.BigTextStyle style = new Notification.BigTextStyle();
+            style.bigText(richHtml ? fromHtml(bigText) : bigText);
+            if (bigTitle != null && !bigTitle.isEmpty()) {
+                style.setBigContentTitle(bigTitle);
+            }
+            if (summaryText != null && !summaryText.isEmpty()) {
+                style.setSummaryText(summaryText);
+            }
+            builder.setStyle(style);
+        }
+
+        if (actionLabels != null) {
+            for (int i = 0; i < actionLabels.length && i < 3; i++) {
+                addActionButton(builder, id, i, actionLabels[i]);
+            }
+        }
+
+        sManager.notify(id, builder.build());
+    }
+
+    private static CharSequence fromHtml(String s) {
+        if (Build.VERSION.SDK_INT >= 24) {
+            return Html.fromHtml(s, Html.FROM_HTML_MODE_COMPACT);
+        }
+        return Html.fromHtml(s);
+    }
+
+    private static void addActionButton(Notification.Builder builder, int id, int i, String raw) {
+        if (raw == null || raw.isEmpty()) return;
+        String label = raw;
+        boolean dismissOnly = false;
+        boolean openApp = false;
+        if (raw.startsWith("dismiss:")) {
+            label = raw.substring("dismiss:".length());
+            dismissOnly = true;
+        } else if (raw.startsWith("open:")) {
+            label = raw.substring("open:".length());
+            openApp = true;
+        }
+        Intent intent = new Intent(ACTION_NOTIFICATION);
+        intent.setPackage(sActivity.getPackageName());
+        intent.putExtra("notif_id", id);
+        intent.putExtra("action_idx", i);
+        intent.putExtra("dismiss", dismissOnly);
+        intent.putExtra("open_app", openApp);
+        PendingIntent pi = PendingIntent.getBroadcast(
+                sActivity,
+                id * 10 + i,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        builder.addAction(0, label, pi);
+    }
+
+    private static Bitmap renderBadgeBitmap(String text, int accentArgb) {
+        try {
+            int size = 128;
+            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            int r = Color.red(accentArgb);
+            int g = Color.green(accentArgb);
+            int b = Color.blue(accentArgb);
+            int topColor = Color.rgb(
+                    Math.min(255, r + 30),
+                    Math.min(255, g + 30),
+                    Math.min(255, b + 30)
+            );
+            int botColor = Color.rgb(
+                    Math.max(0, r - 24),
+                    Math.max(0, g - 24),
+                    Math.max(0, b - 24)
+            );
+            Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bg.setShader(new LinearGradient(0, 0, 0, size, topColor, botColor, Shader.TileMode.CLAMP));
+            RectF rect = new RectF(4, 4, size - 4, size - 4);
+            c.drawRoundRect(rect, 34, 34, bg);
+
+            Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+            rim.setStyle(Paint.Style.STROKE);
+            rim.setStrokeWidth(3f);
+            rim.setColor(0x38FFFFFF);
+            c.drawRoundRect(new RectF(5.5f, 5.5f, size - 5.5f, size - 5.5f), 32.5f, 32.5f, rim);
+
+            Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            tp.setColor(Color.WHITE);
+            tp.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            tp.setTextAlign(Paint.Align.CENTER);
+            tp.setTextSize(text.length() <= 1 ? 66f : 52f);
+            Paint.FontMetrics fm = tp.getFontMetrics();
+            float cy = size * 0.5f - (fm.ascent + fm.descent) * 0.5f;
+            c.drawText(text, size * 0.5f, cy, tp);
+            return bmp;
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     // ── Progress notification ────────────────────────────────────────────
@@ -281,6 +429,23 @@ public class SynGuiNotificationHandler {
         public void onReceive(Context context, Intent intent) {
             int notifId = intent.getIntExtra("notif_id", -1);
             int actionIdx = intent.getIntExtra("action_idx", -1);
+            boolean dismiss = intent.getBooleanExtra("dismiss", false);
+            boolean openApp = intent.getBooleanExtra("open_app", false);
+            if (notifId >= 0 && (dismiss || openApp)) {
+                NotificationManager nm = (NotificationManager)
+                        context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.cancel(notifId);
+            }
+            if (openApp) {
+                Intent launch = context.getPackageManager()
+                        .getLaunchIntentForPackage(context.getPackageName());
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    context.startActivity(launch);
+                }
+            }
             if (notifId >= 0 && actionIdx >= 0) {
                 actionEvents.add("A:" + notifId + ":" + actionIdx);
             }

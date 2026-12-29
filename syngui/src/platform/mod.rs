@@ -68,6 +68,17 @@ pub fn pick_media_multi(kind: MediaKind, on_done: impl FnOnce(Result<Vec<PickedF
     }
 }
 
+pub fn android_adb_port() -> Option<u16> {
+    #[cfg(target_os = "android")]
+    {
+        android::discover_adb_port()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
 /// Выбрать фото и/или видео системным диалогом. Не блокирует: колбэк
 /// вызывается в UI-потоке, когда пользователь выбрал файл (`Ok(Some)`),
 /// отменил (`Ok(None)`) или случилась ошибка (`Err`).
