@@ -354,12 +354,19 @@ impl Element for TerminalElement {
             self.command_signal = t.command_signal;
 
             if let Some(new_session) = t.session.clone() {
+                let was_focused = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.with_state_ref(|st| st.focused));
                 let same = self
                     .session
                     .as_ref()
                     .is_some_and(|s| s.ptr_eq(&new_session));
                 if !same {
                     self.scroll_x_px = 0.0;
+                    if was_focused {
+                        new_session.with_state(|st| st.focused = true);
+                    }
                 }
                 self.session = Some(new_session);
                 self.rendered_revision = 0;
@@ -1150,14 +1157,52 @@ impl Element for TerminalElement {
                 }
                 EventResult::Captured
             }
-            Event::TouchEnd { id, .. } if self.touch_id == Some(*id) => {
+            Event::TouchEnd { id, position } if self.touch_id == Some(*id) => {
                 let dragged = self.touch_dragging;
                 self.touch_id = None;
                 self.touch_dragging = false;
                 self.touch_y_acc = 0.0;
                 if !dragged {
+                    let mut move_bytes: Option<Vec<u8>> = None;
                     if let Some(s) = self.session.as_ref() {
-                        s.with_state(|st| st.focused = true);
+                        s.with_state(|st| {
+                            let already_focused = st.focused;
+                            st.focused = true;
+                            if already_focused
+                                && st.scroll_offset == 0
+                                && st.grid.mouse_mode() == MouseMode::Off
+                            {
+                                if let Some(gp) = self.point_to_grid(st, *position) {
+                                    let c = st.grid.cursor();
+                                    let cur_line = if st.grid.on_alt() {
+                                        c.row as i32
+                                    } else {
+                                        st.grid.scrollback_len() as i32 + c.row as i32
+                                    };
+                                    if gp.line == cur_line {
+                                        let delta = gp.col as isize - c.col as isize;
+                                        let count = delta.unsigned_abs();
+                                        if count > 0 && count <= 120 {
+                                            let seq: &[u8] = match (delta > 0, st.grid.app_cursor())
+                                            {
+                                                (true, true) => b"\x1bOC",
+                                                (true, false) => b"\x1b[C",
+                                                (false, true) => b"\x1bOD",
+                                                (false, false) => b"\x1b[D",
+                                            };
+                                            let mut buf = Vec::with_capacity(seq.len() * count);
+                                            for _ in 0..count {
+                                                buf.extend_from_slice(seq);
+                                            }
+                                            move_bytes = Some(buf);
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    if let Some(bytes) = move_bytes {
+                        self.write_pty(&bytes);
                     }
                     ctx.set_virtual_keyboard_visible(true);
                     ctx.set_numeric_keyboard(false);
