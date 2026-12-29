@@ -1162,8 +1162,23 @@ impl FontAtlas {
     }
 
     #[cfg(target_os = "android")]
-    fn discover_font_family(&mut self, _family: &str) -> Option<(FontIdx, FontIdx)> {
-        None
+    fn discover_font_family(&mut self, family: &str) -> Option<(FontIdx, FontIdx)> {
+        use crate::text::font_discovery_android;
+        let (regular_bytes, regular_face) =
+            font_discovery_android::discover_styled(family, 400, false)?;
+        let regular = FontFace::with_weight(regular_bytes.clone(), regular_face, Some(400))?;
+        let bold = font_discovery_android::discover_styled(family, 700, false).and_then(
+            |(bold_bytes, bold_face)| {
+                if bold_bytes == regular_bytes && bold_face == regular_face {
+                    None
+                } else {
+                    FontFace::with_weight(bold_bytes, bold_face, Some(700))
+                }
+            },
+        );
+        let idx_regular = self.push_face(Some(regular));
+        let idx_bold = self.push_face(bold);
+        Some((idx_regular, idx_bold))
     }
 
     #[cfg(target_arch = "wasm32")]

@@ -191,19 +191,31 @@ pub struct HeldPty {
     stream: UnixStream,
     pid: u32,
     alive: Arc<AtomicBool>,
+    size: Arc<Mutex<Option<(u16, u16)>>>,
 }
+
+type ResizeHook = Box<dyn Fn(u16, u16) + Send + 'static>;
 
 impl HeldPty {
     fn finish_handshake(
         mut stream: UnixStream,
         timeout: Duration,
         thread_name: &str,
+        on_resize: Option<ResizeHook>,
     ) -> io::Result<Option<(Self, Receiver<Vec<u8>>)>> {
         stream.set_read_timeout(Some(timeout))?;
         let (tag, payload) = read_frame(&mut stream)?;
         stream.set_read_timeout(None)?;
-        let pid = match tag {
-            T_OK => Dec(&payload).u32()?,
+        let (pid, initial_size) = match tag {
+            T_OK => {
+                let mut d = Dec(&payload);
+                let pid = d.u32()?;
+                let sz = match (d.u16(), d.u16()) {
+                    (Ok(c), Ok(r)) if c > 0 && r > 0 => Some((c, r)),
+                    _ => tty_size_for_pid(pid),
+                };
+                (pid, sz)
+            }
             T_NOTFOUND => return Ok(None),
             T_ERROR => {
                 return Err(io::Error::other(
@@ -218,9 +230,11 @@ impl HeldPty {
             }
         };
         let alive = Arc::new(AtomicBool::new(true));
+        let size = Arc::new(Mutex::new(initial_size));
         let (tx, rx) = bounded::<Vec<u8>>(64);
         let mut reader = stream.try_clone()?;
         let alive_r = alive.clone();
+        let size_r = size.clone();
         thread::Builder::new()
             .name(thread_name.into())
             .spawn(move || {
@@ -231,19 +245,55 @@ impl HeldPty {
                                 break;
                             }
                         }
+                        T_RESIZE => {
+                            let mut d = Dec(&payload);
+                            if let (Ok(c), Ok(r)) = (d.u16(), d.u16()) {
+                                if c > 0 && r > 0 {
+                                    if let Ok(mut s) = size_r.lock() {
+                                        *s = Some((c, r));
+                                    }
+                                    if let Some(cb) = on_resize.as_ref() {
+                                        cb(c, r);
+                                    }
+                                }
+                            }
+                        }
                         T_EXIT => break,
                         _ => {}
                     }
                 }
                 alive_r.store(false, Ordering::Release);
             })?;
-        Ok(Some((Self { stream, pid, alive }, rx)))
+        Ok(Some((
+            Self {
+                stream,
+                pid,
+                alive,
+                size,
+            },
+            rx,
+        )))
     }
 
     pub fn mirror(socket: &Path, key: &str) -> io::Result<Option<(Self, Receiver<Vec<u8>>)>> {
         let mut stream = UnixStream::connect(socket)?;
         write_frame(&mut stream, T_MIRROR, &Enc::default().str(key).0)?;
-        Self::finish_handshake(stream, Duration::from_secs(3), "syngui-mirror-reader")
+        Self::finish_handshake(stream, Duration::from_secs(3), "syngui-mirror-reader", None)
+    }
+
+    pub fn mirror_with_resize(
+        socket: &Path,
+        key: &str,
+        on_resize: impl Fn(u16, u16) + Send + 'static,
+    ) -> io::Result<Option<(Self, Receiver<Vec<u8>>)>> {
+        let mut stream = UnixStream::connect(socket)?;
+        write_frame(&mut stream, T_MIRROR, &Enc::default().str(key).0)?;
+        Self::finish_handshake(
+            stream,
+            Duration::from_secs(3),
+            "syngui-mirror-reader",
+            Some(Box::new(on_resize)),
+        )
     }
 
     pub fn open(
@@ -252,7 +302,11 @@ impl HeldPty {
     ) -> io::Result<Option<(Self, Receiver<Vec<u8>>)>> {
         let mut stream = connect_or_spawn(&spec.socket, &spec.spawn)?;
         write_frame(&mut stream, T_OPEN, &encode_open(spec, req))?;
-        Self::finish_handshake(stream, Duration::from_secs(5), "syngui-held-reader")
+        Self::finish_handshake(stream, Duration::from_secs(5), "syngui-held-reader", None)
+    }
+
+    pub fn size(&self) -> Option<(u16, u16)> {
+        self.size.lock().ok().and_then(|s| *s)
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -299,7 +353,6 @@ fn foreground_differs(pid: u32) -> bool {
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
             return false;
         };
-        // После «(comm)»: state ppid pgrp session tty_nr tpgid
         let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else {
             return false;
         };
@@ -310,6 +363,34 @@ fn foreground_differs(pid: u32) -> bool {
     {
         let _ = pid;
         false
+    }
+}
+
+fn tty_size_for_pid(pid: u32) -> Option<(u16, u16)> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        if pid == 0 {
+            return None;
+        }
+        let path = CString::new(format!("/proc/{pid}/fd/0")).ok()?;
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_NOCTTY) };
+        if fd < 0 {
+            return None;
+        }
+        let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) };
+        unsafe { libc::close(fd) };
+        if rc == 0 && ws.ws_col > 0 && ws.ws_row > 0 {
+            Some((ws.ws_col, ws.ws_row))
+        } else {
+            None
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        None
     }
 }
 
@@ -598,9 +679,14 @@ fn serve_terminal(holder: &Arc<Holder>, mut stream: UnixStream, payload: &[u8]) 
     };
 
     let client_id = holder.next_client.fetch_add(1, Ordering::AcqRel);
+    let (cols, rows) = held.size.lock().map(|s| *s).unwrap_or((80, 24));
     {
         let mut out = held.out.lock().map_err(|_| io::Error::other("poisoned"))?;
-        write_frame(&mut stream, T_OK, &Enc::default().u32(held.pid).0)?;
+        write_frame(
+            &mut stream,
+            T_OK,
+            &Enc::default().u32(held.pid).u16(cols).u16(rows).0,
+        )?;
         if !out.buf.is_empty() {
             let pre = out.modes.pre_replay_bytes();
             let post = out.modes.post_replay_bytes();
@@ -645,11 +731,17 @@ fn serve_terminal(holder: &Arc<Holder>, mut stream: UnixStream, payload: &[u8]) 
             T_RESIZE => {
                 let mut d = Dec(&payload);
                 if let (Ok(c), Ok(r)) = (d.u16(), d.u16()) {
+                    let c = c.max(1);
+                    let r = r.max(1);
                     if let Some(p) = held.pty.lock().ok().as_ref().and_then(|p| p.as_ref()) {
-                        p.resize(c.max(1), r.max(1));
+                        p.resize(c, r);
                     }
                     if let Ok(mut s) = held.size.lock() {
-                        *s = (c.max(1), r.max(1));
+                        *s = (c, r);
+                    }
+                    if let Ok(mut out) = held.out.lock() {
+                        let frame = Enc::default().u16(c).u16(r).0;
+                        out.mirrors.retain_mut(|m| write_frame(&mut m.stream, T_RESIZE, &frame).is_ok());
                     }
                 }
             }
@@ -677,9 +769,14 @@ fn serve_mirror(holder: &Arc<Holder>, mut stream: UnixStream, payload: &[u8]) ->
         return write_frame(&mut stream, T_NOTFOUND, &[]);
     };
     let client_id = holder.next_client.fetch_add(1, Ordering::AcqRel);
+    let (cols, rows) = held.size.lock().map(|s| *s).unwrap_or((80, 24));
     {
         let mut out = held.out.lock().map_err(|_| io::Error::other("poisoned"))?;
-        write_frame(&mut stream, T_OK, &Enc::default().u32(held.pid).0)?;
+        write_frame(
+            &mut stream,
+            T_OK,
+            &Enc::default().u32(held.pid).u16(cols).u16(rows).0,
+        )?;
         if !out.buf.is_empty() {
             let pre = out.modes.pre_replay_bytes();
             let post = out.modes.post_replay_bytes();
@@ -710,11 +807,17 @@ fn serve_mirror(holder: &Arc<Holder>, mut stream: UnixStream, payload: &[u8]) ->
             T_RESIZE => {
                 let mut d = Dec(&payload);
                 if let (Ok(c), Ok(r)) = (d.u16(), d.u16()) {
+                    let c = c.max(1);
+                    let r = r.max(1);
                     if let Some(p) = held.pty.lock().ok().as_ref().and_then(|p| p.as_ref()) {
-                        p.resize(c.max(1), r.max(1));
+                        p.resize(c, r);
                     }
                     if let Ok(mut s) = held.size.lock() {
-                        *s = (c.max(1), r.max(1));
+                        *s = (c, r);
+                    }
+                    if let Ok(mut out) = held.out.lock() {
+                        let frame = Enc::default().u16(c).u16(r).0;
+                        out.mirrors.retain_mut(|m| write_frame(&mut m.stream, T_RESIZE, &frame).is_ok());
                     }
                 }
             }

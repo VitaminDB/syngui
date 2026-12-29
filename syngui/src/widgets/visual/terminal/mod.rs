@@ -108,7 +108,7 @@ impl Terminal {
     }
 
     pub fn font_size(mut self, size: f32) -> Self {
-        self.config.font_size = size.max(6.0);
+        self.config.font_size = size.max(4.0);
         self.config.font_size_explicit = true;
         self
     }

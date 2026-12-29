@@ -17,6 +17,18 @@ const EMOJI_FONT_PATHS: &[&str] = &[
     "/system/fonts/NotoColorEmoji-compat.ttf",
 ];
 
+const MONO_FONT_PATHS: &[&str] = &[
+    "/system/fonts/DroidSansMono.ttf",
+    "/system/fonts/NotoSansMono-Regular.ttf",
+    "/system/fonts/RobotoMono-Regular.ttf",
+    "/system/fonts/CutiveMono.ttf",
+];
+
+const SERIF_FONT_PATHS: &[&str] = &[
+    "/system/fonts/NotoSerif-Regular.ttf",
+    "/system/fonts/DroidSerif-Regular.ttf",
+];
+
 pub fn discover_font(_preferred_family: Option<&str>) -> (Vec<u8>, u32) {
     for path in FONT_PATHS {
         if let Ok(data) = std::fs::read(path) {
@@ -239,11 +251,55 @@ pub fn list_families() -> Vec<String> {
     v
 }
 
-/// Начертание семейства `name`, ближайшее к насыщенности `weight`; курсив —
-/// если есть (иначе его наклонят при отрисовке).
 pub fn discover_styled(name: &str, weight: u16, italic: bool) -> Option<(Vec<u8>, u32)> {
     let want = norm(name);
-    // «sans-serif» и пустое — системный шрифт интерфейса.
+    if matches!(
+        want.as_str(),
+        "monospace" | "mono" | "uimonospace" | "courier" | "couriernew"
+    ) {
+        for cand in ["notosansmono", "robotomono", "droidsansmono", "cutivemono"] {
+            if let Some(best) = catalog()
+                .iter()
+                .filter(|e| norm(&e.family) == cand)
+                .min_by_key(|e| {
+                    (e.italic != italic) as u32 * 10_000
+                        + (e.weight as i32 - weight as i32).unsigned_abs()
+                })
+            {
+                if let Ok(d) = std::fs::read(&best.path) {
+                    return Some((d, 0));
+                }
+            }
+        }
+        for path in MONO_FONT_PATHS {
+            if let Ok(d) = std::fs::read(path) {
+                return Some((d, 0));
+            }
+        }
+        return None;
+    }
+    if want == "serif" {
+        for cand in ["notoserif", "droidserif"] {
+            if let Some(best) = catalog()
+                .iter()
+                .filter(|e| norm(&e.family) == cand)
+                .min_by_key(|e| {
+                    (e.italic != italic) as u32 * 10_000
+                        + (e.weight as i32 - weight as i32).unsigned_abs()
+                })
+            {
+                if let Ok(d) = std::fs::read(&best.path) {
+                    return Some((d, 0));
+                }
+            }
+        }
+        for path in SERIF_FONT_PATHS {
+            if let Ok(d) = std::fs::read(path) {
+                return Some((d, 0));
+            }
+        }
+        return None;
+    }
     let want = if want.is_empty() || want == "sansserif" {
         "roboto".to_string()
     } else {

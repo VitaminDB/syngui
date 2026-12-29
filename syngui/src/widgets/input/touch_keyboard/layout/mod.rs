@@ -447,7 +447,7 @@ pub fn toolbar() -> Vec<TouchKey> {
         k(DOWN_ICON, Key::Down, true),
         k(RIGHT_ICON, Key::Right, true),
         s(PASTE_ICON, TouchAction::Paste),
-        s(FN_ICON, TouchAction::Fn),
+        s("Fn", TouchAction::Fn),
         s(FLOAT_ICON, TouchAction::Float),
         s(HIDE_ICON, TouchAction::Hide),
     ]

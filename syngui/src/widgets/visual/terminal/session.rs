@@ -106,6 +106,7 @@ pub(super) struct SessionState {
     pub(super) last_on_alt: bool,
     pub(super) title: Option<String>,
     pub(super) title_revision: u64,
+    pub(super) fixed_size: Option<(u16, u16)>,
 }
 
 struct SessionShared {
@@ -150,6 +151,7 @@ impl TerminalSession {
             last_on_alt: false,
             title: None,
             title_revision: 0,
+            fixed_size: None,
         };
         let shared = Arc::new(SessionShared {
             state: Mutex::new(state),
@@ -184,6 +186,7 @@ impl TerminalSession {
             last_on_alt: false,
             title: None,
             title_revision: 0,
+            fixed_size: None,
         };
         let alive = Arc::new(AtomicBool::new(true));
         let backend = Backend::Remote {
@@ -279,6 +282,31 @@ impl TerminalSession {
         }
     }
 
+    pub fn set_fixed_size(&self, size: Option<(u16, u16)>) {
+        let mut changed = false;
+        if let Ok(mut s) = self.inner.state.lock() {
+            let norm = size.map(|(c, r)| (c.max(1), r.max(1)));
+            if s.fixed_size != norm {
+                s.fixed_size = norm;
+                changed = true;
+            }
+            if let Some((c, r)) = norm {
+                if s.grid.cols() != c as usize || s.grid.rows() != r as usize {
+                    s.grid.resize(c as usize, r as usize);
+                    s.scroll_offset = s.scroll_offset.min(s.grid.scrollback_len());
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            bump_revision(&self.inner);
+        }
+    }
+
+    pub fn fixed_size(&self) -> Option<(u16, u16)> {
+        self.inner.state.lock().ok().and_then(|s| s.fixed_size)
+    }
+
     pub fn resize(&self, cols: u16, rows: u16) {
         let cols = cols.max(1);
         let rows = rows.max(1);
@@ -296,9 +324,11 @@ impl TerminalSession {
 
         let mut changed = false;
         if let Ok(mut s) = self.inner.state.lock() {
+            if s.fixed_size.is_some() {
+                return;
+            }
             if s.grid.cols() != cols as usize || s.grid.rows() != rows as usize {
                 s.grid.resize(cols as usize, rows as usize);
-                // Увеличение возвращает строки из истории на экран.
                 s.scroll_offset = s.scroll_offset.min(s.grid.scrollback_len());
                 changed = true;
             }

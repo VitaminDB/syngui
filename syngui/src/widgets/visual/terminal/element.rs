@@ -29,7 +29,8 @@ const CURSOR_BLINK_PERIOD: f32 = 1.0;
 const WHEEL_STEP_PX: f32 = 40.0;
 const FALLBACK_BG: Color = Color::new(0.067, 0.067, 0.078, 1.0);
 const FALLBACK_FG: Color = Color::new(0.9, 0.91, 0.93, 1.0);
-const MIN_CELL_WIDTH: f32 = 4.0;
+const MIN_CELL_WIDTH: f32 = 2.0;
+const TOUCH_SLOP_PX: f32 = 8.0;
 const MULTI_CLICK_WINDOW: Duration = Duration::from_millis(400);
 const FALLBACK_LINK_HOVER: Color = Color::new(0.231, 0.510, 0.965, 1.0);
 
@@ -59,10 +60,13 @@ pub struct TerminalElement {
     hovered_link: Option<u32>,
     last_click: Option<(Instant, GridPos, u8)>,
     auto_scroll: i32,
-    /// Накопленная дельта колеса в пикселях: тачпад шлёт много мелких
-    /// событий, и шаг (строка прокрутки, событие колеса в PTY, стрелка)
-    /// выдаётся только на каждые `WHEEL_STEP_PX`.
     wheel_acc: f32,
+    scroll_x_px: f32,
+    touch_id: Option<u64>,
+    touch_start: Point,
+    touch_last: Point,
+    touch_dragging: bool,
+    touch_y_acc: f32,
 
     pub(super) scrollbar_fader: crate::widgets::scroll::ScrollbarFader,
     pub(super) scrollbar_interaction: crate::widgets::scroll::ScrollbarInteraction,
@@ -97,6 +101,12 @@ impl TerminalElement {
             last_click: None,
             auto_scroll: 0,
             wheel_acc: 0.0,
+            scroll_x_px: 0.0,
+            touch_id: None,
+            touch_start: Point::zero(),
+            touch_last: Point::zero(),
+            touch_dragging: false,
+            touch_y_acc: 0.0,
             scrollbar_fader: crate::widgets::scroll::ScrollbarFader::default(),
             scrollbar_interaction: crate::widgets::scroll::ScrollbarInteraction::default(),
             command_signal: None,
@@ -156,12 +166,27 @@ impl TerminalElement {
         Point::new(self.bounds.origin.x + l, self.bounds.origin.y + t)
     }
 
+    fn max_scroll_x(&self) -> f32 {
+        let Some(s) = self.session.as_ref() else {
+            return 0.0;
+        };
+        let grid_cols = s.with_state_ref(|st| st.grid.cols());
+        let (pl, pr, _, _) = self.padding_lrtb();
+        let inner_w = (self.bounds.size.width - pl - pr).max(0.0);
+        (grid_cols as f32 * self.cell_w - inner_w).max(0.0)
+    }
+
+    fn clamped_scroll_x(&self) -> f32 {
+        self.scroll_x_px.clamp(0.0, self.max_scroll_x())
+    }
+
     fn recompute_size(&mut self) {
         let (pl, pr, pt, pb) = self.padding_lrtb();
         let inner_w = (self.bounds.size.width - pl - pr).max(0.0);
         let inner_h = (self.bounds.size.height - pt - pb).max(0.0);
         let cols = ((inner_w / self.cell_w).floor() as u16).max(1);
         let rows = ((inner_h / self.cell_h).floor() as u16).max(1);
+        self.scroll_x_px = self.clamped_scroll_x();
         if cols == self.cols && rows == self.rows {
             return;
         }
@@ -190,9 +215,15 @@ impl TerminalElement {
             return None;
         }
         let inner = self.inner_origin();
-        let dx = p.x - inner.x;
+        let dx = p.x - inner.x + self.clamped_scroll_x();
         let dy = p.y - inner.y;
-        let col = ((dx / self.cell_w).floor() as i32).clamp(0, self.cols as i32 - 1) as u16;
+        let max_c = self
+            .session
+            .as_ref()
+            .map(|s| s.with_state_ref(|st| st.grid.cols() as i32))
+            .unwrap_or(self.cols as i32)
+            .max(1);
+        let col = ((dx / self.cell_w).floor() as i32).clamp(0, max_c - 1) as u16;
         let row = ((dy / self.cell_h).floor() as i32).clamp(0, self.rows as i32 - 1) as u16;
         Some((col + 1, row + 1))
     }
@@ -202,10 +233,10 @@ impl TerminalElement {
             return None;
         }
         let inner = self.inner_origin();
-        let dx = p.x - inner.x;
+        let dx = p.x - inner.x + self.clamped_scroll_x();
         let dy = p.y - inner.y;
         let row_in_view = (dy / self.cell_h).floor() as i32;
-        let cols = self.cols as i32;
+        let cols = s.grid.cols().max(1) as i32;
         let rows = self.rows as i32;
         let col = (dx / self.cell_w).floor() as i32;
         let col = col.clamp(0, cols.saturating_sub(1)) as u16;
@@ -316,6 +347,13 @@ impl Element for TerminalElement {
             self.command_signal = t.command_signal;
 
             if let Some(new_session) = t.session.clone() {
+                let same = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.ptr_eq(&new_session));
+                if !same {
+                    self.scroll_x_px = 0.0;
+                }
                 self.session = Some(new_session);
                 self.rendered_revision = 0;
                 if self.cols >= 1 && self.rows >= 1 {
@@ -403,9 +441,18 @@ impl Element for TerminalElement {
                 s.grid.scrollback_len()
             };
             let total_lines = scrollback_len + s.grid.rows();
-            let top_line = total_lines.saturating_sub(view_rows + s.scroll_offset);
+            let max_v_scroll = total_lines.saturating_sub(view_rows);
+            let scroll_off = s.scroll_offset.min(max_v_scroll);
+            let top_line = total_lines.saturating_sub(view_rows + scroll_off);
 
-            let origin = self.inner_origin();
+            let (pl, pr, _, _) = self.padding_lrtb();
+            let inner_w = (self.bounds.size.width - pl - pr).max(0.0);
+            let content_w = s.grid.cols() as f32 * self.cell_w;
+            let max_x = (content_w - inner_w).max(0.0);
+            let scroll_x = self.scroll_x_px.clamp(0.0, max_x);
+
+            let raw_origin = self.inner_origin();
+            let origin = Point::new(raw_origin.x - scroll_x, raw_origin.y);
             let cell_w = self.cell_w;
             let cell_h = self.cell_h;
 
@@ -454,23 +501,50 @@ impl Element for TerminalElement {
                 }
             }
 
-            if s.scroll_offset == 0
+            if scroll_off == 0
                 && s.focused
                 && self.cursor_blink_visible
                 && s.grid.cursor_visible()
             {
                 let cursor = s.grid.cursor();
-                let is_wide = s
-                    .grid
-                    .line(cursor.row)
-                    .get(cursor.col)
-                    .is_some_and(|c| c.flags.contains(CellFlags::WIDE));
-                let x = origin.x + cursor.col as f32 * cell_w;
-                let y = origin.y + cursor.row as f32 * cell_h;
-                let cursor_w = if is_wide { cell_w * 2.0 } else { cell_w };
-                let cursor_rect = Rect::new(Point::new(x, y), Size::new(cursor_w, cell_h));
-                let cursor_color = self.mss.accent_color.unwrap_or(default_fg);
-                list.push_rect(cursor_rect, cursor_color.with_alpha(0.45), [0.0; 4]);
+                let cursor_global = scrollback_len + cursor.row;
+                if cursor_global >= top_line && cursor_global < top_line + view_rows {
+                    let vis_row = cursor_global - top_line;
+                    let is_wide = s
+                        .grid
+                        .line(cursor.row)
+                        .get(cursor.col)
+                        .is_some_and(|c| c.flags.contains(CellFlags::WIDE));
+                    let x = origin.x + cursor.col as f32 * cell_w;
+                    let y = origin.y + vis_row as f32 * cell_h;
+                    let cursor_w = if is_wide { cell_w * 2.0 } else { cell_w };
+                    let cursor_rect = Rect::new(Point::new(x, y), Size::new(cursor_w, cell_h));
+                    let cursor_color = self.mss.accent_color.unwrap_or(default_fg);
+                    list.push_rect(cursor_rect, cursor_color.with_alpha(0.45), [0.0; 4]);
+                }
+            }
+
+            if max_x > 0.5 && content_w > 0.0 {
+                let track_h = 3.0;
+                let track_y = self.bounds.origin.y + self.bounds.size.height - track_h - 1.0;
+                let track_w = self.bounds.size.width;
+                let thumb_w = ((inner_w / content_w) * track_w).clamp(24.0, track_w);
+                let thumb_x =
+                    self.bounds.origin.x + (scroll_x / max_x) * (track_w - thumb_w);
+                let accent = self.mss.accent_color.unwrap_or(default_fg);
+                list.push_rect(
+                    Rect::new(
+                        Point::new(self.bounds.origin.x, track_y),
+                        Size::new(track_w, track_h),
+                    ),
+                    default_fg.with_alpha(0.12),
+                    [1.5; 4],
+                );
+                list.push_rect(
+                    Rect::new(Point::new(thumb_x, track_y), Size::new(thumb_w, track_h)),
+                    accent.with_alpha(0.65),
+                    [1.5; 4],
+                );
             }
 
             let scrollback = if s.grid.on_alt() {
@@ -952,13 +1026,19 @@ impl Element for TerminalElement {
                 let dir_up = lines > 0;
                 let lines = lines.abs();
 
-                let (on_alt, alt_scroll, scrollback_len, cur_off) =
+                let (on_alt, alt_scroll, max_v_scroll, cur_off) =
                     if let Some(s) = self.session.as_ref() {
                         s.with_state_ref(|st| {
+                            let sb = if st.grid.on_alt() {
+                                0
+                            } else {
+                                st.grid.scrollback_len()
+                            };
+                            let total = sb + st.grid.rows();
                             (
                                 st.grid.on_alt(),
                                 st.grid.alt_scroll(),
-                                st.grid.scrollback_len(),
+                                total.saturating_sub(self.rows as usize),
                                 st.scroll_offset,
                             )
                         })
@@ -966,7 +1046,7 @@ impl Element for TerminalElement {
                         return EventResult::Ignored;
                     };
 
-                if on_alt && alt_scroll && !ctx.modifiers.shift {
+                if on_alt && alt_scroll && max_v_scroll == 0 && !ctx.modifiers.shift {
                     let arrow: &[u8] = if dir_up { b"\x1b[A" } else { b"\x1b[B" };
                     let mut payload = Vec::with_capacity(arrow.len() * lines as usize);
                     for _ in 0..lines {
@@ -976,17 +1056,105 @@ impl Element for TerminalElement {
                     return EventResult::Handled;
                 }
 
-                if on_alt {
-                    return EventResult::Handled;
-                }
                 let signed = lines * if dir_up { 1 } else { -1 };
-                let max = scrollback_len as i32;
+                let max = max_v_scroll as i32;
                 let new = (cur_off as i32 + signed).clamp(0, max) as usize;
                 if new != cur_off {
                     if let Some(s) = self.session.as_ref() {
                         s.with_state(|st| st.scroll_offset = new);
                     }
                     self.scrollbar_fader.flash();
+                    ctx.request_paint();
+                }
+                EventResult::Handled
+            }
+
+            Event::TouchStart { id, position } if self.bounds.contains(*position) => {
+                if self.touch_id.is_none() {
+                    self.touch_id = Some(*id);
+                    self.touch_start = *position;
+                    self.touch_last = *position;
+                    self.touch_dragging = false;
+                    self.touch_y_acc = 0.0;
+                    EventResult::Handled
+                } else {
+                    EventResult::Ignored
+                }
+            }
+            Event::TouchMove { id, position } if self.touch_id == Some(*id) => {
+                let prev = self.touch_last;
+                self.touch_last = *position;
+                if !self.touch_dragging {
+                    let dist = (position.x - self.touch_start.x)
+                        .hypot(position.y - self.touch_start.y);
+                    if dist < TOUCH_SLOP_PX {
+                        return EventResult::Handled;
+                    }
+                    self.touch_dragging = true;
+                }
+                let mut changed = false;
+                let max_x = self.max_scroll_x();
+                if max_x > 0.0 {
+                    let next_x = (self.scroll_x_px + (prev.x - position.x)).clamp(0.0, max_x);
+                    if (next_x - self.scroll_x_px).abs() > 0.1 {
+                        self.scroll_x_px = next_x;
+                        changed = true;
+                    }
+                }
+                self.touch_y_acc += position.y - prev.y;
+                let step_px = self.cell_h.max(12.0);
+                let steps = (self.touch_y_acc / step_px).trunc() as i32;
+                if steps != 0 {
+                    self.touch_y_acc -= steps as f32 * step_px;
+                    if let Some(s) = self.session.as_ref() {
+                        let (on_alt, alt_scroll, max_v, cur_off) = s.with_state_ref(|st| {
+                            let sb = if st.grid.on_alt() {
+                                0
+                            } else {
+                                st.grid.scrollback_len()
+                            };
+                            let total = sb + st.grid.rows();
+                            (
+                                st.grid.on_alt(),
+                                st.grid.alt_scroll(),
+                                total.saturating_sub(self.rows as usize),
+                                st.scroll_offset,
+                            )
+                        });
+                        if on_alt && alt_scroll && max_v == 0 {
+                            let arrow: &[u8] = if steps > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                            let mut payload = Vec::with_capacity(arrow.len() * steps.unsigned_abs() as usize);
+                            for _ in 0..steps.unsigned_abs() {
+                                payload.extend_from_slice(arrow);
+                            }
+                            self.write_pty(&payload);
+                        } else {
+                            let new = (cur_off as i32 + steps).clamp(0, max_v as i32) as usize;
+                            if new != cur_off {
+                                s.with_state(|st| st.scroll_offset = new);
+                                self.scrollbar_fader.flash();
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    ctx.request_paint();
+                }
+                EventResult::Captured
+            }
+            Event::TouchEnd { id, .. } if self.touch_id == Some(*id) => {
+                let dragged = self.touch_dragging;
+                self.touch_id = None;
+                self.touch_dragging = false;
+                self.touch_y_acc = 0.0;
+                if !dragged {
+                    if let Some(s) = self.session.as_ref() {
+                        s.with_state(|st| st.focused = true);
+                    }
+                    ctx.set_virtual_keyboard_visible(true);
+                    ctx.set_numeric_keyboard(false);
+                    self.reset_cursor_blink(ctx);
                     ctx.request_paint();
                 }
                 EventResult::Handled
@@ -1012,6 +1180,9 @@ impl Element for TerminalElement {
             Event::FocusLost => {
                 self.left_button_held = false;
                 self.auto_scroll = 0;
+                self.touch_id = None;
+                self.touch_dragging = false;
+                self.touch_y_acc = 0.0;
                 let send_focus_out = if let Some(s) = self.session.as_ref() {
                     s.with_state(|st| {
                         st.focused = false;
