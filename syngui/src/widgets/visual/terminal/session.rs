@@ -3,7 +3,7 @@ use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError};
+use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use vte::Parser;
 
 use crate::core::sync::Mutex;
@@ -12,50 +12,87 @@ use crate::signal::RwSignal;
 use super::config::TerminalConfig;
 use super::grid::Grid;
 use super::parser::Performer;
+#[cfg(feature = "terminal")]
 use super::pty::{default_shell, PtyError, PtySession};
 use super::selection::SelectionState;
 
-/// Где живёт PTY: в приложении или в процессе-хранителе.
+pub struct RemoteTerminalFeed {
+    tx: Sender<Vec<u8>>,
+    alive: Arc<AtomicBool>,
+}
+
+impl RemoteTerminalFeed {
+    pub fn push(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            let _ = self.tx.send(bytes);
+        }
+    }
+
+    pub fn mark_exited(&self) {
+        self.alive.store(false, Ordering::Release);
+    }
+}
+
 enum Backend {
+    #[cfg(feature = "terminal")]
     Local(PtySession),
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "terminal"))]
     Held(super::holder::HeldPty),
+    Remote {
+        write_cb: Arc<dyn Fn(&[u8]) + Send + Sync>,
+        resize_cb: Arc<dyn Fn(u16, u16) + Send + Sync>,
+        kill_cb: Arc<dyn Fn() + Send + Sync>,
+        alive: Arc<AtomicBool>,
+    },
 }
 
 impl Backend {
     fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
         match self {
+            #[cfg(feature = "terminal")]
             Backend::Local(p) => p.write(bytes).map_err(|e| e.to_string()),
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "terminal"))]
             Backend::Held(p) => p.write(bytes).map_err(|e| e.to_string()),
+            Backend::Remote { write_cb, .. } => {
+                write_cb(bytes);
+                Ok(())
+            }
         }
     }
     fn resize(&self, cols: u16, rows: u16) {
         match self {
+            #[cfg(feature = "terminal")]
             Backend::Local(p) => p.resize(cols, rows),
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "terminal"))]
             Backend::Held(p) => p.resize(cols, rows),
+            Backend::Remote { resize_cb, .. } => resize_cb(cols, rows),
         }
     }
     fn pid(&self) -> Option<u32> {
         match self {
+            #[cfg(feature = "terminal")]
             Backend::Local(p) => p.pid(),
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "terminal"))]
             Backend::Held(p) => p.pid(),
+            Backend::Remote { .. } => None,
         }
     }
     fn is_alive(&self) -> bool {
         match self {
+            #[cfg(feature = "terminal")]
             Backend::Local(p) => p.is_alive(),
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "terminal"))]
             Backend::Held(p) => p.is_alive(),
+            Backend::Remote { alive, .. } => alive.load(Ordering::Acquire),
         }
     }
     fn has_foreground_child(&self) -> bool {
         match self {
+            #[cfg(feature = "terminal")]
             Backend::Local(p) => p.has_foreground_child(),
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "terminal"))]
             Backend::Held(p) => p.has_foreground_child(),
+            Backend::Remote { .. } => false,
         }
     }
 }
@@ -97,6 +134,7 @@ const PUMP_RECV_TIMEOUT: Duration = Duration::from_millis(50);
 const SYNC_FLUSH_TIMEOUT: Duration = Duration::from_millis(100);
 
 impl TerminalSession {
+    #[cfg(feature = "terminal")]
     pub fn new(mut config: TerminalConfig) -> Result<Self, PtyError> {
         if config.command.is_empty() {
             config.command = default_shell();
@@ -129,6 +167,52 @@ impl TerminalSession {
         Ok(Self { inner: shared })
     }
 
+    pub fn remote(
+        scrollback: usize,
+        on_write: impl Fn(&[u8]) + Send + Sync + 'static,
+        on_resize: impl Fn(u16, u16) + Send + Sync + 'static,
+        on_kill: impl Fn() + Send + Sync + 'static,
+    ) -> (Self, RemoteTerminalFeed) {
+        let mut grid = Grid::new(80, 24);
+        grid.set_max_scrollback(scrollback);
+        let state = SessionState {
+            grid,
+            parser: Parser::new(),
+            selection: SelectionState::default(),
+            scroll_offset: 0,
+            focused: false,
+            last_on_alt: false,
+            title: None,
+            title_revision: 0,
+        };
+        let alive = Arc::new(AtomicBool::new(true));
+        let backend = Backend::Remote {
+            write_cb: Arc::new(on_write),
+            resize_cb: Arc::new(on_resize),
+            kill_cb: Arc::new(on_kill),
+            alive: alive.clone(),
+        };
+        let (tx, rx) = unbounded::<Vec<u8>>();
+        let shared = Arc::new(SessionShared {
+            state: Mutex::new(state),
+            pty: Mutex::new(Some(backend)),
+            revision: AtomicU64::new(0),
+            title_signal: Mutex::new(None),
+            exit_signal: Mutex::new(None),
+            exited: AtomicBool::new(false),
+            stop_flag: AtomicBool::new(false),
+            pump_join: Mutex::new(None),
+            pending_input: Mutex::new(Vec::new()),
+            pending_config: Mutex::new(None),
+            autofocus_consumed: AtomicBool::new(false),
+        });
+        let pump = spawn_pump(Arc::downgrade(&shared), rx);
+        if let Ok(mut guard) = shared.pump_join.lock() {
+            *guard = Some(pump);
+        }
+        (Self { inner: shared }, RemoteTerminalFeed { tx, alive })
+    }
+
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
@@ -147,45 +231,52 @@ impl TerminalSession {
     }
 
     fn ensure_spawned(&self, cols: u16, rows: u16) {
-        let config = match self.inner.pending_config.lock() {
-            Ok(mut g) => match g.take() {
-                Some(c) => c,
-                None => return,
-            },
-            Err(_) => return,
-        };
-        let cols = cols.max(1);
-        let rows = rows.max(1);
-        let (pty, rx) = match open_backend(&config, cols, rows) {
-            Some(pair) => pair,
-            None => {
-                mark_exited(&self.inner);
-                return;
-            }
-        };
-        if let Ok(mut s) = self.inner.state.lock() {
-            s.grid.resize(cols as usize, rows as usize);
-        }
-        if let Ok(mut pty_slot) = self.inner.pty.lock() {
-            let mut pty = pty;
-            let queued = self
-                .inner
-                .pending_input
-                .lock()
-                .map(|mut q| std::mem::take(&mut *q))
-                .unwrap_or_default();
-            if !queued.is_empty() {
-                if let Err(e) = pty.write(&queued) {
-                    log::error!("[syngui terminal] pty write error: {e}");
+        #[cfg(feature = "terminal")]
+        {
+            let config = match self.inner.pending_config.lock() {
+                Ok(mut g) => match g.take() {
+                    Some(c) => c,
+                    None => return,
+                },
+                Err(_) => return,
+            };
+            let cols = cols.max(1);
+            let rows = rows.max(1);
+            let (pty, rx) = match open_backend(&config, cols, rows) {
+                Some(pair) => pair,
+                None => {
+                    mark_exited(&self.inner);
+                    return;
                 }
+            };
+            if let Ok(mut s) = self.inner.state.lock() {
+                s.grid.resize(cols as usize, rows as usize);
             }
-            *pty_slot = Some(pty);
+            if let Ok(mut pty_slot) = self.inner.pty.lock() {
+                let mut pty = pty;
+                let queued = self
+                    .inner
+                    .pending_input
+                    .lock()
+                    .map(|mut q| std::mem::take(&mut *q))
+                    .unwrap_or_default();
+                if !queued.is_empty() {
+                    if let Err(e) = pty.write(&queued) {
+                        log::error!("[syngui terminal] pty write error: {e}");
+                    }
+                }
+                *pty_slot = Some(pty);
+            }
+            let pump = spawn_pump(Arc::downgrade(&self.inner), rx);
+            if let Ok(mut guard) = self.inner.pump_join.lock() {
+                *guard = Some(pump);
+            }
+            bump_revision(&self.inner);
         }
-        let pump = spawn_pump(Arc::downgrade(&self.inner), rx);
-        if let Ok(mut guard) = self.inner.pump_join.lock() {
-            *guard = Some(pump);
+        #[cfg(not(feature = "terminal"))]
+        {
+            let _ = (cols, rows);
         }
-        bump_revision(&self.inner);
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
@@ -258,41 +349,44 @@ impl TerminalSession {
         }
         let pty = self.inner.pty.lock().ok().and_then(|mut p| p.take());
         match pty {
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "terminal"))]
             Some(Backend::Held(p)) => p.kill(),
+            #[cfg(feature = "terminal")]
             Some(Backend::Local(p)) => drop(p),
+            Some(Backend::Remote { kill_cb, alive, .. }) => {
+                alive.store(false, Ordering::Release);
+                kill_cb();
+            }
             None => {}
         }
     }
 
-    /// PTY держит процесс-хранитель (терминал переживёт перезапуск приложения).
     pub fn is_held(&self) -> bool {
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "terminal"))]
         {
             matches!(self.inner.pty.lock().ok().as_deref(), Some(Some(Backend::Held(_))))
         }
-        #[cfg(not(unix))]
+        #[cfg(not(all(unix, feature = "terminal")))]
         {
             false
         }
     }
 
-    /// Обновить данные приложения у терминала в хранителе ([`super::holder::HolderSpec::meta`]).
     pub fn set_holder_meta(&self, meta: &str) {
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "terminal"))]
         if let Ok(mut cfg) = self.inner.pending_config.lock() {
             if let Some(spec) = cfg.as_mut().and_then(|c| c.holder.as_mut()) {
                 spec.meta = meta.to_string();
                 return;
             }
         }
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "terminal"))]
         if let Ok(p) = self.inner.pty.lock() {
             if let Some(Backend::Held(h)) = p.as_ref() {
                 h.set_meta(meta);
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(not(all(unix, feature = "terminal")))]
         let _ = meta;
     }
 
@@ -420,6 +514,7 @@ impl std::fmt::Debug for TerminalSession {
 /// локальный PTY, чтобы терминал всё равно работал), иначе локальный.
 /// `None` — открыть не удалось или в хранителе нет терминала с таким ключом
 /// (а создавать не просили).
+#[cfg(feature = "terminal")]
 fn open_backend(config: &TerminalConfig, cols: u16, rows: u16) -> Option<(Backend, Receiver<Vec<u8>>)> {
     #[cfg(unix)]
     if let Some(spec) = config.holder.as_ref() {

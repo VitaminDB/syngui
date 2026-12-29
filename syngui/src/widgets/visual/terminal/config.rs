@@ -19,14 +19,18 @@ pub struct TerminalConfig {
     pub scrollback: usize,
     /// Держать PTY в процессе-хранителе (переживает перезапуск и падение
     /// приложения), см. [`super::holder`]. `None` — PTY внутри приложения.
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "terminal"))]
     pub holder: Option<super::holder::HolderSpec>,
 }
 
 impl Default for TerminalConfig {
     fn default() -> Self {
+        #[cfg(feature = "terminal")]
+        let command = super::pty::default_shell();
+        #[cfg(not(feature = "terminal"))]
+        let command = String::new();
         Self {
-            command: super::pty::default_shell(),
+            command,
             args: Vec::new(),
             cwd: None,
             env: Vec::new(),
@@ -37,7 +41,7 @@ impl Default for TerminalConfig {
             line_height: 1.25,
             palette: None,
             scrollback: super::grid::DEFAULT_SCROLLBACK,
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "terminal"))]
             holder: None,
         }
     }

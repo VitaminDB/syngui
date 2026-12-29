@@ -326,7 +326,8 @@ single-instance = ["winit", "dep:single-instance", "dep:interprocess"]
 # Grid/scrollback/SGR реализованы внутри syngui. crossbeam-channel — для
 # передачи байтов из reader-потока в Element. На wasm/android фича не
 # собирается (нет PTY API), сборка фреймворка без неё проходит.
-terminal = ["dep:portable-pty", "dep:vte", "dep:unicode-width", "dep:crossbeam-channel", "links"]
+terminal-remote = ["dep:vte", "dep:unicode-width", "dep:crossbeam-channel", "links"]
+terminal = ["terminal-remote", "dep:portable-pty"]
 
 # CodeEditor — продвинутый виджет редактора кода (как Zed/VSCode):
 # rope-буфер (ropey) + synoptic regex-подсветка + виртуальный рендер

@@ -81,5 +81,7 @@ pub use visual::{
 #[cfg(feature = "markdown")]
 pub use visual::{EditorMode, MarkdownEditor, MarkdownView, MdStyle};
 pub use visual::{LiveFrame, LiveInput, LiveView};
-#[cfg(feature = "terminal")]
-pub use visual::{Terminal, TerminalCommand, TerminalConfig, TerminalSession};
+#[cfg(feature = "terminal-remote")]
+pub use visual::{
+    RemoteTerminalFeed, Terminal, TerminalCommand, TerminalConfig, TerminalSession,
+};

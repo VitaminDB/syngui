@@ -128,6 +128,7 @@ impl TerminalElement {
         if self.session.is_some() {
             return;
         }
+        #[cfg(feature = "terminal")]
         match TerminalSession::new(self.config.clone()) {
             Ok(s) => {
                 if self.cols >= 1 && self.rows >= 1 {

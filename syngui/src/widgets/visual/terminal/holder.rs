@@ -67,6 +67,7 @@ const T_RESIZE: u8 = 4;
 const T_KILL: u8 = 5;
 const T_META: u8 = 6;
 const T_KILL_KEY: u8 = 7;
+const T_MIRROR: u8 = 8;
 // Хранитель → клиент
 const T_OK: u8 = 10;
 const T_NOTFOUND: u8 = 11;
@@ -155,7 +156,7 @@ impl Dec<'_> {
 }
 
 /// Параметры открытия терминала.
-pub(super) struct OpenRequest<'a> {
+pub struct OpenRequest<'a> {
     pub command: &'a str,
     pub args: &'a [String],
     pub cwd: Option<&'a Path>,
@@ -186,38 +187,42 @@ fn encode_open(spec: &HolderSpec, req: &OpenRequest<'_>) -> Vec<u8> {
 
 /// Терминал, процесс которого держит хранитель. Drop — только отключение:
 /// процесс продолжает жить; завершить его — [`HeldPty::kill`].
-pub(super) struct HeldPty {
+pub struct HeldPty {
     stream: UnixStream,
     pid: u32,
     alive: Arc<AtomicBool>,
 }
 
 impl HeldPty {
-    /// Подключиться к терминалу `spec.key` (или создать его). `Ok(None)` —
-    /// такого терминала нет, а создавать не просили.
-    pub fn open(
-        spec: &HolderSpec,
-        req: &OpenRequest<'_>,
+    fn finish_handshake(
+        mut stream: UnixStream,
+        timeout: Duration,
+        thread_name: &str,
     ) -> io::Result<Option<(Self, Receiver<Vec<u8>>)>> {
-        let mut stream = connect_or_spawn(&spec.socket, &spec.spawn)?;
-        write_frame(&mut stream, T_OPEN, &encode_open(spec, req))?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_read_timeout(Some(timeout))?;
         let (tag, payload) = read_frame(&mut stream)?;
         stream.set_read_timeout(None)?;
         let pid = match tag {
             T_OK => Dec(&payload).u32()?,
             T_NOTFOUND => return Ok(None),
             T_ERROR => {
-                return Err(io::Error::other(String::from_utf8_lossy(&payload).into_owned()))
+                return Err(io::Error::other(
+                    String::from_utf8_lossy(&payload).into_owned(),
+                ))
             }
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "неожиданный ответ")),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "неожиданный ответ",
+                ))
+            }
         };
         let alive = Arc::new(AtomicBool::new(true));
         let (tx, rx) = bounded::<Vec<u8>>(64);
         let mut reader = stream.try_clone()?;
         let alive_r = alive.clone();
         thread::Builder::new()
-            .name("syngui-held-reader".into())
+            .name(thread_name.into())
             .spawn(move || {
                 while let Ok((tag, payload)) = read_frame(&mut reader) {
                     match tag {
@@ -233,6 +238,21 @@ impl HeldPty {
                 alive_r.store(false, Ordering::Release);
             })?;
         Ok(Some((Self { stream, pid, alive }, rx)))
+    }
+
+    pub fn mirror(socket: &Path, key: &str) -> io::Result<Option<(Self, Receiver<Vec<u8>>)>> {
+        let mut stream = UnixStream::connect(socket)?;
+        write_frame(&mut stream, T_MIRROR, &Enc::default().str(key).0)?;
+        Self::finish_handshake(stream, Duration::from_secs(3), "syngui-mirror-reader")
+    }
+
+    pub fn open(
+        spec: &HolderSpec,
+        req: &OpenRequest<'_>,
+    ) -> io::Result<Option<(Self, Receiver<Vec<u8>>)>> {
+        let mut stream = connect_or_spawn(&spec.socket, &spec.spawn)?;
+        write_frame(&mut stream, T_OPEN, &encode_open(spec, req))?;
+        Self::finish_handshake(stream, Duration::from_secs(5), "syngui-held-reader")
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -398,6 +418,7 @@ struct HeldOut {
     buf: Vec<u8>,
     modes: ModeTracker,
     client: Option<Client>,
+    mirrors: Vec<Client>,
 }
 
 struct Held {
@@ -521,6 +542,7 @@ fn serve_connection(holder: &Arc<Holder>, mut stream: UnixStream) -> io::Result<
             Ok(())
         }
         T_OPEN => serve_terminal(holder, stream, &payload),
+        T_MIRROR => serve_mirror(holder, stream, &payload),
         _ => Ok(()),
     }
 }
@@ -648,6 +670,64 @@ fn serve_terminal(holder: &Arc<Holder>, mut stream: UnixStream, payload: &[u8]) 
     Ok(())
 }
 
+fn serve_mirror(holder: &Arc<Holder>, mut stream: UnixStream, payload: &[u8]) -> io::Result<()> {
+    let mut d = Dec(payload);
+    let key = d.str()?;
+    let Some(held) = holder.sessions.lock().ok().and_then(|s| s.get(&key).cloned()) else {
+        return write_frame(&mut stream, T_NOTFOUND, &[]);
+    };
+    let client_id = holder.next_client.fetch_add(1, Ordering::AcqRel);
+    {
+        let mut out = held.out.lock().map_err(|_| io::Error::other("poisoned"))?;
+        write_frame(&mut stream, T_OK, &Enc::default().u32(held.pid).0)?;
+        if !out.buf.is_empty() {
+            let pre = out.modes.pre_replay_bytes();
+            let post = out.modes.post_replay_bytes();
+            let mut replay = Vec::with_capacity(pre.len() + out.buf.len() + post.len());
+            replay.extend_from_slice(&pre);
+            replay.extend_from_slice(&out.buf);
+            replay.extend_from_slice(&post);
+            write_frame(&mut stream, T_OUTPUT, &replay)?;
+        }
+        out.mirrors.push(Client {
+            id: client_id,
+            stream: stream.try_clone()?,
+        });
+    }
+    loop {
+        let (tag, payload) = match read_frame(&mut stream) {
+            Ok(f) => f,
+            Err(_) => break,
+        };
+        match tag {
+            T_INPUT => {
+                if let Ok(mut p) = held.pty.lock() {
+                    if let Some(p) = p.as_mut() {
+                        let _ = p.write(&payload);
+                    }
+                }
+            }
+            T_RESIZE => {
+                let mut d = Dec(&payload);
+                if let (Ok(c), Ok(r)) = (d.u16(), d.u16()) {
+                    if let Some(p) = held.pty.lock().ok().as_ref().and_then(|p| p.as_ref()) {
+                        p.resize(c.max(1), r.max(1));
+                    }
+                    if let Ok(mut s) = held.size.lock() {
+                        *s = (c.max(1), r.max(1));
+                    }
+                }
+            }
+            T_KILL => kill_held(&held),
+            _ => {}
+        }
+    }
+    if let Ok(mut out) = held.out.lock() {
+        out.mirrors.retain(|c| c.id != client_id);
+    }
+    Ok(())
+}
+
 fn spawn_output_pump(holder: Arc<Holder>, key: String, held: Arc<Held>, rx: Receiver<Vec<u8>>) {
     let _ = thread::Builder::new()
         .name("syngui-holder-pump".into())
@@ -673,12 +753,13 @@ fn spawn_output_pump(holder: Arc<Holder>, key: String, held: Arc<Held>, rx: Rece
                         if failed {
                             out.client = None;
                         }
+                        out.mirrors
+                            .retain_mut(|m| write_frame(&mut m.stream, T_OUTPUT, &chunk).is_ok());
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
             }
-            // Процесс завершился: убрать терминал и сообщить клиенту.
             if let Ok(mut s) = holder.sessions.lock() {
                 if s.get(&key).is_some_and(|h| Arc::ptr_eq(h, &held)) {
                     s.remove(&key);
@@ -689,6 +770,10 @@ fn spawn_output_pump(holder: Arc<Holder>, key: String, held: Arc<Held>, rx: Rece
                 if let Some(mut c) = out.client.take() {
                     let _ = write_frame(&mut c.stream, T_EXIT, &[]);
                     let _ = c.stream.shutdown(std::net::Shutdown::Both);
+                }
+                for mut m in out.mirrors.drain(..) {
+                    let _ = write_frame(&mut m.stream, T_EXIT, &[]);
+                    let _ = m.stream.shutdown(std::net::Shutdown::Both);
                 }
             }
         });

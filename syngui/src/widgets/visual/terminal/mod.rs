@@ -8,14 +8,15 @@ mod clipboard_filter;
 mod config;
 mod element;
 mod grid;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "terminal"))]
 pub mod holder;
 mod input;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "terminal"))]
 mod modes;
 mod mouse;
 mod palette;
 mod parser;
+#[cfg(feature = "terminal")]
 mod pty;
 mod selection;
 mod session;
@@ -24,7 +25,7 @@ pub use config::TerminalConfig;
 pub use element::TerminalElement;
 pub use mouse::{MouseEncoding, MouseMode};
 pub use selection::SelectionMode;
-pub use session::TerminalSession;
+pub use session::{RemoteTerminalFeed, TerminalSession};
 
 /// Перехват клавиш приложением: `true` — клавиша его (горячая клавиша окна),
 /// в PTY она не уходит. Видит `KeyDown`; символ, который клавиша набирает,
