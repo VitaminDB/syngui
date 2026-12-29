@@ -962,7 +962,12 @@ impl FontAtlas {
         crate::text::font_discovery::SYMBOL_FAMILIES.get(i).copied()
     }
 
-    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    #[cfg(target_os = "android")]
+    fn symbol_family(i: usize) -> Option<&'static str> {
+        crate::text::font_discovery_android::SYMBOL_FAMILIES.get(i).copied()
+    }
+
+    #[cfg(target_arch = "wasm32")]
     fn symbol_family(_i: usize) -> Option<&'static str> {
         None
     }
@@ -972,7 +977,12 @@ impl FontAtlas {
         crate::text::font_discovery::discover_family_font(family)
     }
 
-    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    #[cfg(target_os = "android")]
+    fn discover_symbol_family(family: &str) -> Option<(Vec<u8>, u32)> {
+        crate::text::font_discovery_android::discover_symbol_font(family)
+    }
+
+    #[cfg(target_arch = "wasm32")]
     fn discover_symbol_family(_family: &str) -> Option<(Vec<u8>, u32)> {
         None
     }

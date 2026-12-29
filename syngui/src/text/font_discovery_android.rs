@@ -29,6 +29,20 @@ const SERIF_FONT_PATHS: &[&str] = &[
     "/system/fonts/DroidSerif-Regular.ttf",
 ];
 
+pub const SYMBOL_FAMILIES: &[&str] = &[
+    "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf",
+    "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
+    "/system/fonts/NotoSansSymbols-Regular.ttf",
+    "/system/fonts/NotoSansSymbols2-Regular.ttf",
+    "/system/fonts/NotoSansMath-Regular.ttf",
+    "/system/fonts/NotoSansCJK-Regular.ttc",
+    "/system/fonts/DroidSansFallback.ttf",
+];
+
+pub fn discover_symbol_font(path: &str) -> Option<(Vec<u8>, u32)> {
+    std::fs::read(path).ok().map(|d| (d, 0))
+}
+
 pub fn discover_font(_preferred_family: Option<&str>) -> (Vec<u8>, u32) {
     for path in FONT_PATHS {
         if let Ok(data) = std::fs::read(path) {
