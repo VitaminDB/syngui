@@ -21,6 +21,7 @@ pub mod text_field;
 pub mod tick_slider;
 pub mod time_picker;
 pub mod toggle;
+pub mod touch_keyboard;
 
 pub use autocomplete::Autocomplete;
 pub use checkbox::Checkbox;
@@ -46,3 +47,8 @@ pub use text_field::TextField;
 pub use tick_slider::TickSlider;
 pub use time_picker::{Time, TimePicker};
 pub use toggle::Toggle;
+pub use touch_keyboard::{
+    is_visible as is_touch_keyboard_visible, set_visible as set_touch_keyboard_visible,
+    toggle_touch_keyboard, touch_keyboard_state, touch_keyboard_stylesheet, touch_keyboard_visible,
+    ShiftState, TouchKeyboard, TouchKeyboardState,
+};

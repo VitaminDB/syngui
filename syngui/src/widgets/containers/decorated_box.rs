@@ -15,6 +15,7 @@ use std::time::Duration;
 pub struct DecoratedBox {
     pub child: Option<Box<dyn Widget>>,
     pub clip: bool,
+    pub preserves_focus: bool,
     pub layer_effect: Option<crate::render::display_list::Effect>,
 }
 
@@ -33,6 +34,7 @@ impl DecoratedBox {
         Self {
             child: None,
             clip: false,
+            preserves_focus: false,
             layer_effect: None,
         }
     }
@@ -44,6 +46,11 @@ impl DecoratedBox {
 
     pub fn clip(mut self, clip: bool) -> Self {
         self.clip = clip;
+        self
+    }
+
+    pub fn preserves_focus(mut self, preserves: bool) -> Self {
+        self.preserves_focus = preserves;
         self
     }
 
@@ -70,6 +77,7 @@ impl Widget for DecoratedBox {
             padding_top: 0.0,
             padding_bottom: 0.0,
             clip: self.clip,
+            preserves_focus: self.preserves_focus,
             layer_effect: self.layer_effect.clone(),
             bounds: Rect::zero(),
             child_id: None,
@@ -124,6 +132,7 @@ pub struct DecoratedBoxElement {
     padding_top: f32,
     padding_bottom: f32,
     clip: bool,
+    preserves_focus: bool,
     layer_effect: Option<crate::render::display_list::Effect>,
     bounds: Rect,
     child_id: Option<ElementId>,
@@ -300,6 +309,7 @@ impl Element for DecoratedBoxElement {
     fn update(&mut self, widget: &dyn Widget, _ctx: &mut UpdateContext) {
         if let Some(db) = widget.as_any().downcast_ref::<DecoratedBox>() {
             self.clip = db.clip;
+            self.preserves_focus = db.preserves_focus;
             self.layer_effect = db.layer_effect.clone();
             self.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::RENDER);
         }
@@ -921,6 +931,10 @@ impl Element for DecoratedBoxElement {
     }
     fn paints_own_opacity(&self) -> bool {
         true
+    }
+
+    fn preserves_focus(&self) -> bool {
+        self.preserves_focus
     }
 
     fn apply_transition_styles(

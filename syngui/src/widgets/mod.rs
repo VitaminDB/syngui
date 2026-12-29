@@ -47,7 +47,9 @@ pub use input::{
     Date, DatePicker, Dropdown, DropdownItem, DropdownState, EventHook, KeyAction, KeyDef,
     KeyReply, KeyboardController, KeyboardLayout, KeyboardState, MultilineTextEdit, Multiselect,
     OnScreenKeyboard, OptionGroup, OptionItem, RadioButton, RadioGroup, RemoteKey, Slider, SpinBox,
-    TextField, TickSlider, Time, TimePicker, Toggle,
+    TextField, TickSlider, Time, TimePicker, Toggle, TouchKeyboard, TouchKeyboardState,
+    is_touch_keyboard_visible, set_touch_keyboard_visible, toggle_touch_keyboard,
+    touch_keyboard_state, touch_keyboard_stylesheet, touch_keyboard_visible,
 };
 pub use navigation::{
     shelf_offset, Breadcrumb, FocusScroll, GridFocus, MenuBar, Pagination, Router, RouterView,

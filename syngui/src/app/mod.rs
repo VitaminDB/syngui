@@ -119,6 +119,39 @@ pub(crate) fn take_tick_request() -> Option<std::time::Duration> {
 }
 
 static TICK_REQUEST: std::sync::Mutex<Option<std::time::Duration>> = std::sync::Mutex::new(None);
+
+#[derive(Clone, Debug)]
+pub enum SyntheticKeyEvent {
+    Key {
+        key: crate::input::Key,
+        modifiers: crate::input::Modifiers,
+    },
+    Char {
+        ch: char,
+        modifiers: crate::input::Modifiers,
+    },
+    Text(String),
+    Paste,
+}
+
+static SYNTHETIC_KEYS: std::sync::Mutex<std::collections::VecDeque<SyntheticKeyEvent>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+pub fn inject_key(event: SyntheticKeyEvent) {
+    if let Ok(mut q) = SYNTHETIC_KEYS.lock() {
+        q.push_back(event);
+    }
+    crate::signal::request_redraw();
+    crate::async_runtime::wake_main_thread();
+}
+
+pub(crate) fn drain_injected_keys() -> Vec<SyntheticKeyEvent> {
+    SYNTHETIC_KEYS
+        .lock()
+        .map(|mut q| q.drain(..).collect())
+        .unwrap_or_default()
+}
+
 pub use tray::{TrayCloseAction, TrayConfig, TrayMenuItem};
 pub use user_event::SynGuiUserEvent;
 

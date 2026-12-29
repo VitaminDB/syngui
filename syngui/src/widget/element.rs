@@ -276,6 +276,10 @@ pub trait Element: Send {
         false
     }
 
+    fn preserves_focus(&self) -> bool {
+        false
+    }
+
     fn overlay_request(&self) -> Option<(Rect, bool)> {
         None
     }
@@ -848,6 +852,10 @@ impl Element for Box<dyn Element> {
 
     fn accessibility_info(&self) -> Option<crate::a11y::AccessibilityInfo> {
         self.as_ref().accessibility_info()
+    }
+
+    fn preserves_focus(&self) -> bool {
+        self.as_ref().preserves_focus()
     }
 
     fn accessibility_children(&self) -> Vec<(crate::a11y::AccessibilityInfo, crate::core::Rect)> {

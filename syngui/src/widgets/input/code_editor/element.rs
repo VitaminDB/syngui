@@ -1948,6 +1948,10 @@ impl Element for CodeEditorElement {
         match event {
             Event::FocusGained => {
                 self.focused = true;
+                if !self.read_only {
+                    ctx.set_virtual_keyboard_visible(true);
+                    ctx.set_numeric_keyboard(false);
+                }
                 ctx.request_paint();
                 EventResult::Handled
             }
@@ -1957,6 +1961,7 @@ impl Element for CodeEditorElement {
                 self.hide_completion();
                 self.reset_hover();
                 self.goto_track(false);
+                ctx.set_virtual_keyboard_visible(false);
                 ctx.request_paint();
                 EventResult::Handled
             }

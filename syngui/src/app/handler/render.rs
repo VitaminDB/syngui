@@ -116,13 +116,22 @@ impl AppHandler {
             }
 
             if new_focus == old_focus && new_focus.is_some() {
-                // Веб: повторный тап по фокусному полю — клавиатуру могли
-                // закрыть кнопкой «назад», браузер об этом не сообщил.
+                if self.config.builtin_keyboard {
+                    self.win.tree.virtual_keyboard_request = Some(true);
+                    self.process_virtual_keyboard_request();
+                }
                 #[cfg(target_arch = "wasm32")]
                 {
                     self.win.tree.virtual_keyboard_request = Some(true);
                     self.process_virtual_keyboard_request();
                 }
+                return;
+            }
+
+            if new_focus.is_none()
+                && old_focus.is_some()
+                && self.hits_focus_preserver(root_id, pos)
+            {
                 return;
             }
 
@@ -273,6 +282,113 @@ impl AppHandler {
             return Some(element_id);
         }
         None
+    }
+
+    pub(in crate::app) fn hits_focus_preserver(
+        &self,
+        element_id: crate::widget::ElementId,
+        pos: Point,
+    ) -> bool {
+        let Some(node) = self.win.tree.elements.get(&element_id) else {
+            return false;
+        };
+        if !node.element.is_visible() {
+            return false;
+        }
+        let is_portal = matches!(
+            node.element.layout_hint(),
+            crate::widget::LayoutHint::Portal { .. }
+        );
+        let is_passthrough = is_portal || node.element.passthrough_hit_test();
+        if !is_passthrough && !node.element.hit_test(pos) {
+            return false;
+        }
+        if node.element.preserves_focus() && node.element.hit_test(pos) {
+            return true;
+        }
+        let child_pos = if is_portal {
+            pos
+        } else {
+            let scroll = node.element.scroll_offset();
+            let scale = node.element.event_scale();
+            if scroll.x == 0.0 && scroll.y == 0.0 && (scale - 1.0).abs() < f32::EPSILON {
+                pos
+            } else {
+                let k = scale.max(f32::EPSILON);
+                Point::new((pos.x + scroll.x) / k, (pos.y + scroll.y) / k)
+            }
+        };
+        for &child_id in node.children.iter().rev() {
+            if self.hits_focus_preserver(child_id, child_pos) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(in crate::app) fn process_injected_keys(&mut self) {
+        let events = crate::app::drain_injected_keys();
+        if events.is_empty() {
+            return;
+        }
+        let Some(root_id) = self.win.root_id else {
+            return;
+        };
+        let saved_mods = self.win.tree.modifiers;
+        for ev in events {
+            match ev {
+                crate::app::SyntheticKeyEvent::Key { key, modifiers } => {
+                    self.win.tree.modifiers = modifiers;
+                    self.win.tree.handle_event(root_id, &Event::KeyDown(key));
+                    self.win.tree.handle_event(root_id, &Event::KeyUp(key));
+                }
+                crate::app::SyntheticKeyEvent::Char { ch, modifiers } => {
+                    self.win.tree.modifiers = modifiers;
+                    self.win.tree.handle_event(root_id, &Event::CharInput(ch));
+                }
+                crate::app::SyntheticKeyEvent::Text(text) => {
+                    self.win.tree.modifiers = crate::input::Modifiers::empty();
+                    let handled = self
+                        .win
+                        .tree
+                        .handle_event(root_id, &Event::ImeCommit(text.clone()))
+                        .is_handled();
+                    if !handled {
+                        for ch in text.chars() {
+                            self.win.tree.handle_event(root_id, &Event::CharInput(ch));
+                        }
+                    }
+                }
+                crate::app::SyntheticKeyEvent::Paste => {
+                    let is_terminal = self
+                        .win
+                        .tree
+                        .focused_element
+                        .and_then(|id| self.win.tree.elements.get(&id))
+                        .and_then(|n| n.element.accessibility_info())
+                        .is_some_and(|info| info.role == crate::a11y::Role::Terminal);
+                    let mods = crate::input::Modifiers {
+                        ctrl: true,
+                        shift: is_terminal,
+                        alt: false,
+                        meta: false,
+                    };
+                    self.win.tree.modifiers = mods;
+                    self.win
+                        .tree
+                        .handle_event(root_id, &Event::KeyDown(crate::input::Key::V));
+                    self.win
+                        .tree
+                        .handle_event(root_id, &Event::KeyUp(crate::input::Key::V));
+                }
+            }
+        }
+        self.win.tree.modifiers = saved_mods;
+        self.process_virtual_keyboard_request();
+        if let Some(ref window) = self.win.window {
+            crate::perf::redraw_from(file!(), line!());
+            window.request_redraw();
+        }
     }
 
     #[allow(dead_code)]
@@ -833,6 +949,7 @@ impl AppHandler {
     /// окна.
     pub(in crate::app) fn update(&mut self) {
         crate::async_runtime::poll_main_thread_callbacks();
+        self.process_injected_keys();
 
         // Веб: readText() обновил кэш буфера обмена — повторяем FocusGained
         // фокусному элементу, чтобы подсказка буфера показала свежий текст.

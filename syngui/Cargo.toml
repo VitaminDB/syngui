@@ -343,6 +343,8 @@ code-editor-mvp = ["code-editor"]
 code-editor-all = ["code-editor"]
 engine3d = []
 engine3d-video = ["engine3d", "ffmpeg"]
+touch-keyboard = []
+no-system-ime = ["touch-keyboard"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 font-kit = { version = "0.14", features = ["source-fontconfig-dlopen"] }

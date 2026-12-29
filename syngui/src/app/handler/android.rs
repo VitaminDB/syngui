@@ -307,6 +307,21 @@ impl AppHandler {
     pub(crate) fn dispatch_back(&mut self) {
         use crate::input::Event;
 
+        if self.config.builtin_keyboard && crate::widgets::input::touch_keyboard::is_visible() {
+            crate::widgets::input::touch_keyboard::set_visible(false);
+            if let Some(old_id) = self.win.focus_manager.current_focus() {
+                self.win.tree.dispatch_event_to(old_id, &Event::FocusLost);
+                self.win.focus_manager.clear_focus();
+                self.win.tree.focused_element = None;
+            }
+            self.process_virtual_keyboard_request();
+            if let Some(ref window) = self.win.window {
+                crate::perf::redraw_from(file!(), line!());
+                window.request_redraw();
+            }
+            return;
+        }
+
         if self.keyboard_shown {
             self.keyboard_shown = false;
             self.composing_len = 0;
@@ -1005,6 +1020,22 @@ impl AppHandler {
 
     pub(in crate::app) fn process_virtual_keyboard_request(&mut self) {
         if let Some(_show) = self.win.tree.virtual_keyboard_request.take() {
+            if self.config.builtin_keyboard {
+                crate::widgets::input::touch_keyboard::set_visible(_show);
+                #[cfg(target_os = "android")]
+                if self.keyboard_shown {
+                    self.keyboard_shown = false;
+                    self.composing_len = 0;
+                    self.hide_keyboard_jni();
+                    self.keyboard_reveal = None;
+                    self.reset_keyboard_pan();
+                }
+                if let Some(ref window) = self.win.window {
+                    crate::perf::redraw_from(file!(), line!());
+                    window.request_redraw();
+                }
+                return;
+            }
             #[cfg(target_arch = "wasm32")]
             {
                 if _show {

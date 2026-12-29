@@ -240,9 +240,8 @@ pub struct AppBuilder {
     /// чтобы логический вьюпорт целиком вмещал эти размеры — см.
     /// [`AppBuilder::design_size`].
     pub(super) design_size: Option<(f32, f32)>,
-    /// То же для портретной ориентации (экран выше, чем шире) — см.
-    /// [`AppBuilder::design_size_portrait`].
     pub(super) design_size_portrait: Option<(f32, f32)>,
+    pub(super) builtin_keyboard: bool,
 }
 
 /// Проверка перед закрытием окна. Вызывается на главном потоке, поэтому
@@ -316,6 +315,7 @@ impl AppBuilder {
             ui_scale: 1.0,
             design_size: None,
             design_size_portrait: None,
+            builtin_keyboard: cfg!(feature = "no-system-ime"),
         }
     }
 
@@ -359,6 +359,11 @@ impl AppBuilder {
     /// [`crate::viewport::safe_area`].
     pub fn edge_to_edge(mut self, enabled: bool) -> Self {
         self.edge_to_edge = enabled;
+        self
+    }
+
+    pub fn builtin_keyboard(mut self, enabled: bool) -> Self {
+        self.builtin_keyboard = enabled;
         self
     }
 

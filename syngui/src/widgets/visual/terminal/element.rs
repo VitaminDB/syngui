@@ -1004,6 +1004,8 @@ impl Element for TerminalElement {
                 if send_focus_in {
                     self.write_pty(b"\x1b[I");
                 }
+                ctx.set_virtual_keyboard_visible(true);
+                ctx.set_numeric_keyboard(false);
                 ctx.request_paint();
                 EventResult::Handled
             }
@@ -1021,6 +1023,7 @@ impl Element for TerminalElement {
                 if send_focus_out {
                     self.write_pty(b"\x1b[O");
                 }
+                ctx.set_virtual_keyboard_visible(false);
                 ctx.request_paint();
                 EventResult::Handled
             }
