@@ -586,15 +586,10 @@ impl Element for TerminalElement {
                 );
             }
 
-            let scrollback = if s.grid.on_alt() {
-                0
-            } else {
-                s.grid.scrollback_len()
-            };
-            if scrollback > 0 {
-                let total = scrollback + s.grid.rows();
+            if max_v_scroll > 0 {
+                let total = total_lines;
                 let content_h = total as f32 * cell_h;
-                let scroll_y = (scrollback - s.scroll_offset.min(scrollback)) as f32 * cell_h;
+                let scroll_y = max_v_scroll.saturating_sub(scroll_off) as f32 * cell_h;
                 let fg = self.mss.color.unwrap_or(default_fg);
                 let style = self.mss.scrollbar_style(fg);
                 let opacity =
@@ -1278,24 +1273,30 @@ impl Element for TerminalElement {
                 if steps != 0 {
                     self.touch_y_acc -= steps as f32 * step_px;
                     if let Some(s) = self.session.as_ref() {
-                        let (mouse_mode, mouse_enc, on_alt, alt_scroll, max_v, cur_off) =
-                            s.with_state_ref(|st| {
-                                let sb = if st.grid.on_alt() {
-                                    0
-                                } else {
-                                    st.grid.scrollback_len()
-                                };
-                                let total = sb + st.grid.rows();
-                                (
-                                    st.grid.mouse_mode(),
-                                    st.grid.mouse_encoding(),
-                                    st.grid.on_alt(),
-                                    st.grid.alt_scroll(),
-                                    total.saturating_sub(self.rows as usize),
-                                    st.scroll_offset,
-                                )
-                            });
-                        if mouse_mode != MouseMode::Off {
+                        let (mouse_mode, mouse_enc, max_v, cur_off) = s.with_state_ref(|st| {
+                            let sb = if st.grid.on_alt() {
+                                0
+                            } else {
+                                st.grid.scrollback_len()
+                            };
+                            let total = sb + st.grid.rows();
+                            (
+                                st.grid.mouse_mode(),
+                                st.grid.mouse_encoding(),
+                                total.saturating_sub(self.rows as usize),
+                                st.scroll_offset,
+                            )
+                        });
+                        let can_local = max_v > 0
+                            && ((steps > 0 && cur_off < max_v) || (steps < 0 && cur_off > 0));
+                        if can_local {
+                            let new = (cur_off as i32 + steps).clamp(0, max_v as i32) as usize;
+                            if new != cur_off {
+                                s.with_state(|st| st.scroll_offset = new);
+                                self.scrollbar_fader.flash();
+                                changed = true;
+                            }
+                        } else if mouse_mode != MouseMode::Off {
                             let (col, row) = self.point_to_local(*position).unwrap_or((1, 1));
                             let action = MouseAction::Wheel(if steps > 0 { 1 } else { -1 });
                             if mouse::should_report(mouse_mode, action, false) {
@@ -1314,21 +1315,6 @@ impl Element for TerminalElement {
                                     self.write_pty(&payload);
                                 }
                             }
-                        } else if max_v > 0 {
-                            let new = (cur_off as i32 + steps).clamp(0, max_v as i32) as usize;
-                            if new != cur_off {
-                                s.with_state(|st| st.scroll_offset = new);
-                                self.scrollbar_fader.flash();
-                                changed = true;
-                            }
-                        } else if on_alt && alt_scroll {
-                            let arrow: &[u8] = if steps > 0 { b"\x1b[A" } else { b"\x1b[B" };
-                            let count = steps.unsigned_abs().min(8) as usize;
-                            let mut payload = Vec::with_capacity(arrow.len() * count);
-                            for _ in 0..count {
-                                payload.extend_from_slice(arrow);
-                            }
-                            self.write_pty(&payload);
                         }
                     }
                 }
