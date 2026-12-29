@@ -426,6 +426,85 @@ impl AppHandler {
     }
 
     #[cfg(target_os = "android")]
+    fn haptic_view_cache() -> &'static std::sync::atomic::AtomicPtr<()> {
+        static CACHE: std::sync::atomic::AtomicPtr<()> =
+            std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        &CACHE
+    }
+
+    #[cfg(target_os = "android")]
+    fn haptic_vm_cache() -> &'static std::sync::atomic::AtomicPtr<()> {
+        static CACHE: std::sync::atomic::AtomicPtr<()> =
+            std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+        &CACHE
+    }
+
+    #[cfg(target_os = "android")]
+    unsafe fn register_android_haptics(
+        vm_ptr: *mut std::ffi::c_void,
+        activity_ptr: *mut std::ffi::c_void,
+    ) -> Result<(), String> {
+        use jni::objects::{JObject, JValue};
+
+        let vm = jni::JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM)
+            .map_err(|e| format!("JavaVM: {}", e))?;
+        let mut env = vm
+            .attach_current_thread_permanently()
+            .map_err(|e| format!("attach: {}", e))?;
+
+        let activity = JObject::from_raw(activity_ptr as jni::sys::jobject);
+        let window = env
+            .call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])
+            .map_err(|e| format!("getWindow: {}", e))?
+            .l()
+            .map_err(|e| format!("window cast: {}", e))?;
+        let decor = env
+            .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])
+            .map_err(|e| format!("getDecorView: {}", e))?
+            .l()
+            .map_err(|e| format!("decor cast: {}", e))?;
+        let global = env
+            .new_global_ref(&decor)
+            .map_err(|e| format!("decor global_ref: {}", e))?;
+        let raw = global.as_raw() as *mut ();
+        std::mem::forget(global);
+        Self::haptic_vm_cache().store(vm_ptr as *mut (), std::sync::atomic::Ordering::SeqCst);
+        Self::haptic_view_cache().store(raw, std::sync::atomic::Ordering::SeqCst);
+        std::mem::forget(vm);
+
+        if !crate::input::haptics::has_haptic_handler() {
+            crate::input::set_haptic_handler(|kind| {
+                let vm_p = Self::haptic_vm_cache().load(std::sync::atomic::Ordering::Acquire);
+                let view_p = Self::haptic_view_cache().load(std::sync::atomic::Ordering::Acquire);
+                if vm_p.is_null() || view_p.is_null() {
+                    return;
+                }
+                let code = match kind {
+                    crate::input::Haptic::Tick => 3i32,
+                    crate::input::Haptic::LongPress => 0i32,
+                };
+                unsafe {
+                    let Ok(vm) = jni::JavaVM::from_raw(vm_p as *mut jni::sys::JavaVM) else {
+                        return;
+                    };
+                    if let Ok(mut env) = vm.attach_current_thread_permanently() {
+                        let view = JObject::from_raw(view_p as jni::sys::jobject);
+                        let _ = env.call_method(
+                            &view,
+                            "performHapticFeedback",
+                            "(II)Z",
+                            &[JValue::Int(code), JValue::Int(1)],
+                        );
+                        let _ = env.exception_clear();
+                    }
+                    std::mem::forget(vm);
+                }
+            });
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "android")]
     pub(super) fn register_back_handler(&self) {
         let Some(ref android_app) = self.android_app else {
             return;
@@ -435,6 +514,9 @@ impl AppHandler {
 
         if let Err(e) = unsafe { Self::load_and_register_back(vm_ptr, activity_ptr) } {
             log::warn!("Back handler registration failed: {}", e);
+        }
+        if let Err(e) = unsafe { Self::register_android_haptics(vm_ptr, activity_ptr) } {
+            log::warn!("Haptic registration failed: {}", e);
         }
         // App::fullscreen(true): при первом запуске активити (дальше режим
         // повторяется сам после resume, а приложение меняет его set_fullscreen)

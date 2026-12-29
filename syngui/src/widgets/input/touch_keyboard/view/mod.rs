@@ -20,9 +20,10 @@ const FN_H: f32 = 34.0;
 const FN_PAD: f32 = 4.0;
 const FN_SEP: f32 = 5.0;
 const MAX_SHARE: f32 = 0.44;
-const POP_H: f32 = 54.0;
-const POP_MIN_W: f32 = 42.0;
-const POP_OVERLAP: f32 = 6.0;
+const POP_H: f32 = 56.0;
+const POP_MIN_W: f32 = 46.0;
+const POP_GAP: f32 = 6.0;
+const POP_LINGER_MS: u64 = 110;
 const GRIP_H: f32 = 32.0;
 const GRIP_BTN: f32 = 28.0;
 const GRIP_BTN_W: f32 = 36.0;
@@ -32,6 +33,31 @@ const FLOAT_MIN_W: f32 = 320.0;
 const FLOAT_MAX_W: f32 = 760.0;
 
 static REPEAT_GEN: AtomicU64 = AtomicU64::new(0);
+static POPUP_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn show_popup(kb: TouchKeyboardState, label: String, rect: [f32; 4]) {
+    POPUP_GEN.fetch_add(1, Ordering::SeqCst);
+    kb.popup.set(Some((label, rect)));
+}
+
+fn hide_popup_now(kb: TouchKeyboardState) {
+    POPUP_GEN.fetch_add(1, Ordering::SeqCst);
+    kb.popup.set(None);
+}
+
+fn hide_popup_linger(kb: TouchKeyboardState) {
+    let gen = POPUP_GEN.load(Ordering::SeqCst);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(POP_LINGER_MS));
+        if POPUP_GEN.load(Ordering::SeqCst) == gen {
+            crate::async_runtime::run_on_main_thread(move || {
+                if POPUP_GEN.load(Ordering::SeqCst) == gen {
+                    kb.popup.set(None);
+                }
+            });
+        }
+    });
+}
 
 thread_local! {
     static LONG_FIRED: Cell<bool> = const { Cell::new(false) };
@@ -254,7 +280,7 @@ pub fn build_overlay(kb: TouchKeyboardState) -> Box<dyn Widget> {
             .class("tkb-float")
             .style("width", StyleValue::px(w))
             .style("height", StyleValue::px(h));
-        vec![Box::new(Positioned::new(body).at(x, y))]
+        vec![Box::new(Positioned::new(body).at(x, y).fixed())]
     });
 
     let popup = Reactive::new(move || -> Vec<Box<dyn Widget>> {
@@ -264,10 +290,10 @@ pub fn build_overlay(kb: TouchKeyboardState) -> Box<dyn Widget> {
         let Some((label, [x, y, w, _h])) = kb.popup.get() else {
             return Vec::new();
         };
-        let pw = (w * 1.25).max(POP_MIN_W);
+        let pw = (w * 1.35).max(POP_MIN_W);
         let vw = crate::viewport::viewport_size().get_untracked().width.max(pw + 4.0);
         let left = (x + w / 2.0 - pw / 2.0).clamp(2.0, (vw - pw - 2.0).max(2.0));
-        let top = (y - POP_H + POP_OVERLAP).max(2.0);
+        let top = (y - POP_H - POP_GAP).max(4.0);
         let bubble = DecoratedBox::new()
             .preserves_focus(true)
             .child(
@@ -280,7 +306,7 @@ pub fn build_overlay(kb: TouchKeyboardState) -> Box<dyn Widget> {
             .class("tkb-pop")
             .style("width", StyleValue::px(pw))
             .style("height", StyleValue::px(POP_H));
-        vec![Box::new(Positioned::new(bubble).at(left, top))]
+        vec![Box::new(Positioned::new(bubble).at(left, top).fixed())]
     });
 
     let alts = Reactive::new(move || -> Vec<Box<dyn Widget>> {
@@ -311,7 +337,7 @@ pub fn build_overlay(kb: TouchKeyboardState) -> Box<dyn Widget> {
             .preserves_focus(true)
             .child(row)
             .class("tkb-pop");
-        vec![Box::new(Positioned::new(bar).at(a.left, a.top))]
+        vec![Box::new(Positioned::new(bar).at(a.left, a.top).fixed())]
     });
 
     Box::new(
@@ -459,7 +485,7 @@ fn key_widget(
             if let Some(long_action) = long {
                 gd = gd.on_long_press(move |_| {
                     LONG_FIRED.with(|f| f.set(true));
-                    kb.popup.set(None);
+                    hide_popup_now(kb);
                     haptic(Haptic::LongPress);
                     kb.act(long_action);
                 });
@@ -472,12 +498,13 @@ fn key_widget(
             }
             let owner_rel = owner_id;
             gd = gd.on_release(move |inside| {
-                kb.popup.set(None);
                 if LONG_FIRED.with(|f| f.replace(false)) {
+                    hide_popup_now(kb);
                     return;
                 }
                 if let Some(a) = kb.alts.get_untracked().filter(|a| a.owner == owner_rel) {
                     kb.alts.set(None);
+                    hide_popup_now(kb);
                     if let Some(sel_text) = a.alts.get(a.sel) {
                         kb.press_alt(sel_text);
                     }
@@ -486,12 +513,15 @@ fn key_widget(
                 }
                 if inside {
                     kb.act(action);
+                    hide_popup_linger(kb);
+                } else {
+                    hide_popup_now(kb);
                 }
             });
         }
         _ => {
             gd = gd.on_release(move |inside| {
-                kb.popup.set(None);
+                hide_popup_now(kb);
                 if inside {
                     kb.act(action);
                 }
@@ -505,10 +535,11 @@ fn key_widget(
             LONG_FIRED.with(|f| f.set(false));
             haptic(Haptic::Tick);
             if let Some(l) = &popup {
-                kb.popup.set(Some((
+                show_popup(
+                    kb,
                     l.clone(),
                     [r.origin.x, r.origin.y, r.size.width, r.size.height],
-                )));
+                );
             }
         });
     }
@@ -532,10 +563,10 @@ fn open_alts(kb: TouchKeyboardState, owner: String, alts: &[String], finger: Poi
         .min(((vw - 4.0) / n as f32).max(24.0));
     let bw = cell * n as f32;
     let left = (x + w / 2.0 - cell / 2.0).clamp(2.0, (vw - bw - 2.0).max(2.0));
-    let top = (y - POP_H + POP_OVERLAP).max(2.0);
+    let top = (y - POP_H - POP_GAP).max(4.0);
     let sel = (((finger.x - left) / cell) as isize).clamp(0, n as isize - 1) as usize;
     haptic(Haptic::LongPress);
-    kb.popup.set(None);
+    hide_popup_now(kb);
     kb.alts.set(Some(AltPopup {
         owner,
         alts,

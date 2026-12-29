@@ -301,4 +301,36 @@ mod tests {
         assert_eq!(st.shift.get_untracked(), ShiftState::Off);
         assert!(!st.ctrl.get_untracked());
     }
+
+    #[test]
+    fn key_popup_renders_above_pressed_key() {
+        let st = TouchKeyboardState {
+            visible: use_signal(true),
+            lang: use_signal(0),
+            page: use_signal(TouchPage::Letters),
+            shift: use_signal(ShiftState::Off),
+            ctrl: use_signal(false),
+            alt: use_signal(false),
+            sup: use_signal(false),
+            fn_rows: use_signal(false),
+            floating: use_signal(false),
+            pos: use_signal(crate::core::Point::new(-1.0, -1.0)),
+            number_row: use_signal(false),
+            popup: use_signal(Some(("g".to_string(), [180.0, 740.0, 38.0, 46.0]))),
+            alts: use_signal(None),
+        };
+        let root = crate::widgets::Stack::new()
+            .child(TouchKeyboard::dock_with(st))
+            .child(TouchKeyboard::overlay_with(st));
+        let mut h = crate::testing::TestHarness::new(Box::new(root));
+        let engine = h.apply_mss(touch_keyboard_stylesheet());
+        h.frame(Some(&engine), 412.0, 915.0);
+        h.frame(Some(&engine), 412.0, 915.0);
+        let pops = h.find_by_class("tkb-pop");
+        assert_eq!(pops.len(), 1);
+        let b = h.tree.elements.get(&pops[0]).expect("popup element").element.bounds();
+        assert!(b.size.width >= 45.0, "popup width {}", b.size.width);
+        assert!(b.size.height >= 50.0, "popup height {}", b.size.height);
+        assert!(b.origin.y < 740.0, "popup y {} should be above key y 740", b.origin.y);
+    }
 }

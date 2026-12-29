@@ -25,6 +25,10 @@ pub fn set_haptic_handler(f: impl Fn(Haptic) + Send + Sync + 'static) {
     }
 }
 
+pub fn has_haptic_handler() -> bool {
+    HANDLER.read().map(|h| h.is_some()).unwrap_or(false)
+}
+
 /// Отклик (зовут виджеты и автомат касаний).
 pub fn haptic(kind: Haptic) {
     let h = HANDLER.read().ok().and_then(|h| h.clone());
