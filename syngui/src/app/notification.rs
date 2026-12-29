@@ -334,12 +334,15 @@ unsafe fn post_notify_rich_jni_inner(
     b: &NotificationBuilder,
 ) -> Result<(), String> {
     with_env(vm, |env| {
-        let opt_str = |env: &mut jni::JNIEnv, s: Option<&str>| -> Result<jni::objects::JObject, String> {
+        fn opt_str<'a>(
+            env: &mut jni::JNIEnv<'a>,
+            s: Option<&str>,
+        ) -> Result<jni::objects::JObject<'a>, String> {
             match s {
                 Some(v) => Ok(env.new_string(v).map_err(|e| format!("{e}"))?.into()),
                 None => Ok(jni::objects::JObject::null()),
             }
-        };
+        }
         let j_channel = env.new_string(&b.channel_id).map_err(|e| format!("{e}"))?;
         let j_title = env.new_string(&b.title).map_err(|e| format!("{e}"))?;
         let j_text = env.new_string(&b.text).map_err(|e| format!("{e}"))?;
