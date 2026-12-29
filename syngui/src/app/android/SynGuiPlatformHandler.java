@@ -891,6 +891,27 @@ public class SynGuiPlatformHandler {
         }
     }
 
+    private static boolean tryEnableWirelessAdb() {
+        Activity a = sActivity;
+        if (a == null) return false;
+        try {
+            if (a.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+            ContentResolver cr = a.getContentResolver();
+            if (Settings.Global.getInt(cr, "adb_wifi_enabled", 0) == 1) {
+                return false;
+            }
+            Settings.Global.putInt(cr, "adb_wifi_enabled", 1);
+            Log.i(TAG, "включил adb_wifi_enabled=1 через WRITE_SECURE_SETTINGS");
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "tryEnableWirelessAdb", t);
+            return false;
+        }
+    }
+
     public static int discoverAdbPort() {
         int cached = sAdbPort;
         if (cached > 0 && isLoopbackPortOpen(cached)) {
@@ -903,7 +924,7 @@ public class SynGuiPlatformHandler {
         }
         sAdbPort = 0;
         restartAdbDiscovery();
-        for (int i = 0; i < 14; i++) {
+        for (int i = 0; i < 12; i++) {
             int found = sAdbPort;
             if (found > 0 && isLoopbackPortOpen(found)) {
                 return found;
@@ -912,6 +933,20 @@ public class SynGuiPlatformHandler {
                 Thread.sleep(60);
             } catch (InterruptedException ignored) {
                 break;
+            }
+        }
+        if (sAdbPort <= 0 && tryEnableWirelessAdb()) {
+            restartAdbDiscovery();
+            for (int i = 0; i < 25; i++) {
+                int found = sAdbPort;
+                if (found > 0 && isLoopbackPortOpen(found)) {
+                    return found;
+                }
+                try {
+                    Thread.sleep(80);
+                } catch (InterruptedException ignored) {
+                    break;
+                }
             }
         }
         return sAdbPort > 0 ? sAdbPort : propPort;
