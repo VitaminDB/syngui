@@ -85,7 +85,11 @@ public class SynGuiForegroundService extends Service {
             if (nm != null) nm.notify(NOTIF_ID, buildNotification());
         }
 
-        startTicking();
+        if (deadlineMs > startMs) {
+            startTicking();
+        } else {
+            stopTicking();
+        }
         return START_STICKY;
     }
 
