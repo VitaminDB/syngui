@@ -386,7 +386,7 @@ unsafe fn post_notify_rich_jni_inner(
         }
         let j_action_arr = jni::objects::JObject::from_raw(action_arr.as_raw());
 
-        let cls = jclass!(cls_ptr);
+        let cls = jni::objects::JClass::from_raw(cls_ptr as jni::sys::jclass);
         env.call_static_method(
             &cls,
             "notifyRich",
@@ -655,7 +655,7 @@ unsafe fn post_notify_jni_inner(
                 .map_err(|e| format!("{e}"))?;
         }
 
-        let cls = jclass!(cls_ptr);
+        let cls = jni::objects::JClass::from_raw(cls_ptr as jni::sys::jclass);
         let j_action_arr = jni::objects::JObject::from_raw(action_arr.as_raw());
         env.call_static_method(
             &cls, "notify",
@@ -691,7 +691,7 @@ unsafe fn post_progress_jni_inner(
         let j_channel = env.new_string(channel_id).map_err(|e| format!("{e}"))?;
         let j_title = env.new_string(title).map_err(|e| format!("{e}"))?;
         let j_text = env.new_string(text).map_err(|e| format!("{e}"))?;
-        let cls = jclass!(cls_ptr);
+        let cls = jni::objects::JClass::from_raw(cls_ptr as jni::sys::jclass);
 
         env.call_static_method(
             &cls,
@@ -724,7 +724,7 @@ unsafe fn post_chronometer_jni_inner(
     with_env(vm, |env| {
         let j_channel = env.new_string(channel_id).map_err(|e| format!("{e}"))?;
         let j_title = env.new_string(title).map_err(|e| format!("{e}"))?;
-        let cls = jclass!(cls_ptr);
+        let cls = jni::objects::JClass::from_raw(cls_ptr as jni::sys::jclass);
 
         env.call_static_method(
             &cls,
@@ -756,7 +756,7 @@ unsafe fn schedule_alarm_jni(
         let j_channel = env.new_string(channel_id).map_err(|e| format!("{e}"))?;
         let j_title = env.new_string(title).map_err(|e| format!("{e}"))?;
         let j_text = env.new_string(text).map_err(|e| format!("{e}"))?;
-        let cls = jclass!(cls_ptr);
+        let cls = jni::objects::JClass::from_raw(cls_ptr as jni::sys::jclass);
 
         env.call_static_method(
             &cls,
@@ -777,7 +777,7 @@ unsafe fn schedule_alarm_jni(
 
 unsafe fn cancel_alarm_jni(vm: *mut std::ffi::c_void, cls_ptr: *mut (), alarm_id: i32) {
     let _ = with_env(vm, |env| {
-        let cls = jclass!(cls_ptr);
+        let cls = jni::objects::JClass::from_raw(cls_ptr as jni::sys::jclass);
         env.call_static_method(
             &cls,
             "cancelAlarm",
@@ -805,7 +805,7 @@ unsafe fn start_foreground_timer_jni(
         let j_title = env.new_string(title).map_err(|e| format!("{e}"))?;
         let j_ready = env.new_string(ready_text).map_err(|e| format!("{e}"))?;
         let j_fmt = env.new_string(wait_fmt).map_err(|e| format!("{e}"))?;
-        let cls = jclass!(cls_ptr);
+        let cls = jni::objects::JClass::from_raw(cls_ptr as jni::sys::jclass);
         env.call_static_method(
             &cls,
             "startForegroundTimer",
@@ -826,7 +826,7 @@ unsafe fn start_foreground_timer_jni(
 
 unsafe fn stop_foreground_timer_jni(vm: *mut std::ffi::c_void, cls_ptr: *mut ()) {
     let _ = with_env(vm, |env| {
-        let cls = jclass!(cls_ptr);
+        let cls = jni::objects::JClass::from_raw(cls_ptr as jni::sys::jclass);
         env.call_static_method(&cls, "stopForegroundTimer", "()V", &[])
             .map_err(|e| format!("stopForegroundTimer: {e}"))?;
         Ok(())
