@@ -66,6 +66,7 @@ pub struct TerminalElement {
     touch_start: Point,
     touch_last: Point,
     touch_dragging: bool,
+    touch_x_acc: f32,
     touch_y_acc: f32,
 
     pub(super) scrollbar_fader: crate::widgets::scroll::ScrollbarFader,
@@ -73,6 +74,7 @@ pub struct TerminalElement {
     pub(super) command_signal: Option<crate::signal::RwSignal<Option<super::TerminalCommand>>>,
 
     pub(super) autofocus: bool,
+    pub(super) cursor_touch_mode: bool,
     pub(super) focus_request_pending: bool,
     pub(super) key_hook: Option<super::TerminalKeyHook>,
 }
@@ -106,11 +108,13 @@ impl TerminalElement {
             touch_start: Point::zero(),
             touch_last: Point::zero(),
             touch_dragging: false,
+            touch_x_acc: 0.0,
             touch_y_acc: 0.0,
             scrollbar_fader: crate::widgets::scroll::ScrollbarFader::default(),
             scrollbar_interaction: crate::widgets::scroll::ScrollbarInteraction::default(),
             command_signal: None,
             autofocus: false,
+            cursor_touch_mode: false,
             focus_request_pending: false,
             key_hook: None,
         }
@@ -385,6 +389,7 @@ impl Element for TerminalElement {
                 }
             }
             self.autofocus = t.autofocus;
+            self.cursor_touch_mode = t.cursor_touch_mode;
 
             self.refresh_cell_metrics();
             self.recompute_size();
@@ -1089,6 +1094,7 @@ impl Element for TerminalElement {
                     self.touch_start = *position;
                     self.touch_last = *position;
                     self.touch_dragging = false;
+                    self.touch_x_acc = 0.0;
                     self.touch_y_acc = 0.0;
                     EventResult::Handled
                 } else {
@@ -1105,6 +1111,52 @@ impl Element for TerminalElement {
                         return EventResult::Handled;
                     }
                     self.touch_dragging = true;
+                }
+                if self.cursor_touch_mode {
+                    self.touch_x_acc += position.x - prev.x;
+                    self.touch_y_acc += position.y - prev.y;
+                    let step_x = 16.0f32;
+                    let step_y = 24.0f32;
+                    let dx_steps = (self.touch_x_acc / step_x).trunc() as i32;
+                    let dy_steps = (self.touch_y_acc / step_y).trunc() as i32;
+                    if dx_steps != 0 || dy_steps != 0 {
+                        self.touch_x_acc -= dx_steps as f32 * step_x;
+                        self.touch_y_acc -= dy_steps as f32 * step_y;
+                        let app_cursor = self
+                            .session
+                            .as_ref()
+                            .map(|s| s.with_state_ref(|st| st.grid.app_cursor()))
+                            .unwrap_or(false);
+                        let mut payload = Vec::new();
+                        if dx_steps != 0 {
+                            let seq: &[u8] = match (dx_steps > 0, app_cursor) {
+                                (true, true) => b"\x1bOC",
+                                (true, false) => b"\x1b[C",
+                                (false, true) => b"\x1bOD",
+                                (false, false) => b"\x1b[D",
+                            };
+                            for _ in 0..dx_steps.unsigned_abs() {
+                                payload.extend_from_slice(seq);
+                            }
+                        }
+                        if dy_steps != 0 {
+                            let seq: &[u8] = match (dy_steps > 0, app_cursor) {
+                                (true, true) => b"\x1bOB",
+                                (true, false) => b"\x1b[B",
+                                (false, true) => b"\x1bOA",
+                                (false, false) => b"\x1b[A",
+                            };
+                            for _ in 0..dy_steps.unsigned_abs() {
+                                payload.extend_from_slice(seq);
+                            }
+                        }
+                        if !payload.is_empty() {
+                            self.write_pty(&payload);
+                            self.reset_cursor_blink(ctx);
+                            ctx.request_paint();
+                        }
+                    }
+                    return EventResult::Captured;
                 }
                 let mut changed = false;
                 let max_x = self.max_scroll_x();
@@ -1161,6 +1213,7 @@ impl Element for TerminalElement {
                 let dragged = self.touch_dragging;
                 self.touch_id = None;
                 self.touch_dragging = false;
+                self.touch_x_acc = 0.0;
                 self.touch_y_acc = 0.0;
                 if !dragged {
                     let mut move_bytes: Option<Vec<u8>> = None;

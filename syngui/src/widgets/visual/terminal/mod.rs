@@ -49,6 +49,7 @@ pub struct Terminal {
     pub(crate) session: Option<TerminalSession>,
     pub(crate) command_signal: Option<crate::signal::RwSignal<Option<TerminalCommand>>>,
     pub(crate) autofocus: bool,
+    pub(crate) cursor_touch_mode: bool,
     pub(crate) key_hook: Option<TerminalKeyHook>,
 }
 
@@ -60,6 +61,7 @@ impl Terminal {
             session: None,
             command_signal: None,
             autofocus: false,
+            cursor_touch_mode: false,
             key_hook: None,
         }
     }
@@ -74,6 +76,11 @@ impl Terminal {
 
     pub fn autofocus(mut self, on: bool) -> Self {
         self.autofocus = on;
+        self
+    }
+
+    pub fn cursor_touch_mode(mut self, on: bool) -> Self {
+        self.cursor_touch_mode = on;
         self
     }
 
@@ -163,6 +170,7 @@ impl Widget for Terminal {
         }
         elem.command_signal = self.command_signal;
         elem.autofocus = self.autofocus;
+        elem.cursor_touch_mode = self.cursor_touch_mode;
         elem.key_hook = self.key_hook.clone();
         if self.autofocus {
             let take = self
