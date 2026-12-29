@@ -68,12 +68,11 @@ fn stop_repeat() {
     REPEAT_GEN.fetch_add(1, Ordering::SeqCst);
 }
 
-fn start_repeat(kb: TouchKeyboardState, key: Key) {
+fn start_repeat(key: Key, mods: crate::input::Modifiers) {
     let gen = REPEAT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(380));
         while REPEAT_GEN.load(Ordering::SeqCst) == gen {
-            let mods = kb.current_modifiers(false);
             super::emit_key(key, mods);
             std::thread::sleep(Duration::from_millis(55));
         }
@@ -464,7 +463,7 @@ fn key_widget(
                     stop_repeat();
                     let mods = kb.current_modifiers(false);
                     super::emit_key(special_key, mods);
-                    start_repeat(kb, special_key);
+                    start_repeat(special_key, mods);
                 })
                 .on_release(move |_| {
                     stop_repeat();
