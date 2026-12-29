@@ -11,6 +11,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -23,6 +24,8 @@ import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.SystemClock;
 import android.text.Html;
+import android.view.View;
+import android.widget.RemoteViews;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 public class SynGuiNotificationHandler {
@@ -105,6 +108,10 @@ public class SynGuiNotificationHandler {
         if (sManager == null) return;
         NotificationChannel channel = new NotificationChannel(id, name, importance);
         channel.setDescription(description);
+        if (importance >= NotificationManager.IMPORTANCE_HIGH) {
+            channel.enableVibration(true);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        }
         sManager.createNotificationChannel(channel);
     }
 
@@ -159,6 +166,7 @@ public class SynGuiNotificationHandler {
                 .setOngoing(ongoing)
                 .setShowWhen(true)
                 .setWhen(System.currentTimeMillis())
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(getLaunchIntent(sActivity));
 
         if (subText != null && !subText.isEmpty()) {
@@ -170,38 +178,52 @@ public class SynGuiNotificationHandler {
         if (groupKey != null && !groupKey.isEmpty()) {
             builder.setGroup(groupKey);
         }
-        if (badgeText != null && !badgeText.isEmpty()) {
-            int bg = accentArgb != 0 ? accentArgb : 0xFFEE5E48;
-            Bitmap bmp = renderBadgeBitmap(badgeText, bg);
-            if (bmp != null) {
-                builder.setLargeIcon(Icon.createWithBitmap(bmp));
-            }
+        if (!ongoing) {
+            builder.setCategory(Notification.CATEGORY_MESSAGE);
         }
 
-        if (inboxLines != null && inboxLines.length > 0) {
-            Notification.InboxStyle inbox = new Notification.InboxStyle();
-            if (bigTitle != null && !bigTitle.isEmpty()) {
-                inbox.setBigContentTitle(bigTitle);
-            }
-            if (summaryText != null && !summaryText.isEmpty()) {
-                inbox.setSummaryText(summaryText);
-            }
-            for (String line : inboxLines) {
-                if (line != null) {
-                    inbox.addLine(richHtml ? fromHtml(line) : line);
+        boolean usedCustom = false;
+        if (!ongoing && (inboxLines == null || inboxLines.length == 0)
+                && bigText != null && !bigText.isEmpty()) {
+            usedCustom = applyCustomCardViews(
+                    builder, title, bigTitle, bigText, subText, summaryText,
+                    accentArgb, badgeText, richHtml);
+        }
+
+        if (!usedCustom) {
+            if (badgeText != null && !badgeText.isEmpty()) {
+                int bg = accentArgb != 0 ? accentArgb : 0xFFEE5E48;
+                Bitmap bmp = renderBadgeBitmap(badgeText, bg);
+                if (bmp != null) {
+                    builder.setLargeIcon(Icon.createWithBitmap(bmp));
                 }
             }
-            builder.setStyle(inbox);
-        } else if (bigText != null && !bigText.isEmpty()) {
-            Notification.BigTextStyle style = new Notification.BigTextStyle();
-            style.bigText(richHtml ? fromHtml(bigText) : bigText);
-            if (bigTitle != null && !bigTitle.isEmpty()) {
-                style.setBigContentTitle(bigTitle);
+
+            if (inboxLines != null && inboxLines.length > 0) {
+                Notification.InboxStyle inbox = new Notification.InboxStyle();
+                if (bigTitle != null && !bigTitle.isEmpty()) {
+                    inbox.setBigContentTitle(bigTitle);
+                }
+                if (summaryText != null && !summaryText.isEmpty()) {
+                    inbox.setSummaryText(summaryText);
+                }
+                for (String line : inboxLines) {
+                    if (line != null) {
+                        inbox.addLine(richHtml ? fromHtml(line) : line);
+                    }
+                }
+                builder.setStyle(inbox);
+            } else if (bigText != null && !bigText.isEmpty()) {
+                Notification.BigTextStyle style = new Notification.BigTextStyle();
+                style.bigText(richHtml ? fromHtml(bigText) : bigText);
+                if (bigTitle != null && !bigTitle.isEmpty()) {
+                    style.setBigContentTitle(bigTitle);
+                }
+                if (summaryText != null && !summaryText.isEmpty()) {
+                    style.setSummaryText(summaryText);
+                }
+                builder.setStyle(style);
             }
-            if (summaryText != null && !summaryText.isEmpty()) {
-                style.setSummaryText(summaryText);
-            }
-            builder.setStyle(style);
         }
 
         if (actionLabels != null) {
@@ -211,6 +233,90 @@ public class SynGuiNotificationHandler {
         }
 
         sManager.notify(id, builder.build());
+    }
+
+    private static boolean applyCustomCardViews(
+            Notification.Builder builder,
+            String title, String bigTitle, String bigText,
+            String subText, String summaryText,
+            int accentArgb, String badgeText, boolean richHtml) {
+        try {
+            String pkg = sActivity.getPackageName();
+            Resources res = sActivity.getResources();
+            int compactId = res.getIdentifier("notif_card_compact", "layout", pkg);
+            int bigId = res.getIdentifier("notif_card_big", "layout", pkg);
+            if (compactId == 0 || bigId == 0) return false;
+            int headsUpId = res.getIdentifier("notif_card_headsup", "layout", pkg);
+            if (headsUpId == 0) headsUpId = compactId;
+
+            int idAccent = res.getIdentifier("notif_accent", "id", pkg);
+            int idBadge = res.getIdentifier("notif_badge", "id", pkg);
+            int idSub = res.getIdentifier("notif_sub", "id", pkg);
+            int idTitle = res.getIdentifier("notif_title", "id", pkg);
+            int idBody = res.getIdentifier("notif_body", "id", pkg);
+            int idFooter = res.getIdentifier("notif_footer", "id", pkg);
+
+            int accent = accentArgb != 0 ? accentArgb : 0xFFEE5E48;
+            CharSequence formattedBody = richHtml ? fromHtml(bigText) : bigText;
+            String shownTitle = (bigTitle != null && !bigTitle.isEmpty()) ? bigTitle : title;
+            String pillLabel = (badgeText != null && !badgeText.isEmpty()) ? badgeText : "SYNTHOS";
+
+            RemoteViews compact = new RemoteViews(pkg, compactId);
+            populateCard(compact, idAccent, idBadge, idSub, idTitle, idBody, idFooter,
+                    accent, pillLabel, subText, shownTitle, formattedBody, null);
+
+            RemoteViews headsUp = new RemoteViews(pkg, headsUpId);
+            populateCard(headsUp, idAccent, idBadge, idSub, idTitle, idBody, idFooter,
+                    accent, pillLabel, subText, shownTitle, formattedBody, summaryText);
+
+            RemoteViews big = new RemoteViews(pkg, bigId);
+            populateCard(big, idAccent, idBadge, idSub, idTitle, idBody, idFooter,
+                    accent, pillLabel, subText, shownTitle, formattedBody, summaryText);
+
+            builder.setStyle(new Notification.DecoratedCustomViewStyle());
+            builder.setCustomContentView(compact);
+            builder.setCustomHeadsUpContentView(headsUp);
+            builder.setCustomBigContentView(big);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void populateCard(
+            RemoteViews rv,
+            int idAccent, int idBadge, int idSub, int idTitle, int idBody, int idFooter,
+            int accentArgb, String pillLabel, String subText,
+            String title, CharSequence body, String footer) {
+        if (idAccent != 0) {
+            rv.setInt(idAccent, "setColorFilter", accentArgb);
+        }
+        if (idBadge != 0) {
+            rv.setTextViewText(idBadge, pillLabel);
+            rv.setTextColor(idBadge, accentArgb);
+        }
+        if (idSub != 0) {
+            if (subText != null && !subText.isEmpty()) {
+                rv.setTextViewText(idSub, subText);
+                rv.setViewVisibility(idSub, View.VISIBLE);
+            } else {
+                rv.setViewVisibility(idSub, View.GONE);
+            }
+        }
+        if (idTitle != 0) {
+            rv.setTextViewText(idTitle, title != null ? title : "");
+        }
+        if (idBody != 0) {
+            rv.setTextViewText(idBody, body != null ? body : "");
+        }
+        if (idFooter != 0) {
+            if (footer != null && !footer.isEmpty()) {
+                rv.setTextViewText(idFooter, footer);
+                rv.setViewVisibility(idFooter, View.VISIBLE);
+            } else {
+                rv.setViewVisibility(idFooter, View.GONE);
+            }
+        }
     }
 
     private static CharSequence fromHtml(String s) {
