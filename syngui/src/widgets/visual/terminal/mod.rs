@@ -39,8 +39,8 @@ pub enum TerminalCommand {
     Copy,
     Paste,
     Clear,
-    /// Выделить весь текст: прокрутку и экран.
     SelectAll,
+    ClearSelection,
 }
 
 pub struct Terminal {
@@ -51,6 +51,8 @@ pub struct Terminal {
     pub(crate) autofocus: bool,
     pub(crate) cursor_touch_mode: bool,
     pub(crate) key_hook: Option<TerminalKeyHook>,
+    pub(crate) on_font_size: Option<Arc<dyn Fn(f32) + Send + Sync>>,
+    pub(crate) on_selection_change: Option<Arc<dyn Fn(bool) + Send + Sync>>,
 }
 
 impl Terminal {
@@ -63,6 +65,8 @@ impl Terminal {
             autofocus: false,
             cursor_touch_mode: false,
             key_hook: None,
+            on_font_size: None,
+            on_selection_change: None,
         }
     }
 
@@ -81,6 +85,16 @@ impl Terminal {
 
     pub fn cursor_touch_mode(mut self, on: bool) -> Self {
         self.cursor_touch_mode = on;
+        self
+    }
+
+    pub fn on_font_size(mut self, f: impl Fn(f32) + Send + Sync + 'static) -> Self {
+        self.on_font_size = Some(Arc::new(f));
+        self
+    }
+
+    pub fn on_selection_change(mut self, f: impl Fn(bool) + Send + Sync + 'static) -> Self {
+        self.on_selection_change = Some(Arc::new(f));
         self
     }
 
@@ -172,6 +186,8 @@ impl Widget for Terminal {
         elem.autofocus = self.autofocus;
         elem.cursor_touch_mode = self.cursor_touch_mode;
         elem.key_hook = self.key_hook.clone();
+        elem.on_font_size = self.on_font_size.clone();
+        elem.on_selection_change = self.on_selection_change.clone();
         if self.autofocus {
             let take = self
                 .session

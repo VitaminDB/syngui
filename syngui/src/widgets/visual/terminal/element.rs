@@ -65,9 +65,15 @@ pub struct TerminalElement {
     touch_id: Option<u64>,
     touch_start: Point,
     touch_last: Point,
+    touch2_id: Option<u64>,
+    touch2_pos: Point,
+    pinch_start_dist: f32,
+    pinch_start_size: f32,
     touch_dragging: bool,
+    touch_selecting: bool,
     touch_x_acc: f32,
     touch_y_acc: f32,
+    last_cursor_col: usize,
 
     pub(super) scrollbar_fader: crate::widgets::scroll::ScrollbarFader,
     pub(super) scrollbar_interaction: crate::widgets::scroll::ScrollbarInteraction,
@@ -77,6 +83,8 @@ pub struct TerminalElement {
     pub(super) cursor_touch_mode: bool,
     pub(super) focus_request_pending: bool,
     pub(super) key_hook: Option<super::TerminalKeyHook>,
+    pub(super) on_font_size: Option<Arc<dyn Fn(f32) + Send + Sync>>,
+    pub(super) on_selection_change: Option<Arc<dyn Fn(bool) + Send + Sync>>,
 }
 
 impl TerminalElement {
@@ -107,9 +115,15 @@ impl TerminalElement {
             touch_id: None,
             touch_start: Point::zero(),
             touch_last: Point::zero(),
+            touch2_id: None,
+            touch2_pos: Point::zero(),
+            pinch_start_dist: 0.0,
+            pinch_start_size: 10.0,
             touch_dragging: false,
+            touch_selecting: false,
             touch_x_acc: 0.0,
             touch_y_acc: 0.0,
+            last_cursor_col: 0,
             scrollbar_fader: crate::widgets::scroll::ScrollbarFader::default(),
             scrollbar_interaction: crate::widgets::scroll::ScrollbarInteraction::default(),
             command_signal: None,
@@ -117,6 +131,8 @@ impl TerminalElement {
             cursor_touch_mode: false,
             focus_request_pending: false,
             key_hook: None,
+            on_font_size: None,
+            on_selection_change: None,
         }
     }
 
@@ -354,6 +370,8 @@ impl Element for TerminalElement {
                 }
             }
             self.key_hook = t.key_hook.clone();
+            self.on_font_size = t.on_font_size.clone();
+            self.on_selection_change = t.on_selection_change.clone();
 
             self.command_signal = t.command_signal;
 
@@ -368,6 +386,8 @@ impl Element for TerminalElement {
                     .is_some_and(|s| s.ptr_eq(&new_session));
                 if !same {
                     self.scroll_x_px = 0.0;
+                    self.last_cursor_col = 0;
+                    self.touch_selecting = false;
                     if was_focused {
                         new_session.with_state(|st| st.focused = true);
                     }
@@ -615,6 +635,7 @@ impl Element for TerminalElement {
             let rev = s.revision();
             if rev != self.rendered_revision {
                 self.rendered_revision = rev;
+                self.follow_cursor_x();
                 self.mark_dirty(DirtyFlags::RENDER);
                 dirty = true;
             }
@@ -1088,22 +1109,106 @@ impl Element for TerminalElement {
                 EventResult::Handled
             }
 
+            Event::LongPress { position }
+                if self.bounds.contains(*position) && self.touch2_id.is_none() =>
+            {
+                let mut selected = false;
+                if let Some(s) = self.session.as_ref() {
+                    s.with_state(|st| {
+                        st.focused = true;
+                        if let Some(gp) = self.point_to_grid(st, *position) {
+                            st.selection.start(gp, SelectionMode::Word);
+                            st.selection.extend_word(&st.grid);
+                            st.selection.mouse_selecting = true;
+                            selected = st.selection.is_active();
+                        }
+                    });
+                }
+                if selected {
+                    self.touch_selecting = true;
+                    self.touch_dragging = true;
+                    self.notify_selection_change(true);
+                    ctx.request_paint();
+                    return EventResult::Handled;
+                }
+                EventResult::Ignored
+            }
+
             Event::TouchStart { id, position } if self.bounds.contains(*position) => {
                 if self.touch_id.is_none() {
                     self.touch_id = Some(*id);
                     self.touch_start = *position;
                     self.touch_last = *position;
                     self.touch_dragging = false;
+                    self.touch_selecting = false;
                     self.touch_x_acc = 0.0;
                     self.touch_y_acc = 0.0;
                     EventResult::Handled
+                } else if self.touch2_id.is_none() && self.touch_id != Some(*id) {
+                    self.touch2_id = Some(*id);
+                    self.touch2_pos = *position;
+                    let dist = (self.touch_last.x - position.x)
+                        .hypot(self.touch_last.y - position.y)
+                        .max(20.0);
+                    self.pinch_start_dist = dist;
+                    self.pinch_start_size = self.config.font_size;
+                    self.touch_dragging = true;
+                    if self.touch_selecting {
+                        self.touch_selecting = false;
+                        if let Some(s) = self.session.as_ref() {
+                            s.with_state(|st| st.selection.mouse_selecting = false);
+                        }
+                    }
+                    EventResult::Captured
                 } else {
                     EventResult::Ignored
                 }
             }
-            Event::TouchMove { id, position } if self.touch_id == Some(*id) => {
+            Event::TouchMove { id, position }
+                if self.touch_id == Some(*id) || self.touch2_id == Some(*id) =>
+            {
+                if self.touch2_id.is_some() {
+                    if self.touch_id == Some(*id) {
+                        self.touch_last = *position;
+                    } else {
+                        self.touch2_pos = *position;
+                    }
+                    let dist = (self.touch_last.x - self.touch2_pos.x)
+                        .hypot(self.touch_last.y - self.touch2_pos.y)
+                        .max(10.0);
+                    if self.pinch_start_dist > 1.0 {
+                        let raw = (self.pinch_start_size * (dist / self.pinch_start_dist))
+                            .clamp(5.0, 22.0);
+                        let quantized = (raw * 4.0).round() * 0.25;
+                        if (quantized - self.config.font_size).abs() >= 0.24 {
+                            self.config.font_size = quantized;
+                            self.config.font_size_explicit = true;
+                            self.refresh_cell_metrics();
+                            self.recompute_size();
+                            if let Some(cb) = self.on_font_size.as_ref() {
+                                cb(quantized);
+                            }
+                            ctx.request_paint();
+                        }
+                    }
+                    return EventResult::Captured;
+                }
+
                 let prev = self.touch_last;
                 self.touch_last = *position;
+
+                if self.touch_selecting {
+                    if let Some(s) = self.session.as_ref() {
+                        s.with_state(|st| {
+                            if let Some(gp) = self.point_to_grid(st, *position) {
+                                st.selection.update_cursor(gp);
+                            }
+                        });
+                        ctx.request_paint();
+                    }
+                    return EventResult::Captured;
+                }
+
                 if !self.touch_dragging {
                     let dist = (position.x - self.touch_start.x)
                         .hypot(position.y - self.touch_start.y);
@@ -1173,34 +1278,57 @@ impl Element for TerminalElement {
                 if steps != 0 {
                     self.touch_y_acc -= steps as f32 * step_px;
                     if let Some(s) = self.session.as_ref() {
-                        let (on_alt, alt_scroll, max_v, cur_off) = s.with_state_ref(|st| {
-                            let sb = if st.grid.on_alt() {
-                                0
-                            } else {
-                                st.grid.scrollback_len()
-                            };
-                            let total = sb + st.grid.rows();
-                            (
-                                st.grid.on_alt(),
-                                st.grid.alt_scroll(),
-                                total.saturating_sub(self.rows as usize),
-                                st.scroll_offset,
-                            )
-                        });
-                        if on_alt && alt_scroll && max_v == 0 {
-                            let arrow: &[u8] = if steps > 0 { b"\x1b[A" } else { b"\x1b[B" };
-                            let mut payload = Vec::with_capacity(arrow.len() * steps.unsigned_abs() as usize);
-                            for _ in 0..steps.unsigned_abs() {
-                                payload.extend_from_slice(arrow);
+                        let (mouse_mode, mouse_enc, on_alt, alt_scroll, max_v, cur_off) =
+                            s.with_state_ref(|st| {
+                                let sb = if st.grid.on_alt() {
+                                    0
+                                } else {
+                                    st.grid.scrollback_len()
+                                };
+                                let total = sb + st.grid.rows();
+                                (
+                                    st.grid.mouse_mode(),
+                                    st.grid.mouse_encoding(),
+                                    st.grid.on_alt(),
+                                    st.grid.alt_scroll(),
+                                    total.saturating_sub(self.rows as usize),
+                                    st.scroll_offset,
+                                )
+                            });
+                        if mouse_mode != MouseMode::Off {
+                            let (col, row) = self.point_to_local(*position).unwrap_or((1, 1));
+                            let action = MouseAction::Wheel(if steps > 0 { 1 } else { -1 });
+                            if mouse::should_report(mouse_mode, action, false) {
+                                if let Some(seq) = mouse::encode_event(
+                                    mouse_enc,
+                                    action,
+                                    col,
+                                    row,
+                                    crate::input::Modifiers::empty(),
+                                ) {
+                                    let count = steps.unsigned_abs().min(8) as usize;
+                                    let mut payload = Vec::with_capacity(seq.len() * count);
+                                    for _ in 0..count {
+                                        payload.extend_from_slice(&seq);
+                                    }
+                                    self.write_pty(&payload);
+                                }
                             }
-                            self.write_pty(&payload);
-                        } else {
+                        } else if max_v > 0 {
                             let new = (cur_off as i32 + steps).clamp(0, max_v as i32) as usize;
                             if new != cur_off {
                                 s.with_state(|st| st.scroll_offset = new);
                                 self.scrollbar_fader.flash();
                                 changed = true;
                             }
+                        } else if on_alt && alt_scroll {
+                            let arrow: &[u8] = if steps > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                            let count = steps.unsigned_abs().min(8) as usize;
+                            let mut payload = Vec::with_capacity(arrow.len() * count);
+                            for _ in 0..count {
+                                payload.extend_from_slice(arrow);
+                            }
+                            self.write_pty(&payload);
                         }
                     }
                 }
@@ -1209,18 +1337,62 @@ impl Element for TerminalElement {
                 }
                 EventResult::Captured
             }
-            Event::TouchEnd { id, position } if self.touch_id == Some(*id) => {
+            Event::TouchEnd { id, position }
+                if self.touch_id == Some(*id) || self.touch2_id == Some(*id) =>
+            {
+                if self.touch2_id == Some(*id) {
+                    self.touch2_id = None;
+                    self.pinch_start_dist = 0.0;
+                    self.touch_x_acc = 0.0;
+                    self.touch_y_acc = 0.0;
+                    return EventResult::Handled;
+                }
+                if self.touch2_id.is_some() {
+                    self.touch_id = self.touch2_id.take();
+                    self.touch_last = self.touch2_pos;
+                    self.touch_start = self.touch2_pos;
+                    self.pinch_start_dist = 0.0;
+                    self.touch_dragging = true;
+                    self.touch_x_acc = 0.0;
+                    self.touch_y_acc = 0.0;
+                    return EventResult::Handled;
+                }
                 let dragged = self.touch_dragging;
+                let was_selecting = self.touch_selecting;
                 self.touch_id = None;
                 self.touch_dragging = false;
+                self.touch_selecting = false;
                 self.touch_x_acc = 0.0;
                 self.touch_y_acc = 0.0;
+                if was_selecting {
+                    if let Some(s) = self.session.as_ref() {
+                        s.with_state(|st| st.selection.mouse_selecting = false);
+                    }
+                    if let Some(text) = self.collect_selection() {
+                        if !text.is_empty() {
+                            ctx.copy_to_clipboard(&text);
+                        }
+                    }
+                    let has_sel = self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.with_state_ref(|st| st.selection.is_active()));
+                    self.notify_selection_change(has_sel);
+                    ctx.request_paint();
+                    return EventResult::Handled;
+                }
                 if !dragged {
                     let mut move_bytes: Option<Vec<u8>> = None;
+                    let mut cleared_sel = false;
                     if let Some(s) = self.session.as_ref() {
                         s.with_state(|st| {
                             let already_focused = st.focused;
                             st.focused = true;
+                            if st.selection.is_active() {
+                                st.selection.clear();
+                                cleared_sel = true;
+                                return;
+                            }
                             if already_focused
                                 && st.scroll_offset == 0
                                 && st.grid.mouse_mode() == MouseMode::Off
@@ -1254,6 +1426,9 @@ impl Element for TerminalElement {
                             }
                         });
                     }
+                    if cleared_sel {
+                        self.notify_selection_change(false);
+                    }
                     if let Some(bytes) = move_bytes {
                         self.write_pty(&bytes);
                     }
@@ -1286,7 +1461,11 @@ impl Element for TerminalElement {
                 self.left_button_held = false;
                 self.auto_scroll = 0;
                 self.touch_id = None;
+                self.touch2_id = None;
+                self.pinch_start_dist = 0.0;
                 self.touch_dragging = false;
+                self.touch_selecting = false;
+                self.touch_x_acc = 0.0;
                 self.touch_y_acc = 0.0;
                 let send_focus_out = if let Some(s) = self.session.as_ref() {
                     s.with_state(|st| {
@@ -1495,6 +1674,45 @@ impl TerminalElement {
         }
     }
 
+    fn notify_selection_change(&self, active: bool) {
+        if let Some(cb) = self.on_selection_change.as_ref() {
+            cb(active);
+        }
+    }
+
+    fn follow_cursor_x(&mut self) {
+        let Some(s) = self.session.as_ref() else {
+            return;
+        };
+        let (focused, scroll_off, cur_col, grid_cols) = s.with_state_ref(|st| {
+            (
+                st.focused,
+                st.scroll_offset,
+                st.grid.cursor().col,
+                st.grid.cols(),
+            )
+        });
+        let prev_col = self.last_cursor_col;
+        self.last_cursor_col = cur_col;
+        if !focused || scroll_off != 0 || cur_col == prev_col || self.cell_w <= 0.0 {
+            return;
+        }
+        let max_x = self.max_scroll_x_for_cols(grid_cols);
+        if max_x <= 0.5 {
+            self.scroll_x_px = 0.0;
+            return;
+        }
+        let (pl, pr, _, _) = self.padding_lrtb();
+        let inner_w = (self.bounds.size.width - pl - pr).max(1.0);
+        let cx = cur_col as f32 * self.cell_w;
+        let margin = (self.cell_w * 3.0).min(inner_w * 0.25);
+        if cx + self.cell_w + margin > self.scroll_x_px + inner_w {
+            self.scroll_x_px = (cx + self.cell_w + margin - inner_w).clamp(0.0, max_x);
+        } else if cx < self.scroll_x_px + margin {
+            self.scroll_x_px = (cx - margin).clamp(0.0, max_x);
+        }
+    }
+
     fn clear_selection_if_any(&self, ctx: &mut EventContext) {
         if let Some(s) = self.session.as_ref() {
             let changed = s.with_state(|st| {
@@ -1506,6 +1724,7 @@ impl TerminalElement {
                 }
             });
             if changed {
+                self.notify_selection_change(false);
                 ctx.request_paint();
             }
         }
@@ -1543,6 +1762,16 @@ impl TerminalElement {
                         sel.select_all(grid);
                         st.selection = sel;
                     });
+                    self.notify_selection_change(true);
+                }
+            }
+            C::ClearSelection => {
+                if let Some(s) = self.session.as_ref() {
+                    s.with_state(|st| {
+                        st.selection.clear();
+                        st.selection.mouse_selecting = false;
+                    });
+                    self.notify_selection_change(false);
                 }
             }
         }
