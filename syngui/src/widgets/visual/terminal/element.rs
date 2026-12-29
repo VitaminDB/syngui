@@ -166,14 +166,18 @@ impl TerminalElement {
         Point::new(self.bounds.origin.x + l, self.bounds.origin.y + t)
     }
 
+    fn max_scroll_x_for_cols(&self, grid_cols: usize) -> f32 {
+        let (pl, pr, _, _) = self.padding_lrtb();
+        let inner_w = (self.bounds.size.width - pl - pr).max(0.0);
+        (grid_cols as f32 * self.cell_w - inner_w).max(0.0)
+    }
+
     fn max_scroll_x(&self) -> f32 {
         let Some(s) = self.session.as_ref() else {
             return 0.0;
         };
         let grid_cols = s.with_state_ref(|st| st.grid.cols());
-        let (pl, pr, _, _) = self.padding_lrtb();
-        let inner_w = (self.bounds.size.width - pl - pr).max(0.0);
-        (grid_cols as f32 * self.cell_w - inner_w).max(0.0)
+        self.max_scroll_x_for_cols(grid_cols)
     }
 
     fn clamped_scroll_x(&self) -> f32 {
@@ -233,7 +237,10 @@ impl TerminalElement {
             return None;
         }
         let inner = self.inner_origin();
-        let dx = p.x - inner.x + self.clamped_scroll_x();
+        let scroll_x = self
+            .scroll_x_px
+            .clamp(0.0, self.max_scroll_x_for_cols(s.grid.cols()));
+        let dx = p.x - inner.x + scroll_x;
         let dy = p.y - inner.y;
         let row_in_view = (dy / self.cell_h).floor() as i32;
         let cols = s.grid.cols().max(1) as i32;
