@@ -125,11 +125,14 @@ impl ModeTracker {
     }
 
     pub(super) fn pre_replay_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
         if self.state.on_alt {
-            b"\x1b[?1049h".to_vec()
-        } else {
-            Vec::new()
+            out.extend_from_slice(b"\x1b[?1049h");
         }
+        if self.state.origin_mode {
+            out.extend_from_slice(b"\x1b[?6h");
+        }
+        out
     }
 
     pub(super) fn post_replay_bytes(&self) -> Vec<u8> {
@@ -138,7 +141,6 @@ impl ModeTracker {
         push_dec(&mut out, 2004, s.bracketed_paste);
         push_dec(&mut out, 1004, s.focus_events);
         push_dec(&mut out, 1, s.app_cursor);
-        push_dec(&mut out, 6, s.origin_mode);
         push_dec(&mut out, 7, s.auto_wrap);
         push_dec(&mut out, 25, s.cursor_visible);
         push_dec(&mut out, 1007, s.alt_scroll);
@@ -220,5 +222,20 @@ mod tests {
         assert!(!g.bracketed_paste());
         assert!(g.cursor_visible());
         assert!(g.auto_wrap());
+    }
+
+    #[test]
+    fn post_replay_preserves_cursor_position() {
+        let mut tracker = ModeTracker::default();
+        let body = b"line0\r\nline1\r\nline2\r\n> prompt";
+        tracker.feed(body);
+
+        let mut replay = tracker.pre_replay_bytes();
+        replay.extend_from_slice(body);
+        replay.extend_from_slice(&tracker.post_replay_bytes());
+
+        let g = apply_to_grid(&replay);
+        assert_eq!(g.cursor().row, 3);
+        assert_eq!(g.cursor().col, 8);
     }
 }

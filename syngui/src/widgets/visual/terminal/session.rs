@@ -664,7 +664,7 @@ fn process_chunk(
     let mut in_sync_update = false;
     if let Ok(mut s) = shared.state.lock() {
         let prev_title_rev = s.title_revision;
-        // SAFETY-NOTE: одновременно мутируем grid через performer и parser
+        let is_mirrored = s.fixed_size.is_some();
         let SessionState {
             grid,
             parser,
@@ -676,7 +676,9 @@ fn process_chunk(
         for b in &buf {
             parser.advance(&mut performer, *b);
         }
-        replies = performer.take_replies();
+        if !is_mirrored {
+            replies = performer.take_replies();
+        }
         in_sync_update = grid.sync_update();
         let _ = prev_title_rev;
         if let Some(t) = title.as_ref() {
