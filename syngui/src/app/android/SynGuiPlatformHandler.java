@@ -881,10 +881,40 @@ public class SynGuiPlatformHandler {
     private static volatile boolean sAdbDiscoveryStarted = false;
     private static NsdManager.DiscoveryListener sAdbDiscoveryListener;
 
+    private static boolean isLoopbackPortOpen(int port) {
+        if (port <= 0 || port > 65535) return false;
+        try (java.net.Socket s = new java.net.Socket()) {
+            s.connect(new java.net.InetSocketAddress("127.0.0.1", port), 120);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static int discoverAdbPort() {
-        ensureAdbDiscovery();
-        if (sAdbPort > 0) return sAdbPort;
-        return readTcpAdbProp();
+        int cached = sAdbPort;
+        if (cached > 0 && isLoopbackPortOpen(cached)) {
+            return cached;
+        }
+        int propPort = readTcpAdbProp();
+        if (propPort > 0 && isLoopbackPortOpen(propPort)) {
+            sAdbPort = propPort;
+            return propPort;
+        }
+        sAdbPort = 0;
+        restartAdbDiscovery();
+        for (int i = 0; i < 14; i++) {
+            int found = sAdbPort;
+            if (found > 0 && isLoopbackPortOpen(found)) {
+                return found;
+            }
+            try {
+                Thread.sleep(60);
+            } catch (InterruptedException ignored) {
+                break;
+            }
+        }
+        return sAdbPort > 0 ? sAdbPort : propPort;
     }
 
     private static int readTcpAdbProp() {
@@ -924,18 +954,28 @@ public class SynGuiPlatformHandler {
         return out;
     }
 
-    private static synchronized void ensureAdbDiscovery() {
-        if (sAdbDiscoveryStarted || sActivity == null) return;
+    private static synchronized void restartAdbDiscovery() {
+        if (sActivity == null) return;
         try {
             final NsdManager nsd = (NsdManager) sActivity.getSystemService(Context.NSD_SERVICE);
             if (nsd == null) return;
+            if (sAdbDiscoveryStarted && sAdbDiscoveryListener != null) {
+                try {
+                    nsd.stopServiceDiscovery(sAdbDiscoveryListener);
+                } catch (Throwable ignored) {
+                }
+                sAdbDiscoveryStarted = false;
+                sAdbDiscoveryListener = null;
+            }
             sAdbDiscoveryStarted = true;
             sAdbDiscoveryListener = new NsdManager.DiscoveryListener() {
                 @Override public void onDiscoveryStarted(String regType) {}
                 @Override public void onDiscoveryStopped(String serviceType) { sAdbDiscoveryStarted = false; }
                 @Override public void onStartDiscoveryFailed(String serviceType, int errorCode) { sAdbDiscoveryStarted = false; }
                 @Override public void onStopDiscoveryFailed(String serviceType, int errorCode) { sAdbDiscoveryStarted = false; }
-                @Override public void onServiceLost(NsdServiceInfo service) {}
+                @Override public void onServiceLost(NsdServiceInfo service) {
+                    sAdbPort = 0;
+                }
                 @Override
                 public void onServiceFound(NsdServiceInfo service) {
                     try {
