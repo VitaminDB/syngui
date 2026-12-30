@@ -20,7 +20,7 @@ use crate::GalleryCtx;
 
 // ─── Анимации ───────────────────────────────────────────────────────────
 
-/// Анимация витрины: ключ кэша, шаблон JSON, подпись и что в ней показано.
+/// Анимация витрины: ключ кэша, шаблон JSON, ключи перевода подписи и пояснения.
 struct Anim {
     key: &'static str,
     json: &'static str,
@@ -31,56 +31,56 @@ struct Anim {
 const SPINNER: Anim = Anim {
     key: "spinner",
     json: include_str!("../../assets/lottie/spinner.json"),
-    title: "Загрузка",
-    caption: "trim path · градиент · пунктир",
+    title: "gallery.lottie.spinner",
+    caption: "gallery.lottie.spinner.cap",
 };
 const HEART: Anim = Anim {
     key: "heart",
     json: include_str!("../../assets/lottie/heart.json"),
-    title: "Пульс",
-    caption: "Безье · радиальный градиент",
+    title: "gallery.lottie.heart",
+    caption: "gallery.lottie.heart.cap",
 };
 const CHECK: Anim = Anim {
     key: "check",
     json: include_str!("../../assets/lottie/check.json"),
-    title: "Успех",
-    caption: "рисование обводки · repeater · маркер",
+    title: "gallery.lottie.check",
+    caption: "gallery.lottie.check.cap",
 };
 const EQUALIZER: Anim = Anim {
     key: "equalizer",
     json: include_str!("../../assets/lottie/equalizer.json"),
-    title: "Эквалайзер",
-    caption: "rect · repeater-отражение",
+    title: "gallery.lottie.equalizer",
+    caption: "gallery.lottie.equalizer.cap",
 };
 const ORBIT: Anim = Anim {
     key: "orbit",
     json: include_str!("../../assets/lottie/orbit.json"),
-    title: "Орбиты",
-    caption: "parenting · путь по кривой",
+    title: "gallery.lottie.orbit",
+    caption: "gallery.lottie.orbit.cap",
 };
 const MORPH: Anim = Anim {
     key: "morph",
     json: include_str!("../../assets/lottie/morph.json"),
-    title: "Морфинг",
-    caption: "ключи контура · round corners",
+    title: "gallery.lottie.morph",
+    caption: "gallery.lottie.morph.cap",
 };
 const WAVE: Anim = Anim {
     key: "wave",
     json: include_str!("../../assets/lottie/wave.json"),
-    title: "Волна",
-    caption: "маска слоя · бегущая волна",
+    title: "gallery.lottie.wave",
+    caption: "gallery.lottie.wave.cap",
 };
 const BELL: Anim = Anim {
     key: "bell",
     json: include_str!("../../assets/lottie/bell.json"),
-    title: "Уведомление",
-    caption: "anchor · затухание",
+    title: "gallery.lottie.bell",
+    caption: "gallery.lottie.bell.cap",
 };
 const DOTS: Anim = Anim {
     key: "dots",
     json: include_str!("../../assets/lottie/dots.json"),
-    title: "Точки",
-    caption: "squash & stretch · hold-ключи",
+    title: "gallery.lottie.dots",
+    caption: "gallery.lottie.dots.cap",
 };
 
 const GRID: [&Anim; 8] = [
@@ -190,10 +190,14 @@ fn build_lottie_grid() -> impl Widget {
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .child(move || {
             let on = playing.get();
-            Button::new(if on { "Пауза" } else { "Играть" })
-                .leading_icon(if on { "\u{E034}" } else { "\u{E037}" })
-                .class("secondary")
-                .on_click(move || playing.set(!playing.get_untracked()))
+            Button::new(&tr!(if on {
+                "gallery.lottie.pause"
+            } else {
+                "gallery.lottie.play"
+            }))
+            .leading_icon(if on { "\u{E034}" } else { "\u{E037}" })
+            .class("secondary")
+            .on_click(move || playing.set(!playing.get_untracked()))
         })
         .child(
             SegmentedButton::new(vec!["0.25×", "0.5×", "1×", "2×"])
@@ -205,13 +209,13 @@ fn build_lottie_grid() -> impl Widget {
                 .gap(8.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center)
                 .child(Toggle::new().on(false).on_change(move |v| reverse.set(v)))
-                .child(label("назад")),
+                .child(label(&tr!("gallery.lottie.reverse"))),
         )
         .child(
             Row::new()
                 .gap(8.0)
                 .cross_axis_alignment(CrossAxisAlignment::Center)
-                .child(label("размер"))
+                .child(label(&tr!("gallery.lottie.size")))
                 .child(
                     Slider::new()
                         .range(72.0, 168.0)
@@ -245,8 +249,8 @@ fn build_lottie_grid() -> impl Widget {
                                     )
                                     .class("lt-stage"),
                             )
-                            .child(Text::new(a.title).class("lt-card-title"))
-                            .child(Text::new(a.caption).class("lt-card-caption")),
+                            .child(Text::new(tr!(a.title)).class("lt-card-title"))
+                            .child(Text::new(tr!(a.caption)).class("lt-card-caption")),
                     )
                     .class("lt-card lt-card-grid"),
             );
@@ -257,8 +261,8 @@ fn build_lottie_grid() -> impl Widget {
     Column::new()
         .gap(14.0)
         .child(block_head(
-            "Lottie — собственный парсер и растеризатор",
-            "Анимации написаны вручную в JSON, цвета приходят из темы. Управление — общее для всей сетки.",
+            &tr!("gallery.lottie.grid"),
+            &tr!("gallery.lottie.grid.sub"),
         ))
         .child(controls)
         .child(grid)
@@ -294,9 +298,9 @@ fn build_scenario() -> impl Widget {
     let button = Row::new().child(move || {
         let s = state.get();
         let text = match s {
-            1 => "Отправка…",
-            2 => "Ещё раз",
-            _ => "Отправить",
+            1 => &tr!("gallery.lottie.sending"),
+            2 => &tr!("gallery.lottie.again"),
+            _ => &tr!("gallery.lottie.send"),
         };
         Button::new(text).on_click(move || {
             if state.get_untracked() != 1 {
@@ -308,10 +312,8 @@ fn build_scenario() -> impl Widget {
         .child(
             Column::new()
                 .gap(10.0)
-                .child(Text::new("Сценарий").class("lt-card-title"))
-                .child(label(
-                    "repeat(false) + on_complete, затем отрезок по маркеру «draw»",
-                ))
+                .child(Text::new(&tr!("gallery.lottie.scenario")).class("lt-card-title"))
+                .child(label(&tr!("gallery.lottie.scenario.sub")))
                 .child(stage)
                 .child(button)
                 .child(code(
@@ -330,10 +332,8 @@ fn build_scrub() -> impl Widget {
         .child(
             Column::new()
                 .gap(10.0)
-                .child(Text::new("Перемотка").class("lt-card-title"))
-                .child(label(
-                    "progress_signal: кадр по слайдеру, playing_signal: пуск/пауза",
-                ))
+                .child(Text::new(&tr!("gallery.lottie.scrub")).class("lt-card-title"))
+                .child(label(&tr!("gallery.lottie.scrub.sub")))
                 .child(
                     DecoratedBox::new()
                         .child(move || {
@@ -379,10 +379,8 @@ fn build_like() -> impl Widget {
         .child(
             Column::new()
                 .gap(10.0)
-                .child(Text::new("Lottie + частицы").class("lt-card-title"))
-                .child(label(
-                    "клик: сердце бьётся, вылетают сердечки (ParticleEmitter)",
-                ))
+                .child(Text::new(&tr!("gallery.lottie.like")).class("lt-card-title"))
+                .child(label(&tr!("gallery.lottie.like.sub")))
                 .child(move || {
                     let n = clicks.get();
                     DecoratedBox::new()
@@ -475,7 +473,7 @@ fn back_layer_card() -> impl Widget {
                         )
                         .class("lt-pstage"),
                 )
-                .child(Text::new("Позади содержимого").class("lt-card-title"))
+                .child(Text::new(&tr!("gallery.lottie.back")).class("lt-card-title"))
                 .child(Text::new("stars · layer back").class("lt-card-caption")),
         )
         .class("lt-card lt-card-grid")
@@ -483,21 +481,52 @@ fn back_layer_card() -> impl Widget {
 
 fn build_particles() -> impl Widget {
     let mut cards = Flex::new().wrap().gap(16.0);
+    let magic_cap = tr!("gallery.lottie.magic.cap");
     for (title, fx, snippet, content) in [
-        ("Магия", "lt-p-magic", "magic · 3 цвета темы", None),
-        ("Дождь", "lt-p-rain", "rain · var(--info)", None),
-        ("Пузыри", "lt-p-bubbles", "bubbles · wobble", None),
-        ("Угольки", "lt-p-embers", "embers · point 50% 92%", None),
-        ("Пыль в луче", "lt-p-dust", "dust · twinkle", None),
-        ("Портал", "lt-p-portal", "emitter: ring · glow", None),
         (
-            "Кисть",
+            "gallery.lottie.magic",
+            "lt-p-magic",
+            magic_cap.as_str(),
+            None,
+        ),
+        (
+            "gallery.lottie.rain",
+            "lt-p-rain",
+            "rain · var(--info)",
+            None,
+        ),
+        (
+            "gallery.lottie.bubbles",
+            "lt-p-bubbles",
+            "bubbles · wobble",
+            None,
+        ),
+        (
+            "gallery.lottie.embers",
+            "lt-p-embers",
+            "embers · point 50% 92%",
+            None,
+        ),
+        ("gallery.lottie.dust", "lt-p-dust", "dust · twinkle", None),
+        (
+            "gallery.lottie.portal",
+            "lt-p-portal",
+            "emitter: ring · glow",
+            None,
+        ),
+        (
+            "gallery.lottie.trail",
             "lt-p-trail",
             "emitter: pointer · hover-rate",
-            Some("проведите курсором"),
+            Some("gallery.lottie.trail.hint"),
         ),
     ] {
-        cards = cards.child(particle_card(title, fx, snippet, content));
+        cards = cards.child(particle_card(
+            &tr!(title),
+            fx,
+            snippet,
+            content.map(|k| tr!(k)).as_deref(),
+        ));
     }
     cards = cards.child(back_layer_card());
 
@@ -528,11 +557,11 @@ fn build_particles() -> impl Widget {
     Column::new()
         .gap(14.0)
         .child(block_head(
-            "ParticleEmitter — пресеты и MSS",
-            "Пресет задаёт поведение, MSS переопределяет любое поле: цвета — переменными темы.",
+            &tr!("gallery.lottie.emitter"),
+            &tr!("gallery.lottie.emitter.sub"),
         ))
         .child(cards)
-        .child(label("particle-shape: все формы"))
+        .child(label(&tr!("gallery.lottie.shapes")))
         .child(shapes)
         .child(code(
             ".lt-p-trail {\n    particle-emitter: pointer;   particle-hover-rate: 90;\n    particle-shape: glow;        particle-colors: \"var(--accent) var(--pink)\";\n}",
@@ -553,9 +582,7 @@ fn build_particle_system() -> impl Widget {
             Column::new()
                 .gap(10.0)
                 .child(Text::new("ParticleSystem").class("lt-card-title"))
-                .child(label(
-                    "простой оверлей: всплеск по burst_token, палитра темы",
-                ))
+                .child(label(&tr!("gallery.lottie.system.sub")))
                 .child(
                     DecoratedBox::new()
                         .child(move || {
@@ -582,17 +609,17 @@ fn build_particle_system() -> impl Widget {
                     Row::new()
                         .gap(8.0)
                         .child(
-                            Button::new("Конфетти")
+                            Button::new(&tr!("gallery.lottie.confetti"))
                                 .class("secondary")
                                 .on_click(move || fire(0)),
                         )
                         .child(
-                            Button::new("Искры")
+                            Button::new(&tr!("gallery.lottie.sparks"))
                                 .class("secondary")
                                 .on_click(move || fire(1)),
                         )
                         .child(
-                            Button::new("Салют")
+                            Button::new(&tr!("gallery.lottie.fireworks"))
                                 .class("secondary")
                                 .on_click(move || fire(2)),
                         ),
@@ -605,7 +632,7 @@ pub fn build_lottie_section() -> impl Widget {
     section_card(
         Column::new()
             .gap(26.0)
-            .child(section_title("Lottie и частицы"))
+            .child(section_title(&tr!("gallery.lottie.title")))
             .child(build_lottie_grid())
             .child(
                 Flex::new()
