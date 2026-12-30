@@ -159,6 +159,7 @@ impl AppHandler {
 
             if let Some(url) = self.config.font_url.clone() {
                 let pending_font = self.pending_font.clone();
+                let failed = self.font_failed.clone();
                 let window_clone = window.clone();
                 wasm_bindgen_futures::spawn_local(async move {
                     match super::super::input_mapping::fetch_bytes(&url).await {
@@ -168,15 +169,19 @@ impl AppHandler {
                         }
                         Err(e) => {
                             log::error!("Failed to fetch font from '{}': {:?}", url, e);
+                            failed.set(true);
+                            window_clone.request_redraw();
                         }
                     }
                 });
             } else {
                 log::warn!("No font_url set — text won't render on WASM. Use .with_font_url()");
+                self.font_failed.set(true);
             }
 
             if let Some(url) = self.config.emoji_font_url.clone() {
                 let pending_emoji = self.pending_emoji_font.clone();
+                let failed = self.emoji_font_failed.clone();
                 let window_clone = window.clone();
                 wasm_bindgen_futures::spawn_local(async move {
                     match super::super::input_mapping::fetch_bytes(&url).await {
@@ -186,6 +191,8 @@ impl AppHandler {
                         }
                         Err(e) => {
                             log::error!("Failed to fetch emoji font from '{}': {:?}", url, e);
+                            failed.set(true);
+                            window_clone.request_redraw();
                         }
                     }
                 });

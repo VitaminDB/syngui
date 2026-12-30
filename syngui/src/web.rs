@@ -144,6 +144,13 @@ pub(crate) mod imp {
         Ok((status, text.as_string().unwrap_or_default()))
     }
 
+    /// Интерфейс построен: событие `syngui-ready` на `window` — страница убирает свою заставку.
+    pub fn notify_ready() {
+        if let (Some(w), Ok(ev)) = (web_sys::window(), web_sys::Event::new("syngui-ready")) {
+            let _ = w.dispatch_event(&ev);
+        }
+    }
+
     pub async fn sleep_ms(ms: u32) {
         let promise = js_sys::Promise::new(&mut |resolve, _reject| {
             if let Some(w) = web_sys::window() {

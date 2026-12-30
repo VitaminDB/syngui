@@ -2127,6 +2127,8 @@ canvas синтетическими клавишами (`input::edit_diff`); `se
 - `web::fetch_json(method, url, headers: &[(&str, &str)], body: Option<String>) -> Result<(u16, String), String>`
   — `window.fetch`; тело без своего Content-Type уходит как `application/json`, `Accept: application/json`
   по умолчанию; любой HTTP-код — `Ok`, `Err` — сеть/CORS. `web::fetch_bytes(url) -> Result<Vec<u8>, String>`.
+- Событие `syngui-ready` на `window` — интерфейс построен (страница убирает заставку). Шрифт из
+  `with_font_url`/`with_emoji_font_url`, который не загрузился, запуск не держит: ошибка — в журнале.
 - `web::telegram` (`window.Telegram.WebApp` через `js_sys::Reflect`): `is_available()` (есть WebApp и
   непустой initData), `init_data()` — сырая строка для проверки подписи на сервере, `user_first_name()`,
   `user_id()`, `user_language_code()`, `color_scheme()`, `is_dark()`, `platform()`, `version()`,

@@ -466,15 +466,6 @@ impl AppHandler {
 
         #[cfg(target_arch = "wasm32")]
         if self.gpu.is_none() {
-            let has_pending = self.pending_gpu.borrow().is_some();
-            web_sys::console::log_1(
-                &format!(
-                    "[syngui] render: gpu=None, pending_gpu.is_some()={}, Rc strong_count={}",
-                    has_pending,
-                    std::rc::Rc::strong_count(&self.pending_gpu)
-                )
-                .into(),
-            );
             let gpu = self.pending_gpu.borrow_mut().take();
             if let Some(gpu) = gpu {
                 web_sys::console::log_1(&"[syngui] render: GPU ready, completing init".into());
@@ -543,8 +534,10 @@ impl AppHandler {
                     .font_atlas
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                let has_primary = atlas.has_font();
-                let has_emoji = atlas.has_emoji_font();
+                // Незагруженный шрифт (404, нет сети) не должен держать пустой экран:
+                // интерфейс строится без него.
+                let has_primary = atlas.has_font() || self.font_failed.get();
+                let has_emoji = atlas.has_emoji_font() || self.emoji_font_failed.get();
                 let emoji_configured = self.config.emoji_font_url.is_some();
                 has_primary && (!emoji_configured || has_emoji)
             };
@@ -586,6 +579,7 @@ impl AppHandler {
                         )
                         .into(),
                     );
+                    crate::web::imp::notify_ready();
                 }
             }
         }

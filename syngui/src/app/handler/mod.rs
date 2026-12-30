@@ -103,6 +103,10 @@ pub(super) struct AppHandler {
     #[cfg(target_arch = "wasm32")]
     pub(super) pending_font: Rc<RefCell<Option<Vec<u8>>>>,
     #[cfg(target_arch = "wasm32")]
+    pub(super) font_failed: Rc<std::cell::Cell<bool>>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) emoji_font_failed: Rc<std::cell::Cell<bool>>,
+    #[cfg(target_arch = "wasm32")]
     pub(super) pending_emoji_font: Rc<RefCell<Option<Vec<u8>>>>,
     #[cfg(target_arch = "wasm32")]
     pub(super) pending_fallback_fonts: Rc<RefCell<Vec<Vec<u8>>>>,
@@ -281,6 +285,10 @@ impl AppHandler {
             pending_gpu: Rc::new(RefCell::new(None)),
             #[cfg(target_arch = "wasm32")]
             pending_font: Rc::new(RefCell::new(None)),
+            #[cfg(target_arch = "wasm32")]
+            font_failed: Default::default(),
+            #[cfg(target_arch = "wasm32")]
+            emoji_font_failed: Default::default(),
             #[cfg(target_arch = "wasm32")]
             pending_emoji_font: Rc::new(RefCell::new(None)),
             #[cfg(target_arch = "wasm32")]

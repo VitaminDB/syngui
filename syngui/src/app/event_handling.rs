@@ -1104,10 +1104,6 @@ impl AppHandler {
             }
 
             winit::event::WindowEvent::RedrawRequested => {
-                #[cfg(target_arch = "wasm32")]
-                web_sys::console::log_1(
-                    &format!("[syngui] RedrawRequested, gpu={}", self.gpu.is_some()).into(),
-                );
                 self.render();
             }
 
