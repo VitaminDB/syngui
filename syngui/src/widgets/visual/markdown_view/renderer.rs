@@ -1894,9 +1894,9 @@ fn measure_block(
         MdBlock::Heading { level, inlines, .. } => {
             let idx = (*level as usize).saturating_sub(1).min(5);
             let font_size = style.heading_sizes[idx];
-            let content_w =
-                measure_inlines_wrapped_height(inlines, font_size, max_width, style, tm);
-            let mut h = style.heading_spacing_above + content_w;
+            let content_h =
+                measure_inlines_wrapped_height_bold(inlines, font_size, true, max_width, style, tm);
+            let mut h = style.heading_spacing_above + content_h;
             if *level <= 2 {
                 h += 4.0 + 1.0 + 4.0;
             }
@@ -1928,7 +1928,7 @@ fn measure_block(
                 if i > 0 {
                     h += 4.0;
                 }
-                h += measure_blocks(&item.blocks, style, inner_w, tm, images);
+                h += measure_list_item_blocks(&item.blocks, style, inner_w, tm, images);
             }
             h
         }
@@ -1939,18 +1939,24 @@ fn measure_block(
                 if i > 0 {
                     h += 4.0;
                 }
-                h += measure_blocks(&item.blocks, style, inner_w, tm, images);
+                h += measure_list_item_blocks(&item.blocks, style, inner_w, tm, images);
             }
             h
         }
         MdBlock::TaskList { items } => {
-            let line_h = style.text_size * style.line_height;
+            let inner_w = (max_width - (style.checkbox_size + 8.0)).max(1.0);
             let mut h = 0.0f32;
-            for (i, _) in items.iter().enumerate() {
+            for (i, item) in items.iter().enumerate() {
                 if i > 0 {
                     h += 6.0;
                 }
-                h += line_h;
+                h += measure_inlines_wrapped_height(
+                    &item.inlines,
+                    style.text_size,
+                    inner_w,
+                    style,
+                    tm,
+                );
             }
             h
         }
@@ -2001,6 +2007,23 @@ fn measure_paragraph_with_images(
     h
 }
 
+fn measure_list_item_blocks(
+    blocks: &[MdBlock],
+    style: &MdStyle,
+    max_width: f32,
+    tm: Option<&dyn TextMeasure>,
+    images: Option<&dyn MdImageProbe>,
+) -> f32 {
+    let mut y = 0.0f32;
+    for (i, block) in blocks.iter().enumerate() {
+        if i > 0 {
+            y += style.block_spacing * 0.5;
+        }
+        y += measure_block(block, style, max_width, tm, images);
+    }
+    y
+}
+
 fn measure_inlines_wrapped_height(
     inlines: &[MdInline],
     font_size: f32,
@@ -2008,33 +2031,48 @@ fn measure_inlines_wrapped_height(
     style: &MdStyle,
     tm: Option<&dyn TextMeasure>,
 ) -> f32 {
-    let line_h = font_size * style.line_height;
-    if max_width <= 0.0 {
-        return line_h;
-    }
-    let num_lines = simulate_wrap_lines(inlines, font_size, max_width, style, tm);
-    (num_lines as f32) * line_h
+    measure_inlines_wrapped_height_bold(inlines, font_size, false, max_width, style, tm)
 }
 
-fn simulate_wrap_lines(
+fn measure_inlines_wrapped_height_bold(
     inlines: &[MdInline],
     font_size: f32,
+    bold: bool,
     max_width: f32,
-    md_style: &MdStyle,
+    style: &MdStyle,
     tm: Option<&dyn TextMeasure>,
-) -> u32 {
+) -> f32 {
     let root = InlineStyle {
-        color: md_style.text_color,
+        color: style.text_color,
         font_size,
-        bold: false,
+        bold,
         italic: false,
         strikethrough: false,
         link: false,
         link_url: None,
     };
     let mut flat: Vec<FlatSpan> = Vec::new();
-    flatten_recursive(inlines, &root, md_style, &mut flat);
+    flatten_recursive(inlines, &root, style, &mut flat);
+    if flat.is_empty() {
+        return style.text_size * style.line_height;
+    }
+    let line_h = flat
+        .iter()
+        .map(|s| s.font_size)
+        .fold(style.text_size, f32::max)
+        * style.line_height;
+    if max_width <= 0.0 {
+        return line_h;
+    }
+    let num_lines = simulate_wrap_flat_lines(&flat, max_width, tm);
+    (num_lines as f32) * line_h
+}
 
+fn simulate_wrap_flat_lines(
+    flat: &[FlatSpan],
+    max_width: f32,
+    tm: Option<&dyn TextMeasure>,
+) -> u32 {
     let measure_text = |text: &str, span_fs: f32, bold: bool| -> f32 {
         match tm {
             Some(tm) if bold => {
@@ -2048,7 +2086,7 @@ fn simulate_wrap_lines(
     let mut x = 0.0f32;
     let mut lines = 1u32;
 
-    for span in &flat {
+    for span in flat {
         if span.text == "\n" {
             lines += 1;
             x = 0.0;

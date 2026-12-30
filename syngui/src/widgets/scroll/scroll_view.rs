@@ -14,7 +14,10 @@ use std::time::Duration;
 
 const FRICTION: f32 = 0.98;
 const MIN_VELOCITY: f32 = 0.3;
+const MAX_VELOCITY: f32 = 4500.0;
 const VELOCITY_SCALE: f32 = 25.0;
+const MAX_FRAME_DT: f32 = 0.1;
+const TOUCH_PAUSE_MS: u128 = 120;
 /// Сдвиг пальца, после которого у жеста появляется ось. Меньше — случайное
 /// дрожание при касании решало бы направление.
 const TOUCH_AXIS_SLOP: f32 = 6.0;
@@ -256,6 +259,7 @@ impl Widget for ScrollView {
             touch_drag_start: None,
             touch_id: None,
             touch_axis: TouchAxis::Undecided,
+            last_touch_move_at: None,
         })
     }
 
@@ -339,6 +343,7 @@ pub struct ScrollViewElement {
     touch_drag_start: Option<Point>,
     touch_id: Option<u64>,
     touch_axis: TouchAxis,
+    last_touch_move_at: Option<web_time::Instant>,
 }
 
 impl ScrollViewElement {
@@ -368,13 +373,13 @@ impl ScrollViewElement {
         )
     }
 
-    /// Начало (или подхват) тач-жеста: дальше ось решается первым сдвигом.
     fn begin_touch(&mut self, id: u64, position: Point) {
         self.touch_drag_start = Some(position);
         self.touch_id = Some(id);
         self.touch_axis = TouchAxis::Undecided;
         self.velocity = Point::zero();
         self.is_coasting = false;
+        self.last_touch_move_at = None;
     }
 
     /// Есть ли куда двигать содержимое пальцем — хоть по одной оси.
@@ -922,7 +927,10 @@ impl Element for ScrollViewElement {
                 result
             }
 
-            Event::MouseDown { button, position } if *button == MouseButton::Left => {
+            Event::MouseDown { button, position }
+                if *button == MouseButton::Left
+                    && !crate::input::touch::is_synthesized_mouse() =>
+            {
                 if self.show_vertical_thumb() && self.vertical_track_hit_rect().contains(*position)
                 {
                     // Нажатие на полосе мимо ползунка переносит его под
@@ -1052,15 +1060,18 @@ impl Element for ScrollViewElement {
                 if !self.bounds.contains(*position) || !self.touch_scrollable() {
                     return EventResult::Ignored;
                 }
+                if self.touch_id.is_some() && self.touch_id != Some(*id) {
+                    return EventResult::Ignored;
+                }
                 self.begin_touch(*id, *position);
                 EventResult::Handled
             }
 
             Event::TouchMove { id, position } => {
+                if self.touch_id.is_some() && self.touch_id != Some(*id) {
+                    return EventResult::Ignored;
+                }
                 if self.touch_id != Some(*id) {
-                    // Жест мог начаться во вложенной ленте, которая по этой
-                    // оси не двигается и отдала его наружу — подхватываем на
-                    // лету, с текущей точки, чтобы содержимое не прыгнуло.
                     if !self.bounds.contains(*position) || !self.touch_scrollable() {
                         return EventResult::Ignored;
                     }
@@ -1111,21 +1122,22 @@ impl Element for ScrollViewElement {
                     };
                 }
 
-                // По обеим осям сразу двигается только `Both`: там жест
-                // свободный, и запирать его в одну ось незачем.
                 let free = matches!(self.direction, ScrollDirection::Both);
                 if self.can_scroll_y() && (free || self.touch_axis == TouchAxis::Y) {
                     self.scroll_offset.y =
                         (self.scroll_offset.y + dy).clamp(0.0, self.max_scroll_y());
-                    self.velocity.y = self.velocity.y * 0.7 + dy * VELOCITY_SCALE * 0.3;
+                    self.velocity.y = (self.velocity.y * 0.7 + dy * VELOCITY_SCALE * 0.3)
+                        .clamp(-MAX_VELOCITY, MAX_VELOCITY);
                 }
                 if self.can_scroll_x() && (free || self.touch_axis == TouchAxis::X) {
                     self.scroll_offset.x =
                         (self.scroll_offset.x + dx).clamp(0.0, self.max_scroll_x());
-                    self.velocity.x = self.velocity.x * 0.7 + dx * VELOCITY_SCALE * 0.3;
+                    self.velocity.x = (self.velocity.x * 0.7 + dx * VELOCITY_SCALE * 0.3)
+                        .clamp(-MAX_VELOCITY, MAX_VELOCITY);
                 }
 
                 self.touch_drag_start = Some(*position);
+                self.last_touch_move_at = Some(web_time::Instant::now());
                 self.refresh_stick();
                 self.flash_scrollbar();
                 ctx.request_paint();
@@ -1137,16 +1149,23 @@ impl Element for ScrollViewElement {
                     return EventResult::Ignored;
                 }
                 let foreign = self.touch_axis == TouchAxis::Foreign;
+                let paused = self
+                    .last_touch_move_at
+                    .is_some_and(|t| t.elapsed().as_millis() > TOUCH_PAUSE_MS);
                 self.touch_drag_start = None;
                 self.touch_id = None;
                 self.touch_axis = TouchAxis::Undecided;
+                self.last_touch_move_at = None;
 
                 if foreign {
-                    // Жест отдан по чужой оси — отпускание тоже чужое: его
-                    // ждёт подхвативший (внешняя лента, карусель).
                     return EventResult::Ignored;
                 }
-                if self.velocity.y.abs() > MIN_VELOCITY || self.velocity.x.abs() > MIN_VELOCITY {
+                if paused {
+                    self.velocity = Point::zero();
+                    self.is_coasting = false;
+                } else if self.velocity.y.abs() > MIN_VELOCITY
+                    || self.velocity.x.abs() > MIN_VELOCITY
+                {
                     self.coast_friction = FRICTION;
                     self.is_coasting = true;
                 }
@@ -1158,9 +1177,8 @@ impl Element for ScrollViewElement {
     }
 
     fn animate(&mut self, dt: Duration) -> bool {
-        // анимации выключены глобально — переход за один кадр
         let dt = crate::animation::effective_dt(dt);
-        let dt_secs = dt.as_secs_f32();
+        let dt_secs = dt.as_secs_f32().min(MAX_FRAME_DT);
         let mut needs_repaint = false;
 
         if let Some(target) = self.glide_to {

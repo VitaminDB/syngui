@@ -142,3 +142,59 @@ fn markdown_in_scrolled_virtual_list_is_painted() {
         "видимое сообщение в прокрученном VirtualList не нарисовано; текст: {texts:?}"
     );
 }
+
+#[test]
+fn multiline_task_list_does_not_jump_when_scrolled_past_cull_boundary() {
+    let long_item = "Очень длинный пункт плана с подробным описанием архитектуры и критериев приёмки, который на узком экране телефона гарантированно переносится на много строк подряд.";
+    let mut md = String::from("## Длинный заголовок раздела который тоже переносится на несколько строк на узком экране\n\n");
+    for i in 0..8 {
+        md.push_str(&format!("- [ ] Задача {i}: {long_item} {long_item}\n"));
+    }
+    md.push_str("\n- Внешний пункт списка\n  - Вложенный пункт A\n  - Вложенный пункт B\n\n");
+    md.push_str("1. Первый нумерованный пункт\n   - Подпункт один\n   - Подпункт два\n2. Второй нумерованный пункт\n\n");
+    md.push_str(&format!("## Финальный маркер {NEEDLE}\n\nТекст после списка.\n"));
+
+    let handle = ScrollHandle::new();
+    let sv = ScrollView::new()
+        .vertical()
+        .handle(handle.clone())
+        .child(MarkdownView::new(md));
+    let mut h = TestHarness::new(Box::new(DecoratedBox::new().child(sv)));
+    let engine = h.apply_mss("");
+    h.apply_styles(&engine);
+    h.layout(360.0, 600.0);
+
+    let find_needle_y = |h: &mut TestHarness| -> Option<f32> {
+        for cmd in h.paint().commands() {
+            if let DrawCommand::Text { text, rect, .. } = cmd {
+                if text.contains(NEEDLE) {
+                    return Some(rect.origin.y);
+                }
+            }
+        }
+        None
+    };
+
+    let mut prev_doc_y = None::<f32>;
+    let mut seen = 0usize;
+    for step in 0..220 {
+        let wheel = Event::MouseWheel {
+            delta: -40.0,
+            delta_x: 0.0,
+            position: Point::new(180.0, 300.0),
+        };
+        let _ = h.send_event(&wheel);
+        h.layout(360.0, 600.0);
+        if let Some(doc_y) = find_needle_y(&mut h) {
+            if let Some(prev) = prev_doc_y {
+                assert!(
+                    (doc_y - prev).abs() < 1.5,
+                    "рывок позиции маркера на шаге {step}: prev_doc_y={prev} doc_y={doc_y}"
+                );
+            }
+            prev_doc_y = Some(doc_y);
+            seen += 1;
+        }
+    }
+    assert!(seen >= 5, "маркер должен быть виден на нескольких шагах скролла, seen={seen}");
+}
