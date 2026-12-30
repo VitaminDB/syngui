@@ -250,7 +250,9 @@ fn build_popup_demo() -> impl Widget {
                 .child(ToolButton::new(mi::SETTINGS).class("motion-bar-btn")),
         )
         .class("motion-bar");
-    let card = Presence::signal(open, || {
+    // Растёт сама карточка: Presence внутри неё схлопывает содержимое, поэтому
+    // скругление снизу и «ушки» у панели видны на каждом кадре.
+    let menu = Presence::signal(open, || {
         Box::new(
             DecoratedBox::new()
                 .child(
@@ -262,27 +264,30 @@ fn build_popup_demo() -> impl Widget {
                         .child(menu_row(mi::SETTINGS, "Параметры"))
                         .child(menu_row(mi::POWER, "Завершение работы")),
                 )
-                .class("motion-popup popup-flow-top")
+                .class("motion-popup-body")
                 .style("width", 260.0_f32),
         )
     })
-    .enter(Motion::fade().slide(0.0, -8.0))
-    .exit(Motion::fade().slide(0.0, -6.0))
+    .enter(Motion::none())
+    .exit(Motion::none())
     .collapse(AnimationAxis::Height)
-    .origin(TransformOrigin::Custom(0.5, 0.0))
     .duration_ms(280)
     .easing(Easing::EMPHASIZED_DECELERATE)
     .initial(false);
+    let card = DecoratedBox::new()
+        .clip(true)
+        .child(menu)
+        .class("motion-popup popup-flow-top");
     demo(
         "Карточка из панели",
-        "Presence с collapse(Height): карточка раскрывается от края панели и складывается обратно; flow-edge: top в MSS делает её углы у панели вогнутыми — карточка перетекает в панель.",
+        "Карточка вырастает из панели и втягивается обратно: Presence с collapse(Height) внутри неё меняет высоту, а flow-edge: top в MSS делает углы у панели вогнутыми. Фон у них общий — получается одна фигура.",
         Column::new()
             .gap(0.0)
             .cross_axis_alignment(CrossAxisAlignment::Start)
             .child(bar)
             .child(Row::new().child(card).style("padding-left", 16.0_f32))
             .child(
-                code(".motion-popup.popup-flow-top { flow-edge: top; flow-radius: 14px; border-top-left-radius: 0; … }\nPresence::signal(open, || card()).collapse(AnimationAxis::Height)")
+                code(".motion-popup.popup-flow-top { flow-edge: top; flow-radius: 14px; border-top-left-radius: 0; … }\nDecoratedBox::new().clip(true).child(Presence::signal(open, || menu()).collapse(AnimationAxis::Height))")
                     .style("margin-top", 12.0_f32),
             ),
     )

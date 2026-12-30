@@ -929,6 +929,8 @@ Easing: `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`,
 `transition: size 320ms spring(420, 40)` на `AnimatedSize`/`AnimatedSwitcher` — кривая
 и длительность размера из темы. `flow-edge: top|right|bottom|left`, `flow-radius`,
 `flow-color` — вогнутые скругления снаружи края: карточка перетекает в панель.
+Для слияния фон карточки и панели должен быть один (`flow-color` не задавать); радиус «ушек» не больше размера карточки
+поперёк края, поэтому карточка, растущая из панели (`DecoratedBox.clip(true)` с `Presence…collapse` внутри), слита с ней на каждом кадре.
 
 Анимируются: цвета, `opacity`, размеры/отступы, `box-shadow`, `glow`,
 `noise`, `vignette`, `filter`.

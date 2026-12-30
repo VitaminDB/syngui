@@ -47,23 +47,24 @@
     width: 560px;
 }
 .motion-bar-text { color: var(--header-text); font-size: 13px; }
-.motion-bar-btn { color: var(--header-text); }
+.motion-bar-btn { color: var(--header-text); &:hover { background: var(--header-fill); color: var(--header-text); } }
+/* Карточка — та же поверхность, что и панель: общий фон без рамки, поэтому
+ * «ушки» flow-edge (красятся фоном карточки) сливают их в одну фигуру. */
 .motion-popup {
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
+    background: var(--header-bg);
     border-radius: 14px;
-    padding: 14px;
     box-shadow: 0 12px 32px var(--shadow-color);
 }
+.motion-popup-body { padding: 14px; }
 .motion-popup.popup-flow-top {
     border-top-left-radius: 0px; border-top-right-radius: 0px;
-    border-top-width: 0px;
-    flow-edge: top; flow-radius: 14px; flow-color: var(--header-bg);
+    flow-edge: top; flow-radius: 14px;
 }
+.motion-popup .motion-stat-value { color: var(--header-text); }
 .motion-menu-row { padding: 6px 8px; border-radius: 8px; transition: background-color 120ms ease-out; }
-.motion-menu-row:hover { background: var(--section-hover); }
-.motion-menu-icon { icon-size: 20px; icon-color: var(--accent); }
-.motion-menu-text { color: var(--text); font-size: 13px; }
+.motion-menu-row:hover { background: var(--header-fill); }
+.motion-menu-icon { icon-size: 20px; icon-color: var(--header-text); }
+.motion-menu-text { color: var(--header-text); font-size: 13px; }
 
 /* Уведомления */
 .motion-notes-area { min-height: 120px; }

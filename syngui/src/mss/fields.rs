@@ -1349,6 +1349,14 @@ impl MssFields {
         let (Some(edge), Some(r)) = (self.flow_edge, self.flow_radius) else {
             return;
         };
+        // «Ушки» не выше самой карточки: у растущей из панели они
+        // вытягиваются вместе с ней, а у схлопнутой их нет.
+        let depth = if edge == 0 || edge == 2 {
+            bounds.size.height
+        } else {
+            bounds.size.width
+        };
+        let r = r.min(depth);
         if r <= 0.5 {
             return;
         }
@@ -1378,6 +1386,19 @@ impl MssFields {
             }
             pts
         };
+        // Одноцветные непрозрачные поверхности: полоска поверх стыка, иначе на
+        // дробной координате между ними просвечивает волосяная линия.
+        if self.flow_color.is_none() && color.a >= 0.999 {
+            use crate::core::{Point, Rect, Size};
+            let (w, h) = (bounds.size.width, bounds.size.height);
+            let seam = match edge {
+                0 => Rect::new(Point::new(x0, y0 - 1.0), Size::new(w, 2.0)),
+                1 => Rect::new(Point::new(x1 - 1.0, y0), Size::new(2.0, h)),
+                2 => Rect::new(Point::new(x0, y1 - 1.0), Size::new(w, 2.0)),
+                _ => Rect::new(Point::new(x0 - 1.0, y0), Size::new(2.0, h)),
+            };
+            list.push_rect(seam, color, [0.0; 4]);
+        }
         let ears = match edge {
             0 => [
                 ear((x0, y0), (-1.0, 0.0), (0.0, 1.0)),

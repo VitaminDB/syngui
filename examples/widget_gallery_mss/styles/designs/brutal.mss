@@ -156,3 +156,6 @@ Calendar, ListView, TabView, Dialog, FloatingWindow, PopupMenu, TableView, TreeV
 Calendar, DatePicker { --cal-radius: 0px; --cal-day-shape: square; --cal-panel-border: var(--ink); }
 Divider { background: var(--ink); height: 3px; }
 Badge { border-radius: 0px; border: 2px solid var(--ink); }
+
+/* Карточка из панели: --header-fill здесь совпадает с цветом текста */
+.motion-bar-btn:hover, .motion-menu-row:hover { background: rgba(128, 128, 128, 0.4); color: var(--header-text); }

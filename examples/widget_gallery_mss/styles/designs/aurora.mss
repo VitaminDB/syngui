@@ -184,3 +184,6 @@ Calendar, ListView, TabView, Dialog, FloatingWindow, PopupMenu, TableView, TreeV
 }
 TabBar { background: transparent; }
 Divider { background: var(--glass-border); }
+
+/* Карточка из панели: на стекле --header-bg не виден, поверхность — сиреневая */
+.motion-bar, .motion-popup { background: var(--bg-elevated); }
