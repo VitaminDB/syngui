@@ -31,7 +31,7 @@
 use std::any::Any;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use crate::core::{Color, Point, Rect, Size, Transform};
 use crate::input::{DragData, Event, EventResult, Key, Modifiers, MouseButton, VelocityTracker};

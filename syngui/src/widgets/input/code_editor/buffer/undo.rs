@@ -1,6 +1,6 @@
 use super::edit::{EditKind, InverseEdit};
 use crate::widgets::input::code_editor::input::Cursors;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 const IDLE_THRESHOLD: Duration = Duration::from_millis(800);
 

@@ -10,7 +10,7 @@ use crate::widget::selection::TextSelectionState;
 use crate::widget::{DirtyFlags, ElementId, EventContext, UpdateContext};
 use std::any::Any;
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 const DEFAULT_FONT_SIZE: f32 = 16.0;
 /// Цвет подсветки выделения в [`Text`] по умолчанию — к нему возвращает

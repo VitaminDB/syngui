@@ -6,7 +6,7 @@ use crate::engine3d::geometry::mesh::{Mesh3D, Vertex3D};
 use crate::engine3d::math::{Vec2, Vec3};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use web_time::Instant;
 
 #[derive(Clone, Copy, Debug)]
 pub struct DecimateOptions {

@@ -446,6 +446,9 @@ web-sys = { version = "0.3", features = [
     "Document",
     "HtmlElement",
     "HtmlCanvasElement",
+    # syngui::web::query_param.
+    "Location",
+    "UrlSearchParams",
     "Response",
     # syngui::web::fetch_json: запрос с методом, заголовками и телом.
     "Headers",

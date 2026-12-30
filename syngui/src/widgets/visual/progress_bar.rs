@@ -361,8 +361,8 @@ mod strip_tests {
 /// Фаза бегущей полосы (-0.3…1.0, период 2.6 с) по общим часам процесса: у всех неопределённых полос одна, и
 /// пересоздание элемента её не сбрасывает.
 fn clock_offset() -> f32 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() * 0.5;
+    static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
+    let t = START.get_or_init(web_time::Instant::now).elapsed().as_secs_f32() * 0.5;
     t.rem_euclid(1.3) - 0.3
 }
 

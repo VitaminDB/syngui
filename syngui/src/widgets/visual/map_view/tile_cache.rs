@@ -38,7 +38,7 @@ struct DiskInner {
     /// Когда индекс последний раз записан на диск: пишется не реже раза в несколько секунд, а не только при
     /// удалении кэша — общий кэш живёт до конца процесса, и без этого индекс (а с ним и вытеснение старых
     /// плиток) отставал от файлов.
-    saved_at: Mutex<std::time::Instant>,
+    saved_at: Mutex<web_time::Instant>,
 }
 
 struct MemoryInner {
@@ -80,9 +80,9 @@ impl TileCache {
                 dirty: AtomicBool::new(false),
                 // первая же новая плитка записывает индекс
                 saved_at: Mutex::new(
-                    std::time::Instant::now()
+                    web_time::Instant::now()
                         .checked_sub(std::time::Duration::from_secs(60))
-                        .unwrap_or_else(std::time::Instant::now),
+                        .unwrap_or_else(web_time::Instant::now),
                 ),
             })),
             max_tiles: 1000,
@@ -441,7 +441,7 @@ fn disk_put(
             if at.elapsed() >= std::time::Duration::from_secs(5) {
                 TileCache::save_index_to_disk(&inner.path, &idx);
                 inner.dirty.store(false, Ordering::Relaxed);
-                *at = std::time::Instant::now();
+                *at = web_time::Instant::now();
             }
         }
     }

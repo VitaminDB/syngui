@@ -136,7 +136,7 @@ pub fn into_pcm16_bytes(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, Au
 mod tests {
     use super::*;
     use std::env::temp_dir;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use web_time::{SystemTime, UNIX_EPOCH};
 
     fn unique_path(prefix: &str) -> PathBuf {
         let nanos = SystemTime::now()

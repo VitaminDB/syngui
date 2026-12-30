@@ -7,7 +7,7 @@
 //! окна по ней было бы сюрпризом. На Android необработанный «назад» закрывает приложение сразу (система).
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use crate::core::{Color, Point, Rect, Size};
 use crate::render::DisplayList;

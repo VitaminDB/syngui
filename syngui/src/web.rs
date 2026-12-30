@@ -92,6 +92,21 @@ pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Параметр адреса страницы: `?page=buttons` → `query_param("page") == Some("buttons")`.
+/// Не на wasm — `None`.
+pub fn query_param(name: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let search = web_sys::window()?.location().search().ok()?;
+        web_sys::UrlSearchParams::new_with_str(&search).ok()?.get(name)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = name;
+        None
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod imp {
     use wasm_bindgen::{JsCast, JsValue};

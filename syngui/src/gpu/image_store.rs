@@ -1652,7 +1652,7 @@ mod tests {
         let mut first = ImageStore::new();
         let (h, state) = first.request(&src);
         assert_eq!(state, ImageLoadState::Loading);
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while first.state_of(h) != Some(ImageLoadState::Ready) && t.elapsed().as_secs() < 10 {
             std::thread::sleep(std::time::Duration::from_millis(5));
             first.poll_bg();
@@ -1699,7 +1699,7 @@ mod tests {
             key: "gif".into(),
             data: Arc::new(bytes),
         });
-        let t = std::time::Instant::now();
+        let t = web_time::Instant::now();
         while store.state_of(h) != Some(ImageLoadState::Ready) && t.elapsed().as_secs() < 10 {
             std::thread::sleep(std::time::Duration::from_millis(5));
             store.poll_bg();

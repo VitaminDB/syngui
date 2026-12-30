@@ -47,7 +47,7 @@
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use crate::audio::{AudioBuffer, AudioPlayer};
 use crate::core::sync::Mutex;

@@ -18,7 +18,7 @@ use crate::widget::{
     DirtyFlags, Element, ElementId, ElementTree, StyledElement, UpdateContext, Widget,
 };
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 #[path = "element_lsp.rs"]
 mod lsp_ui;

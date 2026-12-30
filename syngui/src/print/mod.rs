@@ -793,7 +793,7 @@ pub fn print(doc: &dyn PrintDocument, s: &PrintSettings, progress: &dyn Fn(usize
         return Ok(PrintOutcome::Saved(path));
     }
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let tmp = dir.join(format!("syngui-print-{}-{}.pdf", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+    let tmp = dir.join(format!("syngui-print-{}-{}.pdf", std::process::id(), web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
     let n = write_pdf(doc, s, &tmp, progress)?;
     let r = cups::submit(&s.printer, &tmp, &doc.title(), s.copies, &lp_options(s));
     let _ = std::fs::remove_file(&tmp);

@@ -275,7 +275,7 @@ pub struct FontAtlas {
     /// мог быть недоступен в момент создания атласа — иначе весь текст
     /// окна так и остался бы пустым до перезапуска).
     #[cfg(not(target_arch = "wasm32"))]
-    font_retry_at: Option<std::time::Instant>,
+    font_retry_at: Option<web_time::Instant>,
     /// Пауза до следующего поиска: 2 с, удваивается до минуты.
     #[cfg(not(target_arch = "wasm32"))]
     font_retry_delay: std::time::Duration,
@@ -551,7 +551,7 @@ impl FontAtlas {
     /// закэшироваться без него, включая не найденные тогда семейства.
     #[cfg(not(target_arch = "wasm32"))]
     fn retry_missing_font(&mut self) {
-        use std::time::{Duration, Instant};
+        use web_time::{Duration, Instant};
         if self.has_face(FONT_REGULAR) {
             return;
         }

@@ -381,7 +381,9 @@ pub fn run_app() {
     let initial_mss = theme_data::find_design(&design).full_mss(dark);
     let theme_mss = use_signal(initial_mss.clone());
     let window = use_signal(WindowState::default());
-    init_i18n(None);
+    // В браузере: index.html?page=buttons&lang=ru
+    let page = syngui::web::query_param("page");
+    init_i18n(syngui::web::query_param("lang").as_deref());
 
     App::new()
         .title("SYNGUI Widget Gallery")
@@ -404,7 +406,7 @@ pub fn run_app() {
         .with_window_state(window)
         .with_debug_overlay(false)
         .run(move |_ctx| {
-            let ctx = make_ctx(theme_mss, None, &design, dark);
+            let ctx = make_ctx(theme_mss, page.as_deref(), &design, dark);
             provide_context(GalleryCtx { window, ..ctx });
             Box::new(DecoratedBox::new().class("grow").child(move || {
                 syngui::i18n::subscribe();

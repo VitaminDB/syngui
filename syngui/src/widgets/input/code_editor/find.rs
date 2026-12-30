@@ -146,7 +146,7 @@ mod tests {
             text.push('z');
         }
         let mut f = FindState::new();
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         f.update_query(&text, "needle".to_string());
         let elapsed = start.elapsed();
         assert_eq!(f.count(), 5, "expected 5 needle matches");

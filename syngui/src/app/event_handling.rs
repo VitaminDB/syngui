@@ -63,7 +63,7 @@ impl winit::application::ApplicationHandler<SynGuiUserEvent> for AppHandler {
         {
             self.android_suspended = true;
             _event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
-                std::time::Instant::now() + std::time::Duration::from_millis(1000),
+                web_time::Instant::now() + std::time::Duration::from_millis(1000),
             ));
         }
     }
@@ -176,7 +176,7 @@ impl winit::application::ApplicationHandler<SynGuiUserEvent> for AppHandler {
         match self.wakeup_after.take() {
             Some(delay) => {
                 event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
-                    std::time::Instant::now() + delay,
+                    web_time::Instant::now() + delay,
                 ));
             }
             None => {
@@ -187,7 +187,7 @@ impl winit::application::ApplicationHandler<SynGuiUserEvent> for AppHandler {
         #[cfg(target_os = "android")]
         if self.android_suspended {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
-                std::time::Instant::now() + std::time::Duration::from_millis(1000),
+                web_time::Instant::now() + std::time::Duration::from_millis(1000),
             ));
         }
     }

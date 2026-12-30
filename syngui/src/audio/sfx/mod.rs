@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 
