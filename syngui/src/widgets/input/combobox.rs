@@ -263,11 +263,12 @@ impl Element for ComboboxElement {
             border
         };
 
+        let (radii, border_w) = self.mss.field_frame(self.bounds, self.focused);
         list.push_rect_bordered(
             self.bounds,
             bg,
-            [8.0; 4],
-            Border::new(if self.focused { 2.0 } else { 1.0 }, border_color),
+            radii,
+            Border::new(border_w, border_color),
         );
 
         let text_rect = Rect::new(
@@ -348,7 +349,7 @@ impl Element for ComboboxElement {
             let popup_muted = popup_fg.with_alpha(0.5);
 
             list.begin_overlay();
-            let menu_radius: f32 = 8.0;
+            let menu_radius: f32 = radii[2].min(8.0);
             let menu_bw: f32 = 1.0;
             list.push_shadow(
                 dd,

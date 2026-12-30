@@ -183,6 +183,7 @@ pub struct AppBuilder {
     pub(super) font_url: Option<String>,
     pub(super) emoji_font_url: Option<String>,
     pub(super) fallback_font_urls: Vec<String>,
+    pub(super) bold_font_url: Option<String>,
     pub(super) additional_stylesheets: Vec<StyleSheet>,
     pub(super) gpu_backend: GpuBackend,
     pub(super) gpu_power: GpuPowerPreference,
@@ -270,6 +271,7 @@ impl AppBuilder {
             font_url: None,
             emoji_font_url: None,
             fallback_font_urls: Vec::new(),
+            bold_font_url: None,
             font_family: None,
             icon_font_data: None,
             font_awesome: false,
@@ -586,6 +588,14 @@ impl AppBuilder {
 
     pub fn with_font_url(mut self, url: impl Into<String>) -> Self {
         self.font_url = Some(url.into());
+        self
+    }
+
+    /// wasm: жирное начертание основного шрифта (`font-weight: 600` и выше, а также
+    /// жирные буквы, которых нет в семействах приложения). Без него жирный текст
+    /// рисуется обычным. Загрузка не задерживает первый кадр.
+    pub fn with_bold_font_url(mut self, url: impl Into<String>) -> Self {
+        self.bold_font_url = Some(url.into());
         self
     }
 

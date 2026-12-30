@@ -1,5 +1,6 @@
 /* === 3D, частицы, «рыбий глаз» === */
 
+.td-tiles { padding-bottom: 64px; }
 .td-tile {
     width: 130px;
     height: 130px;

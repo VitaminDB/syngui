@@ -616,13 +616,13 @@ impl Element for ColorPickerElement {
             let v_pad = if h < 32.0 { 4.0 } else { 8.0 };
             let swatch_size = (h - 2.0 * v_pad).max(0.0);
             let h_pad = v_pad;
-            let radius = if h < 32.0 { 6.0 } else { 8.0 };
 
+            let (radii, border_w) = self.mss.field_frame(self.bounds, self.is_open);
             list.push_rect_bordered(
                 self.bounds,
                 bg_color,
-                [radius; 4],
-                Border::new(if self.is_open { 2.0 } else { 1.0 }, border_color),
+                radii,
+                Border::new(border_w, border_color),
             );
 
             let swatch_rect = Rect::new(

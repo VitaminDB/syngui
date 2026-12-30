@@ -452,7 +452,7 @@ impl Element for TabElement {
                 .or(self.mss.accent_color)
                 .unwrap_or(Color::from_hex("#EF4444"));
             list.push_rect(badge_rect, badge_bg, [r, r, r, r]);
-            list.push_text_centered(badge_text, badge_rect, Color::WHITE, 11.0);
+            list.push_text_centered(badge_text, badge_rect, badge_bg.readable_on(), 11.0);
         }
 
         if self.closable {

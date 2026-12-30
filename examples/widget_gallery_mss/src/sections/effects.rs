@@ -1,63 +1,26 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 use syngui::mgui;
 use syngui::prelude::*;
 
-use super::{label, section_card, section_title};
+use super::{every, label, section_card, section_title};
 
 pub fn build_effects_section() -> impl Widget {
     // --- Demo 1: Auto-incrementing timer ---
     let seconds = use_signal(0u32);
 
-    #[cfg(not(target_arch = "wasm32"))]
     use_effect_with_cleanup(move || {
-        let running = Arc::new(AtomicBool::new(true));
-        let flag = running.clone();
-        let counter = Arc::new(AtomicU32::new(0));
-        let cnt = counter.clone();
-        std::thread::spawn(move || {
-            while flag.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_secs(1));
-                if !flag.load(Ordering::Relaxed) {
-                    break;
-                }
-                let val = cnt.fetch_add(1, Ordering::Relaxed) + 1;
-                seconds.set(val);
-            }
-        });
-        Some(Box::new(move || {
-            running.store(false, Ordering::Relaxed);
-        }) as Box<dyn Fn()>)
+        Some(every(1000, move || {
+            seconds.set(seconds.get_untracked() + 1)
+        }))
     });
 
     // --- Demo 2: Stopwatch with start/stop ---
     let stopwatch = use_signal(0u32);
     let sw_running = use_signal(false);
 
-    #[cfg(not(target_arch = "wasm32"))]
     use_effect_with_cleanup(move || {
-        let is_running = sw_running.get();
-        if !is_running {
-            return None;
-        }
-        let running = Arc::new(AtomicBool::new(true));
-        let flag = running.clone();
-        let counter = Arc::new(AtomicU32::new(stopwatch.get_untracked()));
-        let cnt = counter.clone();
-        std::thread::spawn(move || {
-            while flag.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(100));
-                if !flag.load(Ordering::Relaxed) {
-                    break;
-                }
-                let val = cnt.fetch_add(1, Ordering::Relaxed) + 1;
-                stopwatch.set(val);
-            }
-        });
-        Some(Box::new(move || {
-            running.store(false, Ordering::Relaxed);
-        }) as Box<dyn Fn()>)
+        sw_running
+            .get()
+            .then(|| every(100, move || stopwatch.set(stopwatch.get_untracked() + 1)))
     });
 
     // --- Demo 3: Derived effect (change counter) ---

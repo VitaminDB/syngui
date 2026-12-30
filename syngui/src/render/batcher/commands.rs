@@ -712,28 +712,44 @@ impl Batcher {
                 }
 
                 if *decoration != crate::mss::TextDecoration::None && text_width > 0.0 {
-                    let mut line_thickness = (*font_size * 0.07).max(1.0);
-                    let mut line_y = match decoration {
-                        crate::mss::TextDecoration::Underline => origin_y + text_height + 2.0,
-                        crate::mss::TextDecoration::LineThrough => origin_y + text_height * 0.5,
-                        _ => origin_y,
-                    };
-                    if snap {
-                        line_thickness = (line_thickness * sf).round().max(1.0) / sf;
-                        line_y = (line_y * sf).round() / sf;
+                    // Черта — на каждой строке переноса, от базовой линии: `glyph_max_y` —
+                    // низ букв последней строки, у остальных он выше на разницу `line_top`.
+                    let mut lines: Vec<(f32, f32, f32)> = Vec::new();
+                    for glyph in glyphs.iter().filter(|g| g.glyph.width > 0) {
+                        let (x0, x1) = (glyph.x / sf, (glyph.x + glyph.glyph.width as f32) / sf);
+                        match lines.iter_mut().find(|l| l.0 == glyph.line_top) {
+                            Some(l) => {
+                                l.1 = l.1.min(x0);
+                                l.2 = l.2.max(x1);
+                            }
+                            None => lines.push((glyph.line_top, x0, x1)),
+                        }
                     }
-                    let line_rect = crate::core::Rect::new(
-                        crate::core::Point::new(origin_x, line_y),
-                        crate::core::Size::new(text_width, line_thickness),
-                    );
+                    let last_top = lines.iter().map(|l| l.0).fold(0.0f32, f32::max);
                     let line_color = crate::core::Color::new(
                         color_array[0],
                         color_array[1],
                         color_array[2],
                         color_array[3],
                     );
-                    self.ensure_batch_rect(ShaderType::Rect, None, *clip_rect, line_rect);
-                    self.add_rect(line_rect, line_color, [0.0; 4]);
+                    for (top, x0, x1) in lines {
+                        let baseline = origin_y + glyph_max_y - (last_top - top) / sf;
+                        let mut line_thickness = (*font_size * 0.07).max(1.0);
+                        let mut line_y = match decoration {
+                            crate::mss::TextDecoration::Underline => baseline + *font_size * 0.12,
+                            _ => baseline - *font_size * 0.29,
+                        };
+                        if snap {
+                            line_thickness = (line_thickness * sf).round().max(1.0) / sf;
+                            line_y = (line_y * sf).round() / sf;
+                        }
+                        let line_rect = crate::core::Rect::new(
+                            crate::core::Point::new(origin_x + x0, line_y),
+                            crate::core::Size::new(x1 - x0, line_thickness),
+                        );
+                        self.ensure_batch_rect(ShaderType::Rect, None, *clip_rect, line_rect);
+                        self.add_rect(line_rect, line_color, [0.0; 4]);
+                    }
                 }
             }
             DrawCommand::Shadow {

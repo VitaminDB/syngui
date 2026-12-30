@@ -189,29 +189,26 @@ pub fn build_scroll_section() -> impl Widget {
                         .show_indicators(true)
                         .child(
                             DecoratedBox::new()
-                                .style("background-color", Color::from_hex("#E3F2FD"))
                                 .child(Padding::all(24.0).child(
                                     Text::new("Page 1: Welcome to the Carousel").class("label"),
                                 ))
-                                .class("section-card"),
+                                .class("section-card tile-blue"),
                         )
                         .child(
                             DecoratedBox::new()
-                                .style("background-color", Color::from_hex("#F3E5F5"))
                                 .child(Padding::all(24.0).child(
                                     Text::new("Page 2: Swipe or use indicators").class("label"),
                                 ))
-                                .class("section-card"),
+                                .class("section-card tile-pink"),
                         )
                         .child(
                             DecoratedBox::new()
-                                .style("background-color", Color::from_hex("#E8F5E9"))
                                 .child(
                                     Padding::all(24.0).child(
                                         Text::new("Page 3: End of the carousel").class("label"),
                                     ),
                                 )
-                                .class("section-card"),
+                                .class("section-card tile-green"),
                         ),
                 ),
             ),

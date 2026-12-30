@@ -72,7 +72,6 @@ fn main() {
 }
 "#;
 
-#[cfg(not(target_arch = "wasm32"))]
 fn code_editor_card() -> impl Widget {
     use syngui::widgets::input::code_editor::syntax::Language;
 
@@ -116,18 +115,6 @@ fn code_editor_card() -> impl Widget {
                     }))
                     .child(Text::new("Rust · UTF-8 · пробелы: 4").class("ed-status-text")),
             ),
-    )
-}
-
-#[cfg(target_arch = "wasm32")]
-fn code_editor_card() -> impl Widget {
-    section_card(
-        Column::new()
-            .gap(12.0)
-            .child(section_title("CodeEditor"))
-            .child(label(
-                "CodeEditor в веб-сборке не подключён (feature code-editor только на desktop).",
-            )),
     )
 }
 
@@ -288,7 +275,6 @@ fn main() {
 Конец документа.
 ";
 
-#[cfg(not(target_arch = "wasm32"))]
 fn document_editor_card() -> impl Widget {
     use syngui::widgets::input::document_editor::{DocumentEditor, DocumentEditorHandle};
 
@@ -324,16 +310,5 @@ fn document_editor_card() -> impl Widget {
                     .child(super::rtext("ed-status-text", move || format!("Ревизия {}", revision.get())))
                     .child(super::rtext("ed-status-text", move || format!("Markdown: {} символов", md_len.get()))),
             ),
-    )
-}
-
-#[cfg(target_arch = "wasm32")]
-fn document_editor_card() -> impl Widget {
-    let _ = DOC_SAMPLE;
-    section_card(
-        Column::new()
-            .gap(12.0)
-            .child(section_title("DocumentEditor"))
-            .child(label("DocumentEditor в веб-сборке не подключён (feature document-editor только на desktop).")),
     )
 }

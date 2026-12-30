@@ -22,7 +22,7 @@ pub fn build_containers_section() -> impl Widget {
                             .child(
                                 SplitView::new(
                                     // Left panel
-                                    DecoratedBox::new().class("tint-blue").child(
+                                    DecoratedBox::new().class("tint-blue split-pane-demo").child(
                                         Column::new()
                                             .gap(8.0)
                                             .child(Text::new("Left Panel").class("label"))
@@ -32,7 +32,7 @@ pub fn build_containers_section() -> impl Widget {
                                             ),
                                     ),
                                     // Right panel
-                                    DecoratedBox::new().class("tint-green").child(
+                                    DecoratedBox::new().class("tint-green split-pane-demo").child(
                                         Column::new()
                                             .gap(8.0)
                                             .child(Text::new("Right Panel").class("label"))
@@ -64,11 +64,11 @@ pub fn build_containers_section() -> impl Widget {
                                 SplitView::new(
                                     // Top panel
                                     DecoratedBox::new()
-                                        .class("tint-amber")
+                                        .class("tint-amber split-pane-demo")
                                         .child(Text::new("Top Panel").class("label")),
                                     // Bottom panel
                                     DecoratedBox::new()
-                                        .class("tint-pink")
+                                        .class("tint-pink split-pane-demo")
                                         .child(Text::new("Bottom Panel").class("label")),
                                 )
                                 .direction(SplitDirection::Vertical)
@@ -86,7 +86,7 @@ pub fn build_containers_section() -> impl Widget {
             // TransformBox with DecoratedBox
             .child({
                 let active1 = use_signal(true);
-                let pos1 = use_signal(Point::new(20.0, 20.0));
+                let pos1 = use_signal(Point::new(40.0, 48.0));
                 let size1 = use_signal(Size::new(200.0, 120.0));
                 let rot1 = use_signal(0.0_f32);
                 Column::new()
@@ -138,6 +138,7 @@ pub fn build_containers_section() -> impl Widget {
                     .child(
                         Row::new()
                             .gap(12.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
                             .child(Toggle::new().on(true).on_change(move |v| active1.set(v)))
                             .child(label("Active")),
                     )
@@ -155,6 +156,7 @@ pub fn build_containers_section() -> impl Widget {
             // TransformBox with Button
             .child({
                 let active2 = use_signal(true);
+                let pos2 = use_signal(Point::new(40.0, 60.0));
                 Column::new()
                     .gap(8.0)
                     .child(label("TransformBox + Button"))
@@ -170,6 +172,7 @@ pub fn build_containers_section() -> impl Widget {
                             .child(
                                 TransformBox::new()
                                     .active(active2)
+                                    .position(pos2)
                                     .initial_size(160.0, 48.0)
                                     .child(Button::new("Click Me")),
                             ),
@@ -177,6 +180,7 @@ pub fn build_containers_section() -> impl Widget {
                     .child(
                         Row::new()
                             .gap(12.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
                             .child(Toggle::new().on(true).on_change(move |v| active2.set(v)))
                             .child(label("Active")),
                     )
@@ -184,6 +188,7 @@ pub fn build_containers_section() -> impl Widget {
             // TransformBox with TextField
             .child({
                 let active3 = use_signal(true);
+                let pos3 = use_signal(Point::new(40.0, 60.0));
                 Column::new()
                     .gap(8.0)
                     .child(label("TransformBox + TextField"))
@@ -199,6 +204,7 @@ pub fn build_containers_section() -> impl Widget {
                             .child(
                                 TransformBox::new()
                                     .active(active3)
+                                    .position(pos3)
                                     .initial_size(250.0, 40.0)
                                     .rotatable(false)
                                     .child(TextField::new().placeholder("Type here...")),
@@ -207,6 +213,7 @@ pub fn build_containers_section() -> impl Widget {
                     .child(
                         Row::new()
                             .gap(12.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
                             .child(Toggle::new().on(true).on_change(move |v| active3.set(v)))
                             .child(label("Active")),
                     )

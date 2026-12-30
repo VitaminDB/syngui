@@ -147,7 +147,7 @@ impl Widget for TransformBox {
             self.initial_width.unwrap_or(0.0),
             self.initial_height.unwrap_or(0.0),
         );
-        Box::new(TransformBoxElement {
+        let mut element = TransformBoxElement {
             id: ElementId::new(),
             child_id: None,
             bounds: Rect::zero(),
@@ -179,7 +179,11 @@ impl Widget for TransformBox {
             mss_handle_color: None,
             mss_handle_border_color: None,
             needs_transform: false,
-        })
+        };
+        // Начальные положение, размер и поворот из сигналов — сразу, а не при
+        // первом обновлении.
+        element.sync_from_signals();
+        Box::new(element)
     }
 
     fn can_update(&self, other: &dyn Any) -> bool {

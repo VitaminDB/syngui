@@ -49,12 +49,10 @@ fn render_run_gpu(
             .collect()
     };
 
-    if smooth && run.len() >= 3 && run.len() < 80 {
-        let bezier_segments = catmull_rom_to_bezier(run, 0.0);
-        let flat = flatten_bezier_segments(&bezier_segments);
-        let abs_pts = to_abs(&flat);
-        list.push_line_strip(abs_pts, color, style.line_width);
-    } else {
+    // Сглаживается и пунктир, и заливка под линией — одной и той же кривой.
+    let curve = smooth_curve(run, smooth);
+    let run: &[(f32, f32)] = &curve;
+    {
         match &style.line_style {
             LineStyle::Solid => {
                 let abs_pts = to_abs(run);
@@ -75,6 +73,16 @@ fn render_run_gpu(
                 }
             }
         }
+    }
+}
+
+/// Точки линии: при сглаживании — ломаная по кривой Катмулла — Рома (длинные
+/// ряды и так плавные), иначе сами точки.
+fn smooth_curve(run: &[(f32, f32)], smooth: bool) -> std::borrow::Cow<'_, [(f32, f32)]> {
+    if smooth && (3..80).contains(&run.len()) {
+        flatten_bezier_segments(&catmull_rom_to_bezier(run, 0.0)).into()
+    } else {
+        run.into()
     }
 }
 
@@ -282,7 +290,7 @@ pub fn render_area(
     color: Color,
     fill: &AreaFill,
     appear_progress: f32,
-    _smooth: bool,
+    smooth: bool,
 ) {
     if screen_points.len() < 2 {
         return;
@@ -296,7 +304,7 @@ pub fn render_area(
     ctx.save();
     ctx.set_color(color.with_alpha(fill.opacity));
     for run in runs(&points).filter(|run| run.len() > 1) {
-        ctx.fill_area_strip(run, baseline_y);
+        ctx.fill_area_strip(&smooth_curve(run, smooth), baseline_y);
     }
     ctx.restore();
 }
@@ -309,7 +317,7 @@ pub fn render_points(
     hover_point_idx: Option<usize>,
     hover_t: f32,
     appear_progress: f32,
-    origin: Point,
+    plot: Rect,
 ) {
     if !style.show_points || screen_points.is_empty() {
         return;
@@ -319,7 +327,9 @@ pub fn render_points(
     let hover_size = base_size * 1.8;
 
     for (i, &(px, py)) in screen_points.iter().enumerate() {
-        if !py.is_finite() {
+        let inside = (-0.5..=plot.size.width + 0.5).contains(&px)
+            && (-0.5..=plot.size.height + 0.5).contains(&py);
+        if !inside {
             continue;
         }
         if !screen_points.is_empty() {
@@ -341,8 +351,8 @@ pub fn render_points(
             base_size
         };
 
-        let abs_x = origin.x + px;
-        let abs_y = origin.y + py;
+        let abs_x = plot.origin.x + px;
+        let abs_y = plot.origin.y + py;
 
         match style.point_shape {
             PointShape::Circle => {

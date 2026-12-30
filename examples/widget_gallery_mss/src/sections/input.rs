@@ -50,7 +50,7 @@ pub fn build_input_section() -> impl Widget {
                 Column::new()
                     .gap(8.0)
                     .child(label("Slider"))
-                    .child(Slider::new().value(0.65).class("slider-width")),
+                    .child(Slider::new().range(0.0, 1.0).step(0.01).value(0.65).class("slider-width")),
             )
             .child(
                 Column::new()

@@ -1499,6 +1499,17 @@ impl MssFields {
         }
     }
 
+    /// Рамка поля ввода со всплывающей частью (Combobox, DatePicker…): радиусы и
+    /// толщина из стиля, по умолчанию 8 и 1; `active` (фокус, открыт) — не тоньше 2.
+    pub fn field_frame(&self, bounds: crate::core::Rect, active: bool) -> ([f32; 4], f32) {
+        let reference = bounds.size.width.min(bounds.size.height);
+        let width = self.border_width_or(1.0);
+        (
+            self.border_radius_resolved(reference, 8.0),
+            if active { width.max(2.0) } else { width },
+        )
+    }
+
     pub fn border_radius_uniform(&self, reference_size: f32, default: f32) -> f32 {
         match self.border_radius {
             Some(dims) => dims[0].resolve(reference_size),

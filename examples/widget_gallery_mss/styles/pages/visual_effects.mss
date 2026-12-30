@@ -270,11 +270,14 @@
     box-shadow: 0 4px 12px var(--shadow-color);
 }
 
+/* Рисунки на холсте — на подложке темы */
+.canvas-theme { background: var(--bg-overlay); overflow: hidden; }
+
 /* === Effects Showcase Sidebar === */
 
 .effects-sidebar {
     width: 220px;
-    background: var(--sidebar-bg);
+    background: var(--bg-surface);
     border-right: 1px solid var(--border);
 }
 

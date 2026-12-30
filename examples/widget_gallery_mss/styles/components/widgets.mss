@@ -250,3 +250,8 @@ TransformBox {
     --tb-handle-color: var(--bg-surface);
     --tb-handle-border-color: var(--accent);
 }
+
+Pagination {
+    accent-color: var(--accent);
+    color: var(--text);
+}

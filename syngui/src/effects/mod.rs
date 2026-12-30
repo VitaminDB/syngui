@@ -374,10 +374,7 @@ impl FilterEffect {
                 density: 2.0,
                 opacity: *o,
             },
-            FilterEffect::Vignette(r) => Effect::Vignette {
-                radius: *r,
-                softness: 0.3,
-            },
+            FilterEffect::Vignette(strength) => Effect::vignette_strength(*strength),
             FilterEffect::Noise(i) => Effect::Noise { intensity: *i },
             FilterEffect::Glitch(i) => Effect::Glitch {
                 intensity: *i,

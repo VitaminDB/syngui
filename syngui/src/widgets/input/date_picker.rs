@@ -269,11 +269,12 @@ impl Element for DatePickerElement {
         };
         let placeholder_color = theme.muted;
 
+        let (radii, border_w) = self.mss.field_frame(self.bounds, self.is_open);
         list.push_rect_bordered(
             self.bounds,
             bg_color,
-            [8.0; 4],
-            Border::new(if self.is_open { 2.0 } else { 1.0 }, border_color),
+            radii,
+            Border::new(border_w, border_color),
         );
 
         let font_size = self.mss.font_size.unwrap_or(14.0);

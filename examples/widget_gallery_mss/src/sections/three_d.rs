@@ -73,7 +73,9 @@ pub fn build_three_d_section() -> impl Widget {
                     .child(tile("td-tilt", "наклон"))
                     .child(tile("td-lift", "translate-z"))
                     .child(tile("td-coin", "@keyframes"))
-                    .child(tile("td-reflect", "box-reflect")),
+                    .child(tile("td-reflect", "box-reflect"))
+                    // место под отражением
+                    .class("td-tiles"),
             )
             .child(label("Animated: .rotate_y() с повтором туда-обратно"))
             .child(

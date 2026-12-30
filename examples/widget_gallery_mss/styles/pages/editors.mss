@@ -11,6 +11,7 @@
 }
 
 .ed-code {
+    font-family: "JetBrains Mono";
     font-size: 13px;
     background-color: var(--input-bg);
     color: var(--text);

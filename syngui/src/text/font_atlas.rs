@@ -451,6 +451,15 @@ impl FontAtlas {
         self.reset_glyphs();
     }
 
+    /// Жирное начертание основного шрифта (wasm: системного поиска нет).
+    pub fn set_bold_font_data(&mut self, data: Vec<u8>) {
+        if let Some(face) = FontFace::new(data, 0) {
+            self.set_face(FONT_BOLD, Some(face));
+            self.charmap_cache.clear();
+            self.reset_glyphs();
+        }
+    }
+
     pub fn set_emoji_font_data(&mut self, data: Vec<u8>) {
         if let Some(face) = FontFace::new(data, 0) {
             self.replace_face(FONT_EMOJI, face);

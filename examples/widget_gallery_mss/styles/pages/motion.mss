@@ -27,7 +27,7 @@
 .motion-cal-head { color: var(--text-muted); font-size: 11px; }
 .motion-cal-day { color: var(--text-subtle); font-size: 12px; }
 .motion-cal-today { background: var(--accent); }
-.motion-cal-today .motion-cal-day { color: #ffffff; font-weight: 600; }
+.motion-cal-today .motion-cal-day { color: var(--on-accent); font-weight: 600; }
 .motion-cover {
     width: 96px; height: 96px;
     border-radius: 48px;

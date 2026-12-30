@@ -181,8 +181,20 @@ type SwipeCb = Arc<Mutex<dyn FnMut(i32) + Send>>;
 
 impl ImageViewport {
     pub fn new(path: impl Into<String>) -> Self {
+        Self::from_source(ImageSource::Path(path.into()))
+    }
+
+    /// Картинка из памяти (вшитая в программу, скачанная); `key` — имя в кэше.
+    pub fn from_bytes(key: impl Into<String>, data: Vec<u8>) -> Self {
+        Self::from_source(ImageSource::Bytes {
+            key: key.into(),
+            data: Arc::new(data),
+        })
+    }
+
+    fn from_source(source: ImageSource) -> Self {
         Self {
-            source: ImageSource::Path(path.into()),
+            source,
             command: None,
             quarter_turns: 0,
             flip_h: false,

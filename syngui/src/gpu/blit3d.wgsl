@@ -33,5 +33,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let c = textureSample(source_texture, source_sampler, in.uv);
-    return vec4<f32>(c.rgb, c.a * in.alpha);
+    // Слой хранит цвет, умноженный на альфу (смешивание PREMULTIPLIED): гасить
+    // надо и цвет, иначе отражение светится поверх фона.
+    return c * in.alpha;
 }

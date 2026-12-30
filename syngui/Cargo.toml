@@ -496,6 +496,10 @@ name = "document_roundtrip"
 required-features = ["document-editor"]
 
 [[test]]
+name = "transform_box_initial"
+required-features = ["testing"]
+
+[[test]]
 name = "mss_keyframes_multi"
 required-features = ["testing"]
 

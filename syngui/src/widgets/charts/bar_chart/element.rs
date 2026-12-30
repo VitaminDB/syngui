@@ -859,7 +859,7 @@ impl BarChartElement {
                     hover_idx,
                     self.anim.hover_t,
                     appear,
-                    plot.origin,
+                    plot,
                 );
             }
         }

@@ -34,6 +34,7 @@ fn build_margin_demo() -> impl Widget {
                             .gap(0.0)
                             .child(
                                 DecoratedBox::new()
+                                    .class("demo-swatch")
                                     .style("background-color", Color::from_hex("#3b82f6"))
                                     .style("width", 80.0_f32)
                                     .style("height", 50.0_f32)
@@ -47,6 +48,7 @@ fn build_margin_demo() -> impl Widget {
                             )
                             .child(
                                 DecoratedBox::new()
+                                    .class("demo-swatch")
                                     .style("background-color", Color::from_hex("#8b5cf6"))
                                     .style("width", 80.0_f32)
                                     .style("height", 50.0_f32)
@@ -60,6 +62,7 @@ fn build_margin_demo() -> impl Widget {
                             )
                             .child(
                                 DecoratedBox::new()
+                                    .class("demo-swatch")
                                     .style("background-color", Color::from_hex("#ec4899"))
                                     .style("width", 80.0_f32)
                                     .style("height", 50.0_f32)
@@ -73,6 +76,7 @@ fn build_margin_demo() -> impl Widget {
                             )
                             .child(
                                 DecoratedBox::new()
+                                    .class("demo-swatch")
                                     .style("background-color", Color::from_hex("#f59e0b"))
                                     .style("width", 80.0_f32)
                                     .style("height", 50.0_f32)
@@ -101,7 +105,7 @@ fn build_border_demo() -> impl Widget {
                     .gap(12.0)
                     .child(
                         DecoratedBox::new()
-                            .class("mp-surface")
+                            .class("mp-surface mss-border-box")
                             .style("width", 120.0_f32)
                             .style("height", 60.0_f32)
                             .style("border-radius", 8.0_f32)
@@ -110,7 +114,7 @@ fn build_border_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
-                            .class("mp-surface")
+                            .class("mp-surface mss-border-box")
                             .style("width", 120.0_f32)
                             .style("height", 60.0_f32)
                             .style("border-radius", 8.0_f32)
@@ -119,7 +123,7 @@ fn build_border_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
-                            .class("mp-surface")
+                            .class("mp-surface mss-border-box")
                             .style("width", 120.0_f32)
                             .style("height", 60.0_f32)
                             .style("border-radius", 8.0_f32)
@@ -128,7 +132,7 @@ fn build_border_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
-                            .class("mp-surface")
+                            .class("mp-surface mss-border-box")
                             .style("width", 120.0_f32)
                             .style("height", 60.0_f32)
                             .style("border-radius", 12.0_f32)
@@ -303,6 +307,7 @@ fn build_opacity_demo() -> impl Widget {
                     .gap(12.0)
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#3b82f6"))
                             .style("width", 100.0_f32)
                             .style("height", 60.0_f32)
@@ -316,6 +321,7 @@ fn build_opacity_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#3b82f6"))
                             .style("width", 100.0_f32)
                             .style("height", 60.0_f32)
@@ -329,6 +335,7 @@ fn build_opacity_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#3b82f6"))
                             .style("width", 100.0_f32)
                             .style("height", 60.0_f32)
@@ -342,6 +349,7 @@ fn build_opacity_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#3b82f6"))
                             .style("width", 100.0_f32)
                             .style("height", 60.0_f32)
@@ -355,6 +363,7 @@ fn build_opacity_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#3b82f6"))
                             .style("width", 100.0_f32)
                             .style("height", 60.0_f32)
@@ -375,6 +384,7 @@ fn overflow_boxes() -> Row {
         .gap(4.0)
         .child(
             DecoratedBox::new()
+                .class("demo-swatch")
                 .style("background-color", Color::from_hex("#f59e0b"))
                 .style("width", 40.0_f32)
                 .style("height", 35.0_f32)
@@ -387,6 +397,7 @@ fn overflow_boxes() -> Row {
         )
         .child(
             DecoratedBox::new()
+                .class("demo-swatch")
                 .style("background-color", Color::from_hex("#ef4444"))
                 .style("width", 40.0_f32)
                 .style("height", 35.0_f32)
@@ -399,6 +410,7 @@ fn overflow_boxes() -> Row {
         )
         .child(
             DecoratedBox::new()
+                .class("demo-swatch")
                 .style("background-color", Color::from_hex("#3b82f6"))
                 .style("width", 40.0_f32)
                 .style("height", 35.0_f32)
@@ -411,6 +423,7 @@ fn overflow_boxes() -> Row {
         )
         .child(
             DecoratedBox::new()
+                .class("demo-swatch")
                 .style("background-color", Color::from_hex("#10b981"))
                 .style("width", 40.0_f32)
                 .style("height", 35.0_f32)
@@ -423,6 +436,7 @@ fn overflow_boxes() -> Row {
         )
         .child(
             DecoratedBox::new()
+                .class("demo-swatch")
                 .style("background-color", Color::from_hex("#8b5cf6"))
                 .style("width", 40.0_f32)
                 .style("height", 35.0_f32)
@@ -443,13 +457,14 @@ fn build_overflow_demo() -> impl Widget {
             .child(label("5 boxes (220px total) inside a 160px container"))
             .child(
                 Row::new()
-                    .gap(24.0)
+                    .gap(110.0)
                     .child(
                         Column::new()
                             .gap(4.0)
                             .child(label("overflow: visible (default)"))
                             .child(
                                 DecoratedBox::new()
+                                    .class("demo-swatch")
                                     .style("background-color", Color::from_hex("#fef3c7"))
                                     .style("width", 160.0_f32)
                                     .style("height", 50.0_f32)
@@ -464,6 +479,7 @@ fn build_overflow_demo() -> impl Widget {
                             .child(label("overflow: hidden"))
                             .child(
                                 DecoratedBox::new()
+                                    .class("demo-swatch")
                                     .style("background-color", Color::from_hex("#dbeafe"))
                                     .style("width", 160.0_f32)
                                     .style("height", 50.0_f32)
@@ -487,6 +503,7 @@ fn build_cursor_demo() -> impl Widget {
                     .gap(12.0)
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#dbeafe"))
                             .style("width", 110.0_f32)
                             .style("height", 50.0_f32)
@@ -500,6 +517,7 @@ fn build_cursor_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#dcfce7"))
                             .style("width", 110.0_f32)
                             .style("height", 50.0_f32)
@@ -513,6 +531,7 @@ fn build_cursor_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#fef9c3"))
                             .style("width", 110.0_f32)
                             .style("height", 50.0_f32)
@@ -526,6 +545,7 @@ fn build_cursor_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#fce7f3"))
                             .style("width", 110.0_f32)
                             .style("height", 50.0_f32)
@@ -547,7 +567,7 @@ fn build_font_family_demo() -> impl Widget {
             .gap(12.0)
             .child(section_title("font-family"))
             .child(label(
-                "MSS supports font-family parsing (rendering uses system default)",
+                "Any installed or registered family; the MSS name falls back to the default font",
             ))
             .child(
                 Column::new()
@@ -582,6 +602,7 @@ fn build_transition_demo() -> impl Widget {
                     .gap(12.0)
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#dbeafe"))
                             .style("width", 130.0_f32)
                             .style("height", 55.0_f32)
@@ -595,6 +616,7 @@ fn build_transition_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#d1fae5"))
                             .style("width", 130.0_f32)
                             .style("height", 55.0_f32)
@@ -608,6 +630,7 @@ fn build_transition_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#fef3c7"))
                             .style("width", 130.0_f32)
                             .style("height", 55.0_f32)
@@ -621,6 +644,7 @@ fn build_transition_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#ede9fe"))
                             .style("width", 130.0_f32)
                             .style("height", 55.0_f32)
@@ -639,6 +663,7 @@ fn build_transition_demo() -> impl Widget {
                     .gap(12.0)
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#fee2e2"))
                             .style("width", 160.0_f32)
                             .style("height", 55.0_f32)
@@ -652,6 +677,7 @@ fn build_transition_demo() -> impl Widget {
                     )
                     .child(
                         DecoratedBox::new()
+                            .class("demo-swatch")
                             .style("background-color", Color::from_hex("#f0f9ff"))
                             .style("width", 160.0_f32)
                             .style("height", 55.0_f32)

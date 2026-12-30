@@ -31,9 +31,23 @@
 .badge-amber { background: var(--warning); }
 .badge-green { background: var(--success); }
 
+/* Плитки-карточки мягких цветов темы */
+.section-card.tile-blue { background: var(--blue-muted); }
+.section-card.tile-green { background: var(--green-muted); }
+.section-card.tile-pink { background: var(--purple-muted); }
+
+/* Панели SplitView: текст не прижат к углу */
+.split-pane-demo { padding: 12px 14px; }
+
+/* Подпись по центру цветного квадрата */
+.demo-swatch { justify-content: center; align-items: center; }
+
 /* Подложки демо из темы: нейтральная, рамка и мягкие оттенки палитры */
 .mp-line { border-color: var(--border); }
 .tint-blue { background-color: var(--blue-muted); }
 .tint-green { background-color: var(--green-muted); }
 .tint-amber { background-color: var(--amber-muted); }
 .tint-pink { background-color: var(--purple-muted); }
+
+/* Диалог через Portal: ширину задаёт содержимое */
+.portal-dialog { width: 460px; }

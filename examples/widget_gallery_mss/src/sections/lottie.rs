@@ -457,15 +457,23 @@ fn back_layer_card() -> impl Widget {
             Column::new()
                 .gap(6.0)
                 .child(
-                    ParticleEmitter::new().class("lt-p-back").child(
-                        DecoratedBox::new()
-                            .child(
+                    // Подложка снаружи: частицы летят над ней, но под табличкой.
+                    DecoratedBox::new()
+                        .child(
+                            ParticleEmitter::new().class("lt-p-back").child(
                                 DecoratedBox::new()
-                                    .child(Text::new("particle-layer: back").class("lt-glass-text"))
-                                    .class("lt-glass"),
-                            )
-                            .class("lt-pstage lt-pstage-center"),
-                    ),
+                                    .child(
+                                        DecoratedBox::new()
+                                            .child(
+                                                Text::new("particle-layer: back")
+                                                    .class("lt-glass-text"),
+                                            )
+                                            .class("lt-glass"),
+                                    )
+                                    .class("lt-pstage-fill"),
+                            ),
+                        )
+                        .class("lt-pstage"),
                 )
                 .child(Text::new("Позади содержимого").class("lt-card-title"))
                 .child(Text::new("stars · layer back").class("lt-card-caption")),

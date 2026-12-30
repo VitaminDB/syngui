@@ -8,6 +8,7 @@
 
 /* Border */
 .mss-border-thin { border: 1px solid var(--border); }
+.mss-border-box { justify-content: center; align-items: center; }
 .mss-border-blue { border-width: 2px; border-color: var(--accent); }
 .mss-border-red { border-width: 3px; border-color: var(--error); }
 .mss-border-green { border-width: 3px; border-color: var(--success); }

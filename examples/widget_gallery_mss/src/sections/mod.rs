@@ -34,6 +34,39 @@ pub mod visual;
 
 use syngui::prelude::*;
 
+/// Картинки примеров вшиты: показ не зависит от рабочего каталога, есть и в браузере.
+pub(crate) mod pics {
+    pub const CITY: (&str, &[u8]) = ("pic-city", include_bytes!("../../pics/city.jpg"));
+    pub const NATURE: (&str, &[u8]) = ("pic-nature", include_bytes!("../../pics/nature.jpg"));
+    pub const ABSTRACT: (&str, &[u8]) = ("pic-abstract", include_bytes!("../../pics/abstract.jpg"));
+}
+
+pub(crate) fn picture((key, data): (&'static str, &'static [u8])) -> syngui::widgets::Image {
+    syngui::widgets::Image::from_bytes(key, data.to_vec())
+}
+
+/// Вызывать `tick` каждые `ms`, пока не вызвана возвращённая остановка: на
+/// компьютере — фоновый поток, в браузере — задача цикла событий.
+pub(crate) fn every(ms: u32, tick: impl Fn() + Send + 'static) -> Box<dyn Fn()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let running = std::sync::Arc::new(AtomicBool::new(true));
+    let flag = running.clone();
+    let task = async move {
+        loop {
+            syngui::web::sleep_ms(ms).await;
+            if !flag.load(Ordering::Relaxed) {
+                break;
+            }
+            tick();
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    syngui::web::spawn_local(task);
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::spawn(move || syngui::web::spawn_local(task));
+    Box::new(move || running.store(false, Ordering::Relaxed))
+}
+
 pub(crate) fn section_card(child: impl Widget + 'static) -> impl Widget {
     DecoratedBox::new().child(child).class("section-card")
 }

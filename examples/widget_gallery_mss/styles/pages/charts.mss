@@ -68,6 +68,6 @@ GaugeChart {
 
 .charts-sidebar {
     width: 200px;
-    background: var(--sidebar-bg);
+    background: var(--bg-surface);
     border-right: 1px solid var(--border);
 }

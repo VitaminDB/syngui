@@ -152,7 +152,7 @@ impl Element for BadgeElement {
             .mss
             .background_color
             .unwrap_or_else(|| Color::from_hex("#EF4444"));
-        let text_color = self.mss.color.unwrap_or(Color::WHITE);
+        let text_color = self.mss.color.unwrap_or_else(|| bg.readable_on());
         let bw = self.mss.border_width_or(1.5);
 
         if bw > 0.0 {

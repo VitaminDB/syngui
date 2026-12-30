@@ -198,6 +198,20 @@ impl AppHandler {
                 });
             }
 
+            if let Some(url) = self.config.bold_font_url.clone() {
+                let pending_bold = self.pending_bold_font.clone();
+                let window_clone = window.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    match super::super::input_mapping::fetch_bytes(&url).await {
+                        Ok(data) => {
+                            *pending_bold.borrow_mut() = Some(data);
+                            window_clone.request_redraw();
+                        }
+                        Err(e) => log::error!("Failed to fetch bold font from '{url}': {e:?}"),
+                    }
+                });
+            }
+
             for url in self.config.fallback_font_urls.clone() {
                 let pending_fallback = self.pending_fallback_fonts.clone();
                 let window_clone = window.clone();

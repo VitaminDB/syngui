@@ -484,11 +484,17 @@ impl Element for ImageElement {
                             dims.map(|d| d.resolve(visible.size.width.min(visible.size.height)))
                         })
                         .filter(|r| r.iter().any(|v| *v > 0.0));
+                    // Cover и None выходят за рамку виджета: `clip_content` режет только
+                    // детей, собственную картинку обрезаем здесь.
+                    let overflows = visible.size.width + 0.5 < fit_rect.size.width
+                        || visible.size.height + 0.5 < fit_rect.size.height;
                     if let Some(r) = radii {
                         list.push_clip_rounded(visible, r);
+                    } else if overflows {
+                        list.push_clip(visible);
                     }
                     list.push_image(fit_rect, TextureId(handle.0), uv_rect, tint);
-                    if radii.is_some() {
+                    if radii.is_some() || overflows {
                         list.pop_clip();
                     }
 

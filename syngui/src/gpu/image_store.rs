@@ -508,8 +508,10 @@ fn decoded_put(path: &str, stamp: FileStamp, data: &ImageData) {
 
 /// Заранее декодировать файлы в общий кэш (по одному, в фоновом потоке):
 /// первое открытие окна со значками тогда тоже не ждёт растеризации.
+///
+/// На wasm файлов нет — ничего не делает.
 pub fn preload_paths(paths: Vec<String>) {
-    #[cfg(feature = "image")]
+    #[cfg(all(feature = "image", not(target_arch = "wasm32")))]
     std::thread::spawn(move || {
         for path in paths {
             if decoded_get(&path).is_some() {
@@ -526,7 +528,7 @@ pub fn preload_paths(paths: Vec<String>) {
             }
         }
     });
-    #[cfg(not(feature = "image"))]
+    #[cfg(any(not(feature = "image"), target_arch = "wasm32"))]
     let _ = paths;
 }
 
@@ -1091,7 +1093,7 @@ impl ImageStore {
     #[cfg(feature = "image")]
     fn spawn_decode(&self, key: String, handle: ImageHandle, data: Arc<Vec<u8>>) {
         let results = self.bg_results.clone();
-        std::thread::spawn(move || match decode_image_bytes(&data) {
+        run_background(move || match decode_image_bytes(&data) {
             Ok(image_data) => {
                 results
                     .lock()
@@ -1123,7 +1125,32 @@ impl ImageStore {
         }
     }
 
-    #[cfg(feature = "image")]
+    /// В браузере путь — адрес файла относительно страницы.
+    #[cfg(all(feature = "image", target_arch = "wasm32"))]
+    fn spawn_load(&self, key: String, handle: ImageHandle, path: String) {
+        self.spawn_fetch(key, handle, path);
+    }
+
+    #[cfg(all(feature = "image", target_arch = "wasm32"))]
+    fn spawn_fetch(&self, key: String, handle: ImageHandle, url: String) {
+        let results = self.bg_results.clone();
+        crate::web::spawn_local(async move {
+            let decoded = match crate::web::fetch_bytes(&url).await {
+                Ok(bytes) => decode_image_bytes(&bytes),
+                Err(e) => Err(e),
+            };
+            let result = match decoded {
+                Ok(data) => LoadResult::Success { key, handle, data },
+                Err(e) => {
+                    log::error!("Failed to load image '{url}': {e}");
+                    LoadResult::Failed { key }
+                }
+            };
+            results.lock().unwrap_or_else(|e| e.into_inner()).push(result);
+        });
+    }
+
+    #[cfg(all(feature = "image", not(target_arch = "wasm32")))]
     fn spawn_load(&self, key: String, handle: ImageHandle, path: String) {
         let results = self.bg_results.clone();
         std::thread::spawn(move || match std::fs::read(&path) {
@@ -1172,7 +1199,13 @@ impl ImageStore {
         }
     }
 
-    #[cfg(feature = "image-network")]
+    /// wasm: `fetch` браузера, `image-network` (ureq) не нужен.
+    #[cfg(all(feature = "image", target_arch = "wasm32"))]
+    fn spawn_url_load(&self, key: String, handle: ImageHandle, url: String) {
+        self.spawn_fetch(key, handle, url);
+    }
+
+    #[cfg(all(feature = "image-network", not(target_arch = "wasm32")))]
     fn spawn_url_load(&self, key: String, handle: ImageHandle, url: String) {
         let results = self.bg_results.clone();
         std::thread::spawn(move || {
@@ -1207,7 +1240,10 @@ impl ImageStore {
         });
     }
 
-    #[cfg(not(feature = "image-network"))]
+    #[cfg(any(
+        all(not(feature = "image-network"), not(target_arch = "wasm32")),
+        all(not(feature = "image"), target_arch = "wasm32")
+    ))]
     fn spawn_url_load(&mut self, key: String, _handle: ImageHandle, _url: String) {
         log::warn!(
             "Image URL loading requires 'image-network' feature. Image '{}' will not load.",
@@ -1217,6 +1253,15 @@ impl ImageStore {
             entry.state = ImageLoadState::Failed;
         }
     }
+}
+
+/// Работа вне текущего кадра: поток, а в браузере (потоков нет) — задача цикла событий.
+#[cfg(feature = "image")]
+fn run_background(work: impl FnOnce() + Send + 'static) {
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::spawn(work);
+    #[cfg(target_arch = "wasm32")]
+    crate::web::spawn_local(async move { work() });
 }
 
 /// Декодировать с поворотом по EXIF (снимки с камеры телефона хранятся

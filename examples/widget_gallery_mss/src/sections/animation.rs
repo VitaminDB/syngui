@@ -190,7 +190,7 @@ pub fn build_animation_section() -> impl Widget {
             .child(label("Transform"))
             .child(
                 Column::new()
-                    .gap(4.0)
+                    .gap(18.0)
                     .child(label("Scale — EaseInOutQuad"))
                     .child(
                         Animated::new(
@@ -228,7 +228,7 @@ pub fn build_animation_section() -> impl Widget {
             )
             .child(
                 Column::new()
-                    .gap(4.0)
+                    .gap(18.0)
                     .child(label("Rotate — 360° EaseInOutExpo"))
                     .child(
                         Animated::new(
@@ -371,7 +371,7 @@ pub fn build_animation_section() -> impl Widget {
             )
             .child(
                 Column::new()
-                    .gap(4.0)
+                    .gap(18.0)
                     .child(label("PingPong Scale (breathing effect)"))
                     .child(
                         Animated::new(
@@ -392,7 +392,7 @@ pub fn build_animation_section() -> impl Widget {
             .child(label("Delay"))
             .child(
                 Column::new()
-                    .gap(4.0)
+                    .gap(18.0)
                     .child(label("Staggered delay (0ms, 200ms, 400ms)"))
                     .child(
                         Row::new()
@@ -467,7 +467,7 @@ pub fn build_animation_section() -> impl Widget {
             .child(label("Combined Animations"))
             .child(
                 Column::new()
-                    .gap(4.0)
+                    .gap(18.0)
                     .child(label("Translate + Scale + Rotate + Opacity"))
                     .child(
                         Animated::new(

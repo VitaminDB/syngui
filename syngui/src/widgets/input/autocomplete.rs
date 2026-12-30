@@ -288,11 +288,12 @@ impl Element for AutocompleteElement {
 
         let border_color = if self.focused { accent } else { border_base };
 
+        let (radii, border_w) = self.mss.field_frame(self.bounds, self.focused);
         list.push_rect_bordered(
             self.bounds,
             bg,
-            [8.0; 4],
-            Border::new(if self.focused { 2.0 } else { 1.0 }, border_color),
+            radii,
+            Border::new(border_w, border_color),
         );
 
         let text_rect = Rect::new(
@@ -376,7 +377,7 @@ impl Element for AutocompleteElement {
                 .mss_popup_hover_bg
                 .unwrap_or_else(|| popup_bg.darken(0.05));
 
-            let menu_radius: f32 = 8.0;
+            let menu_radius: f32 = radii[2].min(8.0);
             let menu_bw: f32 = 1.0;
             list.begin_overlay();
             list.push_shadow(

@@ -20,6 +20,7 @@ pub fn build_menus_section() -> impl Widget {
                     .child(
                         Row::new()
                             .gap(8.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
                             .child({
                                 Button::new("Open Menu").on_click_at(move |click_pos| {
                                     menu_pos.set(click_pos);
@@ -76,7 +77,6 @@ pub fn build_menus_section() -> impl Widget {
                         ContextMenu::new()
                             .child(
                                 DecoratedBox::new()
-                                    .style("background-color", Color::from_hex("#F3F4F6"))
                                     .child(
                                         Padding::all(16.0).child(
                                             Text::new("Right-click me for a context menu")

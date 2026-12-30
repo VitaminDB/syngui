@@ -560,13 +560,13 @@ impl Element for TimePickerElement {
         let border_color = if self.is_open { accent } else { border_base };
         let font = self.font_size();
         let input_h = self.input_height();
-        let radius = self.mss.border_radius_uniform(input_h, 8.0);
 
+        let (radii, border_w) = self.mss.field_frame(self.bounds, self.is_open);
         list.push_rect_bordered(
             self.bounds,
             bg,
-            [radius; 4],
-            Border::new(if self.is_open { 2.0 } else { 1.0 }, border_color),
+            radii,
+            Border::new(border_w, border_color),
         );
 
         let text_rect = Rect::new(

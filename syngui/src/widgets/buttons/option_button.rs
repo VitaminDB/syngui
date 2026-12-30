@@ -180,9 +180,9 @@ impl Element for OptionButtonElement {
             )
         } else if self.pressed {
             if self.hover {
-                (accent.darken(0.1), Color::WHITE, None)
+                (accent.darken(0.1), accent.readable_on(), None)
             } else {
-                (accent, Color::WHITE, None)
+                (accent, accent.readable_on(), None)
             }
         } else if self.hover {
             (

@@ -23,6 +23,9 @@ use super::types::{
     palette_color, LegendConfig, LegendPosition, PieLabelPosition, PieSlice, TooltipConfig,
 };
 
+/// От края круга до внешней подписи.
+const OUTSIDE_LABEL_GAP: f32 = 24.0;
+
 fn arc_quads(
     cx: f32,
     cy: f32,
@@ -352,17 +355,34 @@ impl PieChartElement {
     fn pie_geometry(&self, padding: [f32; 4], legend_h: f32, title_h: f32) -> (f32, f32, f32, f32) {
         let inner_w = self.bounds.size.width - padding[0] - padding[2];
         let inner_h = self.bounds.size.height - padding[1] - padding[3] - legend_h - title_h;
-        // Резерв под внешние подписи: выносная линия (+24) + строка текста.
-        // 70px было чрезмерно и «схлопывало» кольцо, особенно когда снизу есть
-        // легенда и по высоте остаётся мало места.
-        let label_margin = match self.label_position {
-            PieLabelPosition::Outside => 46.0,
-            _ => 0.0,
-        };
-        let available = (inner_w - label_margin * 2.0)
-            .min(inner_h - label_margin * 2.0)
-            .max(20.0);
-        let outer_r = available * 0.5;
+        let mut outer_r = inner_w.min(inner_h) * 0.5;
+        // Внешние подписи: радиус такой, чтобы каждая (выносная линия + текст
+        // своей длины) поместилась в поле диаграммы.
+        if self.label_position == PieLabelPosition::Outside {
+            let font = self.mss_label_font_size.unwrap_or(11.0);
+            let total: f64 = self.slices.iter().map(|s| s.value).sum();
+            for (i, (slice, (start, end))) in
+                self.slices.iter().zip(&self.slice_angles).enumerate()
+            {
+                if !self.anim.is_series_visible(i) {
+                    continue;
+                }
+                let mid = (start + end) * 0.5;
+                let text_w = estimate_text_width(
+                    &self.format_label(slice, total),
+                    font,
+                    self.text_measure.as_ref(),
+                );
+                let (cos, sin) = (mid.cos().abs(), mid.sin().abs());
+                if cos > 0.01 {
+                    outer_r = outer_r.min((inner_w * 0.5 - text_w) / cos - OUTSIDE_LABEL_GAP);
+                }
+                if sin > 0.01 {
+                    outer_r = outer_r.min((inner_h * 0.5 - font) / sin - OUTSIDE_LABEL_GAP);
+                }
+            }
+        }
+        let outer_r = outer_r.max(10.0);
         let inner_r = outer_r * self.inner_radius;
 
         let cx = self.bounds.origin.x + padding[0] + inner_w * 0.5;
@@ -576,7 +596,7 @@ impl Element for PieChartElement {
                     }
                     PieLabelPosition::Outside => {
                         let edge_r = outer_r + 8.0;
-                        let label_r = outer_r + 24.0;
+                        let label_r = outer_r + OUTSIDE_LABEL_GAP;
                         let (ex, ey) = polar_to_cartesian(cx, cy, edge_r, mid_angle);
                         let (lx, ly) = polar_to_cartesian(cx, cy, label_r, mid_angle);
 

@@ -19,7 +19,7 @@
 
     /* Inline code */
     --md-code-bg: var(--bg-elevated);
-    --md-code-color: #E11D48;
+    --md-code-color: var(--error);
     --md-code-font-size: 13px;
     --md-code-padding-h: 6px;
     --md-code-radius: 4px;
@@ -43,6 +43,7 @@
     --md-list-indent: 24px;
     --md-bullet-color: var(--text-muted);
     --md-checkbox-color: var(--accent);
+    --md-checkbox-check-color: var(--on-accent);
 
     /* Tables */
     --md-table-border-color: var(--border);

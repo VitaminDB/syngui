@@ -271,12 +271,9 @@ impl DecoratedBoxElement {
                 effects.push(Effect::Noise { intensity });
             }
         }
-        if let Some(radius) = self.mss.vignette {
-            if radius > 0.0 {
-                effects.push(Effect::Vignette {
-                    radius,
-                    softness: 0.3,
-                });
+        if let Some(strength) = self.mss.vignette {
+            if strength > 0.0 {
+                effects.push(Effect::vignette_strength(strength));
             }
         }
 

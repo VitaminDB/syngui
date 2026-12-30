@@ -167,64 +167,73 @@ pub struct RichTextElement {
 }
 
 impl RichTextElement {
-    fn span_width(&self, span: &TextSpan, default_size: f32) -> f32 {
-        let fs = span.font_size.unwrap_or(default_size);
+    fn text_width(&self, span: &TextSpan, text: &str) -> f32 {
+        let fs = span.font_size.unwrap_or(self.default_font_size);
+        let chars = text.chars().count();
         self.text_measure
             .as_ref()
-            .map(|tm| {
-                tm.measure_text_width_styled(
-                    &span.text,
-                    fs,
-                    span.text.chars().count(),
-                    span.bold,
-                    None,
-                )
-            })
+            .map(|tm| tm.measure_text_width_styled(text, fs, chars, span.bold, None))
             .unwrap_or_else(|| {
                 let factor = if span.bold {
                     CHAR_WIDTH_FACTOR * 1.1
                 } else {
                     CHAR_WIDTH_FACTOR
                 };
-                span.text.chars().count() as f32 * fs * factor
+                chars as f32 * fs * factor
             })
     }
 
+    /// Строки: куски `(номер фрагмента, начало, конец)` в байтах. Перенос — по
+    /// словам, в том числе внутри фрагмента; пробел на месте переноса не рисуется,
+    /// `\n` начинает новую строку.
     fn compute_lines(&self, max_w: f32) -> Vec<Vec<(usize, usize, usize)>> {
         if self.spans.is_empty() {
             return vec![];
         }
 
-        let mut lines: Vec<Vec<usize>> = vec![vec![]];
-        let mut current_x = 0.0f32;
+        let mut lines: Vec<Vec<(usize, usize, usize)>> = vec![vec![]];
+        let mut line_w = 0.0f32;
 
         for (i, span) in self.spans.iter().enumerate() {
-            let sw = self.span_width(span, self.default_font_size);
-
-            if self.wrap && current_x + sw > max_w && current_x > 0.0 {
-                lines.push(vec![]);
-                current_x = 0.0;
+            let mut start = 0;
+            for word in span.text.split_inclusive([' ', '\n']) {
+                let end = start + word.len();
+                let newline = word.ends_with('\n');
+                let bare = word.trim_end_matches([' ', '\n']);
+                let bare_w = self.text_width(span, bare);
+                if self.wrap && line_w > 0.0 && !bare.is_empty() && line_w + bare_w > max_w {
+                    lines.push(vec![]);
+                    line_w = 0.0;
+                }
+                let at_wrap = line_w == 0.0 && lines.len() > 1;
+                let visible = word.trim_end_matches('\n');
+                if !(visible.is_empty() || at_wrap && bare.is_empty()) {
+                    let line = lines.last_mut().unwrap();
+                    match line.last_mut() {
+                        Some(last) if last.0 == i && last.2 == start => {
+                            last.2 = start + visible.len();
+                        }
+                        _ => line.push((i, start, start + visible.len())),
+                    }
+                    line_w += self.text_width(span, visible);
+                }
+                if newline {
+                    lines.push(vec![]);
+                    line_w = 0.0;
+                }
+                start = end;
             }
-
-            lines.last_mut().unwrap().push(i);
-            current_x += sw;
         }
 
         lines
-            .into_iter()
-            .map(|line| {
-                line.into_iter()
-                    .map(|i| (i, 0, self.spans[i].text.len()))
-                    .collect()
-            })
-            .collect()
     }
 
     fn line_max_font_size(&self, span_indices: &[(usize, usize, usize)]) -> f32 {
         span_indices
             .iter()
             .map(|(i, _, _)| self.spans[*i].font_size.unwrap_or(self.default_font_size))
-            .fold(0.0f32, f32::max)
+            .reduce(f32::max)
+            .unwrap_or(self.default_font_size)
     }
 }
 
@@ -259,7 +268,7 @@ impl Element for RichTextElement {
 
             let line_w: f32 = line
                 .iter()
-                .map(|(i, _, _)| self.span_width(&self.spans[*i], self.default_font_size))
+                .map(|(i, a, b)| self.text_width(&self.spans[*i], &self.spans[*i].text[*a..*b]))
                 .sum();
             max_line_width = max_line_width.max(line_w);
         }
@@ -290,11 +299,12 @@ impl Element for RichTextElement {
             let line_h = line_fs * self.line_height;
             let mut x = self.bounds.x();
 
-            for &(span_idx, _, _) in line {
+            for &(span_idx, a, b) in line {
                 let span = &self.spans[span_idx];
                 let fs = span.font_size.unwrap_or(self.default_font_size);
                 let color = span.color.unwrap_or(effective_default);
-                let sw = self.span_width(span, self.default_font_size);
+                let text = &span.text[a..b];
+                let sw = self.text_width(span, text);
 
                 let text_y = y + (line_h - fs) / 2.0;
                 let font_weight: u16 = if span.bold { 700 } else { 400 };
@@ -302,7 +312,7 @@ impl Element for RichTextElement {
                 let rect = Rect::new(Point::new(x, baseline_y), Size::new(sw, 0.0));
                 let prev_italic = list.set_text_italic(span.italic);
                 list.push_text_aligned(
-                    &span.text,
+                    text,
                     rect,
                     color,
                     fs,

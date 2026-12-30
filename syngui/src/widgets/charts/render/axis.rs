@@ -158,19 +158,31 @@ pub fn render_y_axis(
     }
 
     if let Some(ref title) = config.title {
+        // Длинное название не переносится по буквам в узком поле подписей, а
+        // продолжается вправо над графиком.
+        let width = estimate_text_width(title, colors.title_font_size, None) * 1.2;
         let title_rect = Rect::new(
             Point::new(
                 plot.origin.x - 50.0,
                 plot.origin.y - colors.title_font_size - 4.0,
             ),
-            Size::new(50.0, colors.title_font_size + 4.0),
+            Size::new(width.max(50.0), colors.title_font_size + 4.0),
         );
-        list.push_text_centered(
-            title,
-            title_rect,
-            colors.title_color,
-            colors.title_font_size,
-        );
+        if width <= 50.0 {
+            list.push_text_centered(
+                title,
+                title_rect,
+                colors.title_color,
+                colors.title_font_size,
+            );
+        } else {
+            list.push_text(
+                title,
+                title_rect,
+                colors.title_color,
+                colors.title_font_size,
+            );
+        }
     }
 }
 

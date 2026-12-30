@@ -370,6 +370,23 @@ fn cross_turn(a: Point, b: Point, c: Point) -> f32 {
     (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
 }
 
+/// Можно ли залить полигон веером из первой точки: все треугольники веера
+/// обходятся в одну сторону (выпуклый контур, сектор от центра).
+pub fn fan_is_valid(points: &[Point]) -> bool {
+    let mut sign = 0.0f32;
+    for w in points[1..].windows(2) {
+        let turn = cross_turn(points[0], w[0], w[1]);
+        if turn.abs() < 1e-3 {
+            continue;
+        }
+        if sign * turn < 0.0 {
+            return false;
+        }
+        sign = turn;
+    }
+    true
+}
+
 /// Заливка произвольного простого полигона (в т.ч. невыпуклого) методом
 /// ear-clipping. В отличие от `tessellate_fill_polygon` (триангуляция веером,
 /// верна только для выпуклых), корректно заливает Г-/П-образные контуры.
@@ -690,6 +707,23 @@ fn midpoint(a: Point, b: Point) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fan_valid_only_when_all_triangles_turn_one_way() {
+        let p = |x: f32, y: f32| Point::new(x, y);
+        let square = [p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(0.0, 10.0)];
+        assert!(fan_is_valid(&square));
+        // Г-образный контур: веер из первой вершины вылезает за вырез.
+        let notch = [
+            p(0.0, 0.0),
+            p(4.0, 0.0),
+            p(4.0, 6.0),
+            p(10.0, 6.0),
+            p(10.0, 10.0),
+            p(0.0, 10.0),
+        ];
+        assert!(!fan_is_valid(&[&notch[1..], &notch[..1]].concat()));
+    }
 
     fn p(x: f32, y: f32) -> Point {
         Point::new(x, y)

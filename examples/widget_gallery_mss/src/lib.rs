@@ -202,16 +202,19 @@ const SECTIONS: &[Section] = &[
         icon: "\u{EA0B}",
         group: "effects",
     },
+    #[cfg(feature = "map")]
     Section {
         key: "map",
         icon: "\u{E55B}",
         group: "plugins",
     },
+    #[cfg(feature = "ffmpeg")]
     Section {
         key: "ffmpeg-video",
         icon: "\u{E02C}",
         group: "plugins",
     },
+    #[cfg(feature = "terminal")]
     Section {
         key: "terminal",
         icon: "\u{EB8E}",
@@ -240,6 +243,12 @@ fn register_fonts() {
         "JetBrains Mono",
         &include_bytes!("../assets/fonts/JetBrainsMono.ttf")[..],
     );
+    // В браузере нет системных шрифтов: `monospace` (код в Markdown) — тот же файл.
+    #[cfg(target_arch = "wasm32")]
+    syngui::text::register_font(
+        "monospace",
+        &include_bytes!("../assets/fonts/JetBrainsMono.ttf")[..],
+    );
 }
 
 fn route_keys() -> Vec<String> {
@@ -247,13 +256,16 @@ fn route_keys() -> Vec<String> {
 }
 
 /// Начальное оформление: `GALLERY_DESIGN`, иначе Studio; тёмное — по системе
-/// или `GALLERY_DARK=1|0`.
+/// или `GALLERY_DARK=1|0`. В браузере — `?design=aurora&theme=dark|light`.
 fn initial_design() -> (String, bool) {
-    let design = std::env::var("GALLERY_DESIGN").unwrap_or_default();
+    let design = syngui::web::query_param("design")
+        .or_else(|| std::env::var("GALLERY_DESIGN").ok())
+        .unwrap_or_default();
     let design = theme_data::find_design(&design).id.to_string();
-    let dark = match std::env::var("GALLERY_DARK").ok().as_deref() {
-        Some("1") => true,
-        Some("0") => false,
+    let dark = syngui::web::query_param("theme").or_else(|| std::env::var("GALLERY_DARK").ok());
+    let dark = match dark.as_deref() {
+        Some("1" | "dark") => true,
+        Some("0" | "light") => false,
         _ => syngui::appearance::read_system_appearance().is_dark(),
     };
     (design, dark)
@@ -398,6 +410,7 @@ pub fn run_app() {
         .gpu_backend(GpuBackend::Auto)
         .gpu_power(GpuPowerPreference::LowPower)
         .with_font_url("fonts/DejaVuSans.ttf")
+        .with_bold_font_url("fonts/DejaVuSans-Bold.ttf")
         .with_emoji_font_url("fonts/NotoColorEmoji.ttf")
         .with_icon_font(syngui::text::icon_fonts::material::FONT_DATA)
         .with_styles_str(&initial_mss)
@@ -473,6 +486,9 @@ fn build_sidebar(design: &str) -> impl Widget {
                             .cross_axis_alignment(CrossAxisAlignment::Stretch);
                         let mut n = 0;
                         for group in GROUPS {
+                            if !SECTIONS.iter().any(|s| s.group == *group) {
+                                continue;
+                            }
                             col = col.child(
                                 Text::new(tr!(&format!("gallery.group.{group}")))
                                     .class("nav-group"),

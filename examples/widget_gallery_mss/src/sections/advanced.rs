@@ -17,9 +17,9 @@ use syngui::widgets::*;
 
 use super::{label, rtext, section_card, section_title};
 
-const PIC_CITY: &str = "examples/widget_gallery_mss/pics/city.jpg";
-const PIC_NATURE: &str = "examples/widget_gallery_mss/pics/nature.jpg";
-const PIC_ABSTRACT: &str = "examples/widget_gallery_mss/pics/abstract.jpg";
+const PIC_CITY: (&str, &[u8]) = super::pics::CITY;
+const PIC_NATURE: (&str, &[u8]) = super::pics::NATURE;
+const PIC_ABSTRACT: (&str, &[u8]) = super::pics::ABSTRACT;
 
 pub fn build_advanced_section() -> impl Widget {
     Column::new()
@@ -704,7 +704,7 @@ fn viewports_card() -> impl Widget {
             Row::new()
                 .gap(24.0)
                 .child(
-                    Image::new(PIC_NATURE)
+                    super::picture(PIC_NATURE)
                         .fit(ImageFit::Cover)
                         .class("adv-board-pic"),
                 )
@@ -713,7 +713,7 @@ fn viewports_card() -> impl Widget {
                     "Колесо — масштаб,\nлевая кнопка — сдвиг",
                 ))
                 .child(
-                    Image::new(PIC_ABSTRACT)
+                    super::picture(PIC_ABSTRACT)
                         .fit(ImageFit::Cover)
                         .class("adv-board-pic"),
                 ),
@@ -767,7 +767,7 @@ fn viewports_card() -> impl Widget {
                         .child(DecoratedBox::new().class("adv-viewport-host").child(super::rx(move || {
                             let (seq, c) = cmd.get();
                             Box::new(
-                                ImageViewport::new(PIC_CITY)
+                                ImageViewport::from_bytes(PIC_CITY.0, PIC_CITY.1.to_vec())
                                     .command(seq, c)
                                     .quarter_turns(turns.get())
                                     .info(info)
@@ -875,14 +875,14 @@ fn waveform_card() -> impl Widget {
 
 // ─── AspectRatio + ScaleBox ─────────────────────────────────────────────────
 
-fn ratio_frame(ratio: f32, caption: &str, pic: &'static str) -> impl Widget {
+fn ratio_frame(ratio: f32, caption: &str, pic: (&'static str, &'static [u8])) -> impl Widget {
     Column::new()
         .gap(6.0)
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .child(
             AspectRatio::new(ratio)
                 .max_height(230.0)
-                .child(Image::new(pic).fit(ImageFit::Cover).class("adv-ratio-pic"))
+                .child(super::picture(pic).fit(ImageFit::Cover).class("adv-ratio-pic"))
                 .class("adv-ratio"),
         )
         .child(Text::new(caption).class("adv-caption"))

@@ -51,8 +51,8 @@
     border-radius: 12px;
     background: linear-gradient(160deg, var(--bg-surface), var(--bg-base));
 }
-.lt-pstage-ps { width: 280px; height: 150px; }
-.lt-card-ps { width: 304px; }
+.lt-pstage-ps { width: 316px; height: 150px; }
+.lt-card-ps { width: 340px; }
 .lt-pstage-center { justify-content: center; align-items: center; }
 .lt-stage-text { color: var(--text-subtle); font-size: 12px; }
 .lt-glass {
@@ -62,6 +62,7 @@
     border: 1px solid var(--glass-border);
     box-shadow: 0 6px 18px var(--shadow-color);
 }
+.lt-pstage-fill { width: 100%; height: 100%; justify-content: center; align-items: center; }
 .lt-glass-text { color: var(--text); font-size: 12px; font-family: "monospace"; }
 
 /* Пресеты + переопределения из MSS */

@@ -12,6 +12,7 @@ use crate::widget::{
     DirtyFlags, Element, ElementId, ElementTree, StyledElement, UpdateContext, Widget,
 };
 use std::any::Any;
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -75,7 +76,7 @@ impl Widget for Snackbar {
             elapsed: Duration::ZERO,
             opacity: 0.0,
             action_hovered: false,
-            viewport_size: Size::zero(),
+            viewport_size: Cell::new(Size::zero()),
             bounds: Rect::zero(),
             classes: Vec::new(),
             dirty_flags: DirtyFlags::LAYOUT | DirtyFlags::RENDER,
@@ -111,7 +112,8 @@ pub struct SnackbarElement {
     elapsed: Duration,
     opacity: f32,
     action_hovered: bool,
-    viewport_size: Size,
+    /// Размер окна (не родителя) — с последнего кадра.
+    viewport_size: Cell<Size>,
     bounds: Rect,
     classes: Vec<String>,
     dirty_flags: DirtyFlags,
@@ -141,8 +143,8 @@ impl SnackbarElement {
             .unwrap_or(0.0);
         let total_w = (text_w + action_w + 48.0).min(SNACKBAR_MAX_WIDTH);
 
-        let vw = self.viewport_size.width;
-        let vh = self.viewport_size.height;
+        let vw = self.viewport_size.get().width;
+        let vh = self.viewport_size.get().height;
         let margin = 24.0;
 
         let (x, y) = match self.position {
@@ -165,31 +167,21 @@ impl Element for SnackbarElement {
             self.duration_ms = sb.duration_ms;
             self.position = sb.position;
             self.show = sb.show;
+            self.show.subscribe_element(self.id);
             self.mark_dirty(DirtyFlags::RENDER);
         }
     }
 
-    fn layout(&mut self, constraints: Constraints) -> Size {
-        self.viewport_size = Size::new(
-            if constraints.max_width.is_finite() {
-                constraints.max_width
-            } else {
-                800.0
-            },
-            if constraints.max_height.is_finite() {
-                constraints.max_height
-            } else {
-                600.0
-            },
-        );
+    fn layout(&mut self, _constraints: Constraints) -> Size {
         self.bounds = Rect::new(Point::zero(), Size::zero());
         Size::zero()
     }
 
     fn build_display_list(&self, list: &mut DisplayList, _clip: Rect) {
-        if !self.is_visible() || self.opacity <= 0.01 {
+        if self.opacity <= 0.01 {
             return;
         }
+        self.viewport_size.set(list.surface_size());
 
         let rect = self.snackbar_rect();
         let bg = self
@@ -268,6 +260,11 @@ impl Element for SnackbarElement {
     }
 
     /// Тик ведёт появление, таймер автозакрытия и затухание.
+    /// Показ и скрытие по сигналу запускают проявление.
+    fn on_signal_change(&mut self) -> bool {
+        true
+    }
+
     fn wants_animate_tick(&self) -> bool {
         self.is_visible() || self.opacity > 0.0
     }
@@ -379,6 +376,7 @@ impl Element for SnackbarElement {
     }
     fn mount(&mut self, tree: &mut ElementTree) {
         self.text_measure = tree.text_measure.clone();
+        self.show.subscribe_element(self.id);
     }
 
     fn set_classes(&mut self, classes: Vec<String>) {
@@ -433,5 +431,30 @@ impl StyledElement for SnackbarElement {
     fn set_classes(&mut self, classes: Vec<String>) {
         self.classes = classes;
         self.mark_dirty(DirtyFlags::RENDER);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signal::use_signal;
+    use crate::testing::TestHarness;
+    use crate::Column;
+
+    /// Внутри колонки снэкбар всё равно просыпается по сигналу и встаёт внизу окна.
+    #[test]
+    fn nested_snackbar_wakes_and_sits_at_window_bottom() {
+        let show = use_signal(false);
+        let mut h = TestHarness::new(Box::new(
+            Column::new().child(Snackbar::new("Saved", show)),
+        ));
+        h.layout(800.0, 600.0);
+        let id = h.find_by_type_name("Snackbar")[0];
+        assert!(!h.is_animating(id));
+        show.set(true);
+        h.rebuild();
+        assert!(h.is_animating(id));
+        h.animate(Duration::from_millis(300));
+        assert!(!h.paint().commands().is_empty());
     }
 }

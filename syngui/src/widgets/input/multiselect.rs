@@ -340,11 +340,12 @@ impl Element for MultiselectElement {
 
         let border_color = if self.is_open { primary } else { border };
 
+        let (radii, border_w) = self.mss.field_frame(self.bounds, self.is_open);
         list.push_rect_bordered(
             self.bounds,
             bg,
-            [8.0; 4],
-            Border::new(if self.is_open { 2.0 } else { 1.0 }, border_color),
+            radii,
+            Border::new(border_w, border_color),
         );
 
         if self.selected.is_empty() {
@@ -459,7 +460,7 @@ impl Element for MultiselectElement {
             let popup_muted = popup_fg.with_alpha(0.5);
 
             list.begin_overlay();
-            let menu_radius: f32 = 8.0;
+            let menu_radius: f32 = radii[2].min(8.0);
             let menu_bw: f32 = 1.0;
             list.push_shadow(
                 dd,
@@ -606,7 +607,7 @@ impl Element for MultiselectElement {
                         Point::new(cb_rect.x() + 2.0, cb_rect.y() + 1.0),
                         Size::new(12.0, 14.0),
                     );
-                    list.push_text("\u{E5CA}", check_rect, Color::WHITE, 11.0);
+                    list.push_text("\u{E5CA}", check_rect, popup_accent.readable_on(), 11.0);
                 } else {
                     list.push_rect_bordered(
                         cb_rect,

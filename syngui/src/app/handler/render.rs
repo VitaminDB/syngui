@@ -512,6 +512,14 @@ impl AppHandler {
                         .set_emoji_font_data(emoji_data);
                     font_changed = true;
                 }
+                if let Some(bold) = self.pending_bold_font.borrow_mut().take() {
+                    renderer
+                        .font_atlas
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .set_bold_font_data(bold);
+                    font_changed = true;
+                }
                 let fallback_fonts = std::mem::take(&mut *self.pending_fallback_fonts.borrow_mut());
                 for data in fallback_fonts {
                     renderer

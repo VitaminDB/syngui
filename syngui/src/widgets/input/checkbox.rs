@@ -266,7 +266,7 @@ impl Element for CheckboxElement {
             let check_color = if self.disabled {
                 base_fg.with_alpha(check_alpha)
             } else {
-                Color::WHITE.with_alpha(check_alpha)
+                primary.readable_on().with_alpha(check_alpha)
             };
             let scale = {
                 let t = reveal;

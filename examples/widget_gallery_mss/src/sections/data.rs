@@ -216,7 +216,7 @@ pub fn build_data_section() -> impl Widget {
                                     format!("{}", i + 1),
                                     format!("{} {}", name, i / names.len() + 1),
                                     format!(
-                                        "{}{}{}",
+                                        "{}{}@{}",
                                         name.to_lowercase(),
                                         i + 1,
                                         domains[i % domains.len()]

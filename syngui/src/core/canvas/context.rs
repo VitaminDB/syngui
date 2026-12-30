@@ -404,7 +404,11 @@ impl CanvasContext {
             return;
         }
         let pts: Vec<Point> = points.iter().map(|&(x, y)| self.to_screen(x, y)).collect();
-        if self.paint.feather > 0.0 {
+        // Веер из первой точки верен не для всякого контура (площадь под
+        // графиком, Г-образные фигуры) — такие режутся по «ушам».
+        if pts.len() <= 512 && !fan_is_valid(&pts) {
+            tessellate_fill_polygon_concave(&pts, self.paint.color, &mut self.output);
+        } else if self.paint.feather > 0.0 {
             tessellate_fill_polygon_aa(
                 &pts,
                 self.paint.color,

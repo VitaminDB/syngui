@@ -333,7 +333,7 @@ fn fs_effect(in: VertexOutput) -> vec4<f32> {
         let dist = length(centered) * 2.0;
         let radius = pp.params.x;
         let softness = pp.params.y;
-        let vignette_val = smoothstep(radius, radius - softness, dist);
+        let vignette_val = 1.0 - smoothstep(radius - softness, radius, dist);
         return vec4<f32>(c.rgb * mix(1.0, vignette_val, amount), c.a);
     }
 

@@ -183,6 +183,9 @@ Calendar, ListView, TabView, Dialog, FloatingWindow, PopupMenu, TableView, TreeV
     border-color: var(--glass-border);
 }
 TabBar { background: transparent; }
+/* Поверхности примеров — стекло, а не сплошная подложка */
+.scroll-container, Carousel, Toolbar { background: var(--glass-bg); }
+Toolbar { border-radius: 14px; }
 Divider { background: var(--glass-border); }
 
 /* Карточка из панели: на стекле --header-bg не виден, поверхность — сиреневая */

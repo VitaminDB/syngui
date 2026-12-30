@@ -223,8 +223,9 @@ impl StepperElement {
             .background_color
             .unwrap_or_else(crate::theme_fallback::fallback_hover)
     }
-    fn white(&self) -> Color {
-        Color::new(1.0, 1.0, 1.0, 1.0)
+    /// Текст и значки на акцентном фоне.
+    fn on_accent(&self) -> Color {
+        self.accent().readable_on()
     }
     fn completed_color(&self) -> Color {
         Color::from_hex("#10B981")
@@ -442,7 +443,7 @@ impl StepperElement {
             let pill_rect = Rect::new(Point::new(r.x() + ox, r.y() + oy), r.size);
 
             let (bg, text_col) = match state {
-                StepState::Active => (self.accent(), self.white()),
+                StepState::Active => (self.accent(), self.on_accent()),
                 StepState::Completed => (self.accent_light(), self.accent()),
                 StepState::Pending => {
                     if is_hover {
@@ -473,7 +474,7 @@ impl StepperElement {
 
             if let Some(ref support) = step.support_text {
                 let support_col = match state {
-                    StepState::Active => self.white().with_alpha(0.8),
+                    StepState::Active => self.on_accent().with_alpha(0.8),
                     _ => text_col.with_alpha(0.6),
                 };
                 let sup_rect = Rect::new(
@@ -552,7 +553,7 @@ impl StepperElement {
             match state {
                 StepState::Completed => {
                     list.push_rect(circle_rect, self.accent(), full_r);
-                    list.push_text_centered("\u{E5CA}", circle_rect, self.white(), circle_d * 0.5);
+                    list.push_text_centered("\u{E5CA}", circle_rect, self.on_accent(), circle_d * 0.5);
                 }
                 StepState::Active => {
                     list.push_rect(circle_rect, self.accent(), full_r);
@@ -561,7 +562,7 @@ impl StepperElement {
                         Point::new(cx + (circle_d - dot_d) / 2.0, oy + (circle_d - dot_d) / 2.0),
                         Size::new(dot_d, dot_d),
                     );
-                    list.push_rect(dot_rect, self.white(), [dot_d / 2.0; 4]);
+                    list.push_rect(dot_rect, self.on_accent(), [dot_d / 2.0; 4]);
                 }
                 StepState::Pending | StepState::Disabled => {
                     let border = Border {
@@ -648,7 +649,7 @@ impl StepperElement {
             match state {
                 StepState::Completed => {
                     list.push_rect(circle_rect, self.accent(), full_r);
-                    list.push_text_centered("\u{E5CA}", circle_rect, self.white(), circle_d * 0.45);
+                    list.push_text_centered("\u{E5CA}", circle_rect, self.on_accent(), circle_d * 0.45);
                 }
                 StepState::Active => {
                     let border = Border {
@@ -774,7 +775,7 @@ impl StepperElement {
 
             let (bg, icon_col) = match state {
                 StepState::Completed | StepState::Active => {
-                    let ic = self.mss.icon_color_selected.unwrap_or_else(|| self.white());
+                    let ic = self.mss.icon_color_selected.unwrap_or_else(|| self.on_accent());
                     (self.accent(), ic)
                 }
                 StepState::Pending => {
@@ -890,7 +891,7 @@ impl StepperElement {
             match state {
                 StepState::Completed => {
                     list.push_rect(circle_rect, self.accent(), full_r);
-                    list.push_text_centered("\u{E5CA}", circle_rect, self.white(), circle_d * 0.6);
+                    list.push_text_centered("\u{E5CA}", circle_rect, self.on_accent(), circle_d * 0.6);
                 }
                 StepState::Active => {
                     let border = Border {

@@ -654,6 +654,9 @@ impl Element for LineChartElement {
             }
         }
 
+        // Метки точек не режутся по краю поля: крайние стоят ровно на границе.
+        // Сами точки за пределами поля (масштаб, сдвиг) не рисуются.
+        list.pop_clip();
         for (i, s) in self.series.iter().enumerate() {
             let opacity = self.anim.series_opacity(i);
             if opacity < 0.01 || !s.style.show_points {
@@ -680,12 +683,10 @@ impl Element for LineChartElement {
                     hover_idx,
                     self.anim.hover_t,
                     self.anim.appear_eased,
-                    plot.origin,
+                    *plot,
                 );
             }
         }
-
-        list.pop_clip();
 
         {
             let mut ctx = CanvasContext::new(Point::zero(), Size::zero());

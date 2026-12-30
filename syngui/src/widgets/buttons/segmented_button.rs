@@ -345,7 +345,14 @@ impl Element for SegmentedButtonElement {
             let text_col = if self.disabled || (seg_off && i != self.selected) {
                 base_fg.with_alpha(0.4)
             } else if i == self.selected {
-                self.selected_fg.unwrap_or(Color::WHITE)
+                self.selected_fg.unwrap_or_else(|| {
+                    // Под полупрозрачной подложкой цвет фона неизвестен.
+                    if selected_bg.a < 0.9 {
+                        Color::WHITE
+                    } else {
+                        selected_bg.readable_on()
+                    }
+                })
             } else {
                 base_fg
             };

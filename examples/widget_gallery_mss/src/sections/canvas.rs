@@ -32,10 +32,9 @@ pub fn build_canvas_section() -> impl Widget {
                         DecoratedBox::new()
                             .child(
                                 Canvas::new(draw_shapes_demo)
-                                    .size(700.0, 280.0)
-                                    .background(Color::from_hex("#F8FAFC")),
+                                    .size(700.0, 280.0),
                             )
-                            .class("canvas-card"),
+                            .class("canvas-card canvas-theme"),
                     ),
             )
             // Bezier curves demo
@@ -45,10 +44,9 @@ pub fn build_canvas_section() -> impl Widget {
                         .child(
                             Canvas::new(draw_bezier_demo)
                                 .size(700.0, 200.0)
-                                .animated(true)
-                                .background(Color::from_hex("#FFFBEB")),
+                                .animated(true),
                         )
-                        .class("canvas-card"),
+                        .class("canvas-card canvas-theme"),
                 ),
             ),
     )

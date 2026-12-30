@@ -271,7 +271,7 @@ impl Element for PaginationElement {
                     };
                     list.push_rect(rect, bg, [btn_radius; 4]);
                     let text_color = if is_current {
-                        Color::WHITE
+                        accent.readable_on()
                     } else {
                         text_color_base
                     };

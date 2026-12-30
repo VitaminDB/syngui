@@ -405,6 +405,16 @@ impl Effect {
         Effect::Vignette { radius, softness }
     }
 
+    /// Виньетка по силе 0..1 (MSS `vignette`): 0 — без эффекта, 1 — тёмные края
+    /// и светлая середина. Расстояние в шейдере: 1 — середина края, 1.41 — угол.
+    pub fn vignette_strength(strength: f32) -> Self {
+        let s = strength.clamp(0.0, 1.0);
+        Effect::Vignette {
+            radius: 1.7 - 0.7 * s,
+            softness: 0.25 + 0.65 * s,
+        }
+    }
+
     pub fn noise(intensity: f32) -> Self {
         Effect::Noise { intensity }
     }

@@ -155,7 +155,7 @@ impl ChipElement {
             .unwrap_or_else(|| Color::from_hex("#3B82F6"));
 
         if self.disabled {
-            return base_bg.with_alpha(0.5);
+            return base_bg.with_alpha(base_bg.a * 0.5);
         }
         if self.selected {
             if self.pressed {
@@ -180,9 +180,9 @@ impl ChipElement {
             .color
             .unwrap_or_else(crate::theme_fallback::fallback_fg);
         if self.disabled {
-            base_fg.with_alpha(0.5)
+            base_fg.with_alpha(base_fg.a * 0.5)
         } else if self.selected {
-            Color::WHITE
+            self.background_color().readable_on()
         } else {
             base_fg
         }

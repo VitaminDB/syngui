@@ -17,7 +17,7 @@ pub fn build() -> impl Widget {
                     section_title("Static Opacity"),
                     label("opacity: 0.0–1.0 — базовый контроль прозрачности элемента"),
 
-                    Row::new().gap(16.0) => [
+                    Flex::new().wrap().gap(16.0) => [
                         filter_card("gradient-sunset", "fx-opacity-100", "100%", "opacity: 1.0"),
                         filter_card("gradient-sunset", "fx-opacity-80", "80%", "opacity: 0.8"),
                         filter_card("gradient-sunset", "fx-opacity-60", "60%", "opacity: 0.6"),

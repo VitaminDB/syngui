@@ -43,6 +43,7 @@ pub fn build_dialogs_section() -> impl Widget {
                     .child(
                         Row::new()
                             .gap(8.0)
+                            .cross_axis_alignment(CrossAxisAlignment::Center)
                             .child({
                                 Button::new("Show Confirm").class("primary").on_click(move || {
                                     confirm_open.set(true);
@@ -139,7 +140,7 @@ pub fn build_dialogs_section() -> impl Widget {
                             .is_open(portal_open)
                             .modal(true)
                             .child(
-                                Card::new().child(
+                                DecoratedBox::new().class("portal-dialog").child(Card::new().child(
                                     Padding::all(24.0).child(
                                         Column::new()
                                             .gap(16.0)
@@ -162,7 +163,7 @@ pub fn build_dialogs_section() -> impl Widget {
                                                     ))
                                             )
                                     )
-                                )
+                                ))
                             )
                     }),
             )

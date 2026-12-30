@@ -13,11 +13,11 @@
 */
 
 .demo-icon-tree {
-    background-color: #FFFFFF;
-    color: #475569;             /* base icon/label color */
-    accent-color: #6366F1;      /* selected label + selected icon (через fallback) */
-    icon-color-hover: #6366F1;  /* hover-иконка подкрашивается accent'ом */
-    border-color: #E2E8F0;
+    background-color: var(--bg-surface);
+    color: var(--text-subtle);  /* base icon/label color */
+    accent-color: var(--accent);      /* selected label + selected icon (через fallback) */
+    icon-color-hover: var(--accent);  /* hover-иконка подкрашивается accent'ом */
+    border-color: var(--border);
     border-radius: 8px;
     border-width: 1px;
 }

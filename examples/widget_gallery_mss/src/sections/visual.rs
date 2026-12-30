@@ -103,6 +103,7 @@ fn build_lottie_demo() -> impl Widget {
         .child(
             Row::new()
                 .gap(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center)
                 .child(
                     Button::new("Play / Pause")
                         .class("secondary")
@@ -112,6 +113,8 @@ fn build_lottie_demo() -> impl Widget {
                 )
                 .child(
                     Slider::new()
+                        .range(0.0, 1.0)
+                        .step(0.01)
                         .value(0.0)
                         .on_change(move |v| progress.set(v))
                         .class("slider-width"),
@@ -252,7 +255,7 @@ pub fn build_visual_section() -> impl Widget {
                                             .child(Text::new("flat, green tint").class("label")),
                                     )
                                     .style("padding", 16.0_f32)
-                                    .style("background-color", Color::from_hex("#E8F5E9")),
+                                    .class("tint-green"),
                             ),
                     ),
             )
@@ -267,7 +270,7 @@ pub fn build_visual_section() -> impl Widget {
                             .child(Chip::new("Default"))
                             .child(Chip::new("Selected").selected(true))
                             .child(Chip::new("Deletable").deletable())
-                            .child(Chip::new("Colored").style("background-color", Color::from_hex("#E3F2FD")))
+                            .child(Chip::new("Colored").class("tint-blue"))
                             .child(Chip::new("Disabled").disabled(true)),
                     ),
             )
@@ -406,7 +409,7 @@ pub fn build_visual_section() -> impl Widget {
                                         Column::new()
                                             .gap(4.0)
                                             .child(
-                                                Image::new("examples/widget_gallery_mss/pics/nature.jpg")
+                                                super::picture(super::pics::NATURE)
                                                     .fit(ImageFit::Cover)
                                                     .style("width", 160.0_f32)
                                                     .style("height", 120.0_f32),
@@ -421,7 +424,7 @@ pub fn build_visual_section() -> impl Widget {
                                         Column::new()
                                             .gap(4.0)
                                             .child(
-                                                Image::new("examples/widget_gallery_mss/pics/city.jpg")
+                                                super::picture(super::pics::CITY)
                                                     .fit(ImageFit::Contain)
                                                     .style("width", 160.0_f32)
                                                     .style("height", 120.0_f32),
@@ -436,7 +439,7 @@ pub fn build_visual_section() -> impl Widget {
                                         Column::new()
                                             .gap(4.0)
                                             .child(
-                                                Image::new("examples/widget_gallery_mss/pics/abstract.jpg")
+                                                super::picture(super::pics::ABSTRACT)
                                                     .tint(Color::new(0.8, 0.9, 1.0, 1.0))
                                                     .style("width", 160.0_f32)
                                                     .style("height", 120.0_f32),
@@ -471,7 +474,7 @@ pub fn build_visual_section() -> impl Widget {
                             .span("Small ", |s| s.font_size(10.0))
                             .span("Medium ", |s| s.font_size(14.0))
                             .span("Large ", |s| s.font_size(20.0))
-                            .span("Extra Large", |s| s.font_size(28.0).bold().color(Color::from_hex("#1F2937"))),
+                            .span("Extra Large", |s| s.font_size(28.0).bold()),
                     ),
             ),
     )

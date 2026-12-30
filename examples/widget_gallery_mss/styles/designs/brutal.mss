@@ -148,7 +148,8 @@ Toggle { border: 2px solid var(--ink); background: var(--bg-elevated); &:checked
 ProgressBar { height: 14px; border: 2px solid var(--ink); border-radius: 0px; background: var(--bg-surface); color: var(--accent); }
 Slider { height: 8px; border-radius: 0px; background: var(--bg-overlay); }
 Chip { border-radius: 0px; border: 2px solid var(--ink); background-color: var(--glow-1); color: #0f0f0f; font-weight: 700; }
-Tab { font-weight: 700; &:selected { color: var(--text); border-bottom-color: var(--ink); background: var(--glow-1); } }
+Chip.tint-blue { color: var(--text); }
+Tab { font-weight: 700; &:selected { color: #0f0f0f; border-bottom-color: var(--ink); background: var(--glow-1); } }
 TabBar { border-bottom: 3px solid var(--ink); }
 Calendar, ListView, TabView, Dialog, FloatingWindow, PopupMenu, TableView, TreeView, PropertyGrid {
     border-color: var(--ink);
