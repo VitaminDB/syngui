@@ -188,6 +188,7 @@ impl Widget for VirtualList {
             stick: self.follow_end,
             velocity: 0.0,
             is_coasting: false,
+            coast_friction: FRICTION,
             measured_width: 0.0,
             window_viewport_h: 0.0,
             built: None,
@@ -273,6 +274,8 @@ struct VirtualListElement {
     stick: bool,
     velocity: f32,
     is_coasting: bool,
+    /// Трение текущего доката: у колеса — по настройке `WheelMomentum`.
+    coast_friction: f32,
 
     measured_width: f32,
     window_viewport_h: f32,
@@ -768,9 +771,19 @@ impl Element for VirtualListElement {
                 if (self.scroll_y - old).abs() < 0.001 {
                     return EventResult::Handled;
                 }
-                let alpha = 0.3;
-                self.velocity = self.velocity * (1.0 - alpha) + delta_y * VELOCITY_SCALE * alpha;
-                self.is_coasting = true;
+                match crate::widgets::scroll::wheel_coast(FRICTION) {
+                    Some((scale, friction)) => {
+                        let alpha = 0.3;
+                        self.velocity = self.velocity * (1.0 - alpha)
+                            + delta_y * VELOCITY_SCALE * scale * alpha;
+                        self.coast_friction = friction;
+                        self.is_coasting = true;
+                    }
+                    None => {
+                        self.velocity = 0.0;
+                        self.is_coasting = false;
+                    }
+                }
                 self.refresh_stick();
                 self.flash_scrollbar();
                 ctx.request_layout();
@@ -906,6 +919,7 @@ impl Element for VirtualListElement {
                 self.touch_drag_start = None;
                 self.touch_id = None;
                 if self.velocity.abs() > 1.0 || self.velocity_x.abs() > 1.0 {
+                    self.coast_friction = FRICTION;
                     self.is_coasting = true;
                 }
                 ctx.request_paint();
@@ -923,7 +937,7 @@ impl Element for VirtualListElement {
         }
         let mut repaint = false;
         if self.is_coasting {
-            let friction = FRICTION.powf(dt_secs * 60.0);
+            let friction = self.coast_friction.powf(dt_secs * 60.0);
             self.velocity *= friction;
             self.velocity_x *= friction;
             self.scroll_y = (self.scroll_y + self.velocity * dt_secs).clamp(0.0, self.max_scroll());

@@ -201,6 +201,7 @@ impl Widget for VirtualFlex {
             scroll_offset: 0.0,
             velocity: 0.0,
             is_coasting: false,
+            coast_friction: FRICTION,
             scrollbar_opacity: 0.0,
             scrollbar_idle_time: 0.0,
             scrollbar_width: 8.0,
@@ -262,6 +263,8 @@ struct VirtualFlexElement {
     scroll_offset: f32,
     velocity: f32,
     is_coasting: bool,
+    /// Трение текущего доката: у колеса — по настройке `WheelMomentum`.
+    coast_friction: f32,
 
     scrollbar_opacity: f32,
     scrollbar_idle_time: f32,
@@ -670,9 +673,19 @@ impl Element for VirtualFlexElement {
                     return EventResult::Handled;
                 }
 
-                let alpha = 0.3;
-                self.velocity = self.velocity * (1.0 - alpha) + delta_y * VELOCITY_SCALE * alpha;
-                self.is_coasting = true;
+                match crate::widgets::scroll::wheel_coast(FRICTION) {
+                    Some((scale, friction)) => {
+                        let alpha = 0.3;
+                        self.velocity = self.velocity * (1.0 - alpha)
+                            + delta_y * VELOCITY_SCALE * scale * alpha;
+                        self.coast_friction = friction;
+                        self.is_coasting = true;
+                    }
+                    None => {
+                        self.velocity = 0.0;
+                        self.is_coasting = false;
+                    }
+                }
 
                 self.flash_scrollbar();
                 ctx.request_layout();
@@ -805,6 +818,7 @@ impl Element for VirtualFlexElement {
                 self.touch_drag_start = None;
                 self.touch_id = None;
                 if self.velocity.abs() > 1.0 {
+                    self.coast_friction = FRICTION;
                     self.is_coasting = true;
                 }
                 ctx.request_paint();
@@ -824,7 +838,7 @@ impl Element for VirtualFlexElement {
         let mut needs_repaint = false;
 
         if self.is_coasting {
-            let decay = FRICTION.powf(dt_secs * 60.0);
+            let decay = self.coast_friction.powf(dt_secs * 60.0);
             self.velocity *= decay;
             self.scroll_offset += self.velocity * dt_secs;
 

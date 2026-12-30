@@ -27,7 +27,12 @@ pub enum WheelMomentum {
     Normal,
 }
 
-static WHEEL_MOMENTUM: AtomicU8 = AtomicU8::new(2);
+/// Браузер отдаёт в событии колеса весь путь прокрутки, поэтому там докат
+/// короткий, а сдвиг уменьшен ровно на его длину: шаг колеса прокручивает
+/// столько же, сколько обычную страницу.
+pub(crate) const PIXEL_WHEEL_SCALE: f32 = if cfg!(target_arch = "wasm32") { 0.64 } else { 1.0 };
+
+static WHEEL_MOMENTUM: AtomicU8 = AtomicU8::new(if cfg!(target_arch = "wasm32") { 1 } else { 2 });
 
 /// Задать инерцию колеса для всех прокручиваемых областей приложения.
 pub fn set_wheel_momentum(mode: WheelMomentum) {

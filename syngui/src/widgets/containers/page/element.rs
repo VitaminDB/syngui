@@ -46,6 +46,7 @@ impl Widget for Page {
             scroll_anim_start_y: 0.0,
             scroll_anim_target_y: 0.0,
 
+            drag_grab: 0.0,
             dragging_vertical: false,
             dragging_horizontal: false,
             hover_vertical: false,
@@ -129,6 +130,8 @@ pub struct PageElement {
     scroll_anim_start_y: f32,
     scroll_anim_target_y: f32,
 
+    /// Где внутри ползунка его взяли мышью.
+    drag_grab: f32,
     dragging_vertical: bool,
     dragging_horizontal: bool,
     hover_vertical: bool,
@@ -308,50 +311,79 @@ impl PageElement {
         }
     }
 
+    /// Размер содержимого вместе с отступами: полоса прокрутки рисуется вдоль
+    /// границ области, а не внутри отступов.
+    fn padded_content(&self) -> Size {
+        Size::new(
+            self.content_size.width + self.padding.left + self.padding.right,
+            self.content_size.height + self.padding.top + self.padding.bottom,
+        )
+    }
+
+    /// Ползунок там же, где его рисует `post_build_display_list`.
     fn vertical_scrollbar_thumb(&self) -> Rect {
-        let vp = self.viewport();
-        let track_height = vp.size.height;
-        let content_h = self.content_size.height;
-        if content_h <= 0.0 || track_height <= 0.0 {
-            return Rect::zero();
-        }
-        let thumb_h = (vp.size.height / content_h * track_height).clamp(20.0, track_height);
-        let scroll_ratio = if self.max_scroll_y() > 0.0 {
-            self.scroll_offset.y.clamp(0.0, self.max_scroll_y()) / self.max_scroll_y()
-        } else {
-            0.0
-        };
-        let thumb_y = scroll_ratio * (track_height - thumb_h);
-        Rect::new(
-            Point::new(
-                vp.origin.x + vp.size.width - self.scrollbar_width,
-                vp.origin.y + thumb_y,
-            ),
-            Size::new(self.scrollbar_width, thumb_h),
+        crate::widgets::scroll::vertical_thumb_rect(
+            self.bounds,
+            self.padded_content().height,
+            self.scroll_offset.y,
+            &self.compose_scrollbar_style(),
         )
     }
 
     fn horizontal_scrollbar_thumb(&self) -> Rect {
-        let vp = self.viewport();
-        let track_width = vp.size.width;
-        let content_w = self.content_size.width;
-        if content_w <= 0.0 || track_width <= 0.0 {
-            return Rect::zero();
-        }
-        let thumb_w = (vp.size.width / content_w * track_width).clamp(20.0, track_width);
-        let scroll_ratio = if self.max_scroll_x() > 0.0 {
-            self.scroll_offset.x.clamp(0.0, self.max_scroll_x()) / self.max_scroll_x()
-        } else {
-            0.0
-        };
-        let thumb_x = scroll_ratio * (track_width - thumb_w);
+        crate::widgets::scroll::horizontal_thumb_rect(
+            self.bounds,
+            self.padded_content().width,
+            self.scroll_offset.x,
+            &self.compose_scrollbar_style(),
+        )
+    }
+
+    /// Правая полоса по всей высоте — зона захвата вертикального ползунка:
+    /// чуть шире самого ползунка, как у `ScrollView`.
+    fn vertical_track_hit_rect(&self) -> Rect {
+        let grab = self.compose_scrollbar_style().width + 4.0;
         Rect::new(
             Point::new(
-                vp.origin.x + thumb_x,
-                vp.origin.y + vp.size.height - self.scrollbar_width,
+                self.bounds.origin.x + self.bounds.size.width - grab,
+                self.bounds.origin.y,
             ),
-            Size::new(thumb_w, self.scrollbar_width),
+            Size::new(grab, self.bounds.size.height),
         )
+    }
+
+    fn horizontal_track_hit_rect(&self) -> Rect {
+        let grab = self.compose_scrollbar_style().width + 4.0;
+        Rect::new(
+            Point::new(
+                self.bounds.origin.x,
+                self.bounds.origin.y + self.bounds.size.height - grab,
+            ),
+            Size::new(self.bounds.size.width, grab),
+        )
+    }
+
+    fn on_scrollbar(&self, pos: Point) -> bool {
+        (self.show_vertical_scrollbar_thumb() && self.vertical_track_hit_rect().contains(pos))
+            || (self.show_horizontal_scrollbar_thumb()
+                && self.horizontal_track_hit_rect().contains(pos))
+    }
+
+    /// Прокрутить так, чтобы точка захвата ползунка встала под курсор.
+    fn drag_vertical_to(&mut self, y: f32) {
+        let free = self.bounds.size.height - self.vertical_scrollbar_thumb().size.height;
+        if free > 0.0 {
+            let rel = (y - self.bounds.origin.y - self.drag_grab) / free;
+            self.scroll_offset.y = rel.clamp(0.0, 1.0) * self.max_scroll_y();
+        }
+    }
+
+    fn drag_horizontal_to(&mut self, x: f32) {
+        let free = self.bounds.size.width - self.horizontal_scrollbar_thumb().size.width;
+        if free > 0.0 {
+            let rel = (x - self.bounds.origin.x - self.drag_grab) / free;
+            self.scroll_offset.x = rel.clamp(0.0, 1.0) * self.max_scroll_x();
+        }
     }
 
     fn compose_scrollbar_style(&self) -> crate::widgets::scroll::ScrollbarStyle {
@@ -482,7 +514,7 @@ impl Element for PageElement {
             crate::widgets::scroll::render_vertical(
                 list,
                 self.bounds,
-                self.content_size.height,
+                self.padded_content().height,
                 self.scroll_offset.y,
                 &style,
                 &fader,
@@ -499,13 +531,21 @@ impl Element for PageElement {
             crate::widgets::scroll::render_horizontal(
                 list,
                 self.bounds,
-                self.content_size.width,
+                self.padded_content().width,
                 self.scroll_offset.x,
                 &style,
                 &fader,
                 opacity,
             );
         }
+    }
+
+    /// Нажатие на полосе прокрутки забирает сама область, а не содержимое под ней.
+    fn intercepts_event(&self, event: &Event) -> bool {
+        matches!(
+            event,
+            Event::MouseDown { button: MouseButton::Left, position } if self.on_scrollbar(*position)
+        )
     }
 
     fn handle_event(&mut self, event: &Event, ctx: &mut EventContext) -> EventResult {
@@ -644,27 +684,47 @@ impl Element for PageElement {
             }
 
             Event::MouseDown { button, position } if *button == MouseButton::Left => {
-                if self.show_vertical_scrollbar_thumb() {
+                if self.show_vertical_scrollbar_thumb()
+                    && self.vertical_track_hit_rect().contains(*position)
+                {
+                    self.interrupt_bounce();
+                    self.is_coasting = false;
+                    self.velocity = Point::zero();
+                    self.scroll_animation = None;
+                    // Мимо ползунка — он прыгает под курсор, и сразу можно тянуть.
                     let thumb = self.vertical_scrollbar_thumb();
-                    if thumb.contains(*position) {
-                        self.interrupt_bounce();
-                        self.is_coasting = false;
-                        self.velocity = Point::zero();
-                        self.dragging_vertical = true;
-                        ctx.request_paint();
-                        return EventResult::Captured;
+                    let along = position.y - thumb.origin.y;
+                    if (0.0..=thumb.size.height).contains(&along) {
+                        self.drag_grab = along;
+                    } else {
+                        self.drag_grab = thumb.size.height / 2.0;
+                        self.drag_vertical_to(position.y);
                     }
+                    self.dragging_vertical = true;
+                    self.flash_scrollbar();
+                    ctx.request_paint();
+                    return EventResult::Captured;
                 }
-                if self.show_horizontal_scrollbar_thumb() {
+                if self.show_horizontal_scrollbar_thumb()
+                    && self.horizontal_track_hit_rect().contains(*position)
+                {
+                    self.interrupt_bounce();
+                    self.is_coasting = false;
+                    self.velocity = Point::zero();
+                    self.scroll_animation = None;
+                    // Мимо ползунка — он прыгает под курсор, и сразу можно тянуть.
                     let thumb = self.horizontal_scrollbar_thumb();
-                    if thumb.contains(*position) {
-                        self.interrupt_bounce();
-                        self.is_coasting = false;
-                        self.velocity = Point::zero();
-                        self.dragging_horizontal = true;
-                        ctx.request_paint();
-                        return EventResult::Captured;
+                    let along = position.x - thumb.origin.x;
+                    if (0.0..=thumb.size.width).contains(&along) {
+                        self.drag_grab = along;
+                    } else {
+                        self.drag_grab = thumb.size.width / 2.0;
+                        self.drag_horizontal_to(position.x);
                     }
+                    self.dragging_horizontal = true;
+                    self.flash_scrollbar();
+                    ctx.request_paint();
+                    return EventResult::Captured;
                 }
                 EventResult::Ignored
             }
@@ -673,27 +733,13 @@ impl Element for PageElement {
                 let mut result = EventResult::Ignored;
 
                 if self.dragging_vertical {
-                    let vp = self.viewport();
-                    let thumb_h = self.vertical_scrollbar_thumb().size.height;
-                    let track_h = vp.size.height;
-                    if track_h > thumb_h {
-                        let relative = (pos.y - vp.origin.y - thumb_h / 2.0) / (track_h - thumb_h);
-                        self.scroll_offset.y = (relative.clamp(0.0, 1.0) * self.max_scroll_y())
-                            .clamp(0.0, self.max_scroll_y());
-                    }
+                    self.drag_vertical_to(pos.y);
                     self.flash_scrollbar();
                     ctx.request_paint();
                     return EventResult::Captured;
                 }
                 if self.dragging_horizontal {
-                    let vp = self.viewport();
-                    let thumb_w = self.horizontal_scrollbar_thumb().size.width;
-                    let track_w = vp.size.width;
-                    if track_w > thumb_w {
-                        let relative = (pos.x - vp.origin.x - thumb_w / 2.0) / (track_w - thumb_w);
-                        self.scroll_offset.x = (relative.clamp(0.0, 1.0) * self.max_scroll_x())
-                            .clamp(0.0, self.max_scroll_x());
-                    }
+                    self.drag_horizontal_to(pos.x);
                     self.flash_scrollbar();
                     ctx.request_paint();
                     return EventResult::Captured;
@@ -704,7 +750,7 @@ impl Element for PageElement {
                 let hit_margin = 20.0_f32;
 
                 if self.show_vertical_scrollbar_track() && self.bounds.contains(*pos) {
-                    let vp = self.viewport();
+                    let vp = self.bounds;
                     let area_x = vp.origin.x + vp.size.width - self.scrollbar_width - hit_margin;
                     if pos.x >= area_x
                         && pos.x <= vp.origin.x + vp.size.width
@@ -715,7 +761,7 @@ impl Element for PageElement {
                     }
                 }
                 if self.show_horizontal_scrollbar_track() && self.bounds.contains(*pos) {
-                    let vp = self.viewport();
+                    let vp = self.bounds;
                     let area_y = vp.origin.y + vp.size.height - self.scrollbar_width - hit_margin;
                     if pos.y >= area_y
                         && pos.y <= vp.origin.y + vp.size.height
@@ -1061,15 +1107,11 @@ impl Element for PageElement {
         "Page"
     }
 
-    /// Клик по ползунку — наш, детям его не отдавать: иначе редактор на
+    /// Клик по полосе прокрутки — наш, детям его не отдавать: иначе редактор на
     /// всю область (или любой другой ребёнок под ползунком) забирал бы
     /// MouseDown первым, и ползунок нельзя было бы тянуть.
     fn child_at_position(&self, pos: Point) -> crate::widget::ChildHit {
-        let on_thumb = (self.show_vertical_scrollbar_thumb()
-            && self.vertical_scrollbar_thumb().contains(pos))
-            || (self.show_horizontal_scrollbar_thumb()
-                && self.horizontal_scrollbar_thumb().contains(pos));
-        if on_thumb {
+        if self.on_scrollbar(pos) {
             crate::widget::ChildHit::None
         } else {
             crate::widget::ChildHit::Unknown
@@ -1190,5 +1232,51 @@ impl StyledElement for PageElement {
     fn set_classes(&mut self, classes: Vec<String>) {
         self.classes = classes;
         self.mark_dirty(DirtyFlags::RENDER);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Page 400×600 с отступами 28 и содержимым 3000.
+    fn page() -> Box<dyn Element> {
+        let mut el = Page::new().vertical().create_element();
+        let mut style = ComputedStyle::default();
+        for side in ["padding-left", "padding-top", "padding-right", "padding-bottom"] {
+            style.set(side, crate::mss::StyleValue::Length(28.0, crate::mss::Unit::Px));
+        }
+        el.apply_computed_style(&style);
+        el.layout(Constraints::tight(Size::new(400.0, 600.0)));
+        el.set_content_size(Size::new(344.0, 3000.0));
+        el
+    }
+
+    fn drag(el: &mut dyn Element, from: Point, to: Point) {
+        let mut ctx = EventContext::new(el.id());
+        let down = Event::MouseDown { button: MouseButton::Left, position: from };
+        assert!(el.intercepts_event(&down));
+        assert_eq!(el.handle_event(&down, &mut ctx), EventResult::Captured);
+        el.handle_event(&Event::MouseMove(to), &mut ctx);
+        el.handle_event(&Event::MouseUp { button: MouseButton::Left, position: to }, &mut ctx);
+    }
+
+    /// Ползунок рисуется у края области — там же его и берут, отступы ни при чём.
+    #[test]
+    fn padded_page_scrollbar_is_grabbed_where_it_is_drawn() {
+        let mut el = page();
+        drag(el.as_mut(), Point::new(396.0, 10.0), Point::new(396.0, 10.0));
+        assert_eq!(el.scroll_offset().y, 0.0, "нажатие на ползунок не сдвигает");
+        drag(el.as_mut(), Point::new(396.0, 10.0), Point::new(396.0, 600.0));
+        assert_eq!(el.scroll_offset().y, 3000.0 - (600.0 - 56.0), "до самого конца");
+    }
+
+    /// Щелчок по дорожке переносит ползунок под курсор.
+    #[test]
+    fn track_press_jumps_to_cursor() {
+        let mut el = page();
+        drag(el.as_mut(), Point::new(396.0, 300.0), Point::new(396.0, 300.0));
+        let half = (3000.0 - 544.0) / 2.0;
+        assert!((el.scroll_offset().y - half).abs() < 1.0, "{}", el.scroll_offset().y);
     }
 }

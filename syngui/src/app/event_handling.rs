@@ -671,7 +671,12 @@ impl AppHandler {
             winit::event::WindowEvent::MouseWheel { delta, .. } => {
                 let (mut scroll_delta, mut scroll_delta_x) = match delta {
                     winit::event::MouseScrollDelta::LineDelta(x, y) => (y * 40.0, x * 40.0),
-                    winit::event::MouseScrollDelta::PixelDelta(pos) => (pos.y as f32, pos.x as f32),
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => {
+                        // Физические пиксели → логические, как у координат курсора.
+                        let k = crate::widgets::scroll::PIXEL_WHEEL_SCALE
+                            / self.win.scale_factor as f32;
+                        (pos.y as f32 * k, pos.x as f32 * k)
+                    }
                 };
                 // Shift + колесо — горизонтальная прокрутка, как в браузерах:
                 // у обычной мыши второй оси нет.
